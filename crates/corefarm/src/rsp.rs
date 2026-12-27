@@ -95,6 +95,12 @@ mod tests {
         assert_eq!(split("\r\n"), Vec::<String>::new());
     }
 
+    /// Path as written into a response file: a backslash escapes there, so
+    /// Windows paths use forward slashes (as CMake writes them).
+    fn rsp_path(p: &std::path::Path) -> String {
+        p.display().to_string().replace('\\', "/")
+    }
+
     #[test]
     fn expands_nested_files() {
         let dir = std::env::temp_dir().join(format!("cf-rsp-{}", std::process::id()));
@@ -102,14 +108,14 @@ mod tests {
         let inner = dir.join("inner.rsp");
         let outer = dir.join("outer.rsp");
         std::fs::write(&inner, "-DINNER \"-I/path with space\"\n").unwrap();
-        std::fs::write(&outer, format!("-O2 @{} -c src/a.c", inner.display())).unwrap();
+        std::fs::write(&outer, format!("-O2 @{} -c src/a.c", rsp_path(&inner))).unwrap();
         let got = expand(&v(&["-g", &format!("@{}", outer.display()), "-o", "a.o"]));
         assert_eq!(got, v(&["-g", "-O2", "-DINNER", "-I/path with space", "-c", "src/a.c", "-o", "a.o"]));
         // Unreadable files stay as they are, like GCC does.
         assert_eq!(expand(&v(&["@/nonexistent.rsp", "@"])), v(&["@/nonexistent.rsp", "@"]));
         // A file including itself stops at the depth limit.
         let selfref = dir.join("self.rsp");
-        std::fs::write(&selfref, format!("-x1 @{}", selfref.display())).unwrap();
+        std::fs::write(&selfref, format!("-x1 @{}", rsp_path(&selfref))).unwrap();
         let got = expand(&v(&[&format!("@{}", selfref.display())]));
         assert_eq!(got.iter().filter(|a| *a == "-x1").count(), MAX_DEPTH);
         assert!(got.last().unwrap().starts_with('@'), "left unexpanded");
