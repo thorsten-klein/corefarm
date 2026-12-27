@@ -173,11 +173,13 @@ dependencies = [
  "bincode",
  "blake3",
  "rcgen",
+ "ring",
  "rustls",
  "serde",
  "toml",
  "windows-service",
  "windows-sys 0.61.2",
+ "x509-parser",
  "zstd",
 ]
 

@@ -5,6 +5,7 @@
 //! corefarm run [--intercept a,b] -- <cmd...>   run a build with interception (Linux)
 //! corefarm tasks FILE [-j N]                   run the commands of a task file
 //! corefarm cache [stats|clear|serve]           local result cache, shared cache server
+//! corefarm certs init|issue|bundle|list|revoke the farm's certificates, see `certs`
 //! corefarm cl [args...]                        MSVC driver, see `msvc` (also: installed as cl.exe)
 //! ```
 //!
@@ -19,8 +20,10 @@
 //! to running the program locally, so a build never breaks because of corefarm.
 
 mod args;
+mod basedir;
 mod cache;
 mod cache_server;
+mod certs;
 mod http;
 mod msvc;
 mod outputs;
@@ -78,6 +81,7 @@ fn main() {
         Some("run") => exit(run::main(&argv[1..])),
         Some("tasks") => exit(tasks::main(&argv[1..])),
         Some("cache") => exit(cache_cmd(&argv[1..])),
+        Some("certs") => exit(certs::main(&argv[1..])),
         _ => {}
     }
     if argv[0].to_str().is_some_and(msvc::is_driver) {
@@ -99,6 +103,8 @@ fn main() {
         }
     };
 
+    // Base directories add options to the command (see `basedir.rs`).
+    let argv = miss.as_ref().and_then(|m| m.argv.clone()).unwrap_or(argv);
     let code = match try_remote(&argv, miss.as_ref()) {
         Ok(Outcome::Done(code)) => {
             summary::record(summary::Kind::Remote, None);
@@ -140,9 +146,22 @@ fn main() {
 }
 
 /// `corefarm cache [stats|clear|serve]`.
+const CACHE_USAGE: &str = "\
+usage: corefarm cache [stats]   entries, size and hit counters of the local result cache
+       corefarm cache clear     remove all entries
+       corefarm cache serve ... run a shared cache server (see corefarm cache serve --help)";
+
 fn cache_cmd(args: &[OsString]) -> i32 {
     if args.first().is_some_and(|a| a == "serve") {
         return cache_server::main(&args[1..]);
+    }
+    if args.iter().any(|a| a.to_str().is_some_and(corefarm_proto::cli::is_help)) {
+        println!("{CACHE_USAGE}");
+        return 0;
+    }
+    if let Some(extra) = args.get(1) {
+        eprintln!("corefarm cache: unexpected argument {}\n{CACHE_USAGE}", extra.to_string_lossy());
+        return 2;
     }
     let enabled = cache::Settings::from_env();
     let is_enabled = enabled.is_some();
@@ -230,6 +249,9 @@ enum Prepared {
 }
 
 struct CacheMiss {
+    /// The command with the base directory prefix maps added, run instead
+    /// of the original one so the object matches its key.
+    argv: Option<Vec<OsString>>,
     cache: cache::Cache,
     remote: Option<remote::Remote>,
     key: Digest,
@@ -320,6 +342,7 @@ fn prepare_cache(argv: &[OsString]) -> Result<Prepared> {
     let Some(plan) = args::analyze(program, &rest).filter(cache::cacheable) else { return Ok(Prepared::Skip) };
     let Some(path) = resolve_program(program) else { return Ok(Prepared::Skip) };
     let id = cache::compiler_id(&path, &plan.target_args)?;
+    let (plan, argv) = with_base_dirs(&settings, program, rest, plan, &id);
 
     let pre = Command::new(program)
         .args(&plan.preprocess_args)
@@ -331,7 +354,7 @@ fn prepare_cache(argv: &[OsString]) -> Result<Prepared> {
         return Ok(Prepared::Done(exit_code(pre.status)));
     }
     let cwd = std::env::current_dir()?;
-    let key = cache::key(&id, &plan, &cwd, &pre.stdout);
+    let key = cache::key_with(&id, &plan, &cwd, &pre.stdout, &settings.base_dirs);
     let remote = open_remote(&settings);
     let cache = cache::Cache::new(settings);
 
@@ -350,6 +373,7 @@ fn prepare_cache(argv: &[OsString]) -> Result<Prepared> {
     cache.count(cache::Counter::Miss);
     *CAPTURE.lock().unwrap() = Some((Vec::new(), Vec::new()));
     Ok(Prepared::Miss(Box::new(CacheMiss {
+        argv,
         cache,
         remote,
         key,
@@ -357,6 +381,31 @@ fn prepare_cache(argv: &[OsString]) -> Result<Prepared> {
         preprocessed: pre.stdout,
         preprocess_stderr: pre.stderr,
     })))
+}
+
+/// With base directories configured (and a compiler that understands
+/// `-ffile-prefix-map`), the compile gets the prefix maps: returns the plan
+/// for the changed command and the command itself. Otherwise the plan as is.
+fn with_base_dirs(
+    settings: &cache::Settings,
+    program: &str,
+    rest: &[String],
+    plan: args::Plan,
+    id: &Digest,
+) -> (args::Plan, Option<Vec<OsString>>) {
+    let bases = &settings.base_dirs;
+    if bases.is_empty() || !basedir::compiler_supports_map(program, &corefarm_proto::digest_hex(id), &settings.dir) {
+        return (plan, None);
+    }
+    let mut args = rest.to_vec();
+    args.extend(bases.compiler_flags());
+    match args::analyze(program, &args) {
+        Some(p) => {
+            let argv = std::iter::once(program.to_owned()).chain(args).map(OsString::from).collect();
+            (p, Some(argv))
+        }
+        None => (plan, None),
+    }
 }
 
 /// Tells corefarmd about a cache hit, for its log and statistics.

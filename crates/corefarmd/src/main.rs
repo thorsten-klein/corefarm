@@ -74,7 +74,8 @@ usage: corefarmd [OPTIONS]
   --config FILE        config file (default: $COREFARM_CONFIG, ~/.config/corefarm/config.toml,
                        /etc/corefarm/config.toml); options override it
 
-gen-certs DIR          create a farm CA and certificates for helpers and initiators in DIR";
+gen-certs DIR          create a farm CA and certificates for helpers and initiators in DIR
+                       (same as `corefarm certs init DIR`; see `corefarm certs --help`)";
 
 const CONNECT_TIMEOUT: Duration = Duration::from_secs(5);
 
@@ -957,16 +958,23 @@ fn session_id() -> u64 {
     nanos ^ (u64::from(std::process::id()) << 32)
 }
 
-/// `corefarmd gen-certs DIR`.
+/// `corefarmd gen-certs DIR`: same as `corefarm certs init DIR`.
 fn gen_certs(dir: Option<String>) -> Result<()> {
-    let dir = dir.context("gen-certs needs a directory")?;
-    let written = corefarm_proto::tls::generate(Path::new(&dir))?;
+    if dir.as_deref().is_some_and(corefarm_proto::cli::is_help) {
+        println!(
+            "usage: corefarmd gen-certs DIR\n\nSame as `corefarm certs init DIR`: creates a farm CA plus a helper and an\ninitiator certificate in DIR. See `corefarm certs --help` for issuing more."
+        );
+        return Ok(());
+    }
+    let dir = corefarm_proto::cli::positional("directory", dir.as_deref())?;
+    let written = corefarm_proto::pki::init(Path::new(dir), &[], corefarm_proto::pki::DEFAULT_DAYS)?;
     for p in &written {
         println!("wrote {}", p.display());
     }
     println!(
         "\nHelpers need ca.pem, helper.pem and helper.key   (corefarm-helper --tls DIR)\n\
          Initiators need ca.pem, initiator.pem and initiator.key   (corefarmd --tls DIR)\n\
+         More certificates: corefarm certs issue --ca {dir} --role initiator --name NAME\n\
          Keep ca.key offline; it can issue certificates the whole farm trusts."
     );
     Ok(())

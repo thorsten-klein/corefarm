@@ -50,8 +50,9 @@ def test_gen_certs_refuses_to_overwrite(bin_dir, tmp_path):
     d = tmp_path / "certs"
     r = run([binary(bin_dir, "corefarmd"), "gen-certs", str(d)])
     assert r.returncode == 0, r.stderr
-    names = sorted(p.name for p in d.iterdir())
+    names = sorted(p.name for p in d.iterdir() if p.is_file())
     assert names == ["ca.key", "ca.pem", "helper.key", "helper.pem", "initiator.key", "initiator.pem"], names
+    assert len(list((d / "issued").glob("*.pem"))) == 2, "issued certificates are recorded"
     for key in d.glob("*.key"):
         assert key.stat().st_mode & 0o077 == 0, f"{key} is readable by others"
     before = (d / "ca.pem").read_bytes()
