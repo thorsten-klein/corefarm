@@ -27,8 +27,9 @@ Roadmap
    * - M4
      - Configuration file; coordinator with a web UI: helper discovery, build
        monitor and history, donated cores adjustable at runtime, schedules,
-       limits per build, load-aware helper selection; build cache from
-       recorded inputs
+       limits per build, load-aware helper selection; result cache with
+       ccache-style keys (compiler identity, command line, preprocessed
+       source). Interception only routes jobs; it never decides what is cached.
      - planned
 
 Known limitations

@@ -382,7 +382,7 @@ doc/                 Sphinx documentation (GitHub Pages)
 | **M1** | Exec mode: helpers see the initiator's file tree through a FUSE view and an overlayfs sandbox. No toolchain needed on helpers. | ✅ |
 | **M2** | Content-addressed cache on helpers, metadata cache, mutual TLS, compression | ✅ |
 | **M3** | Process interception (`LD_PRELOAD`): any build system, no `CC=` needed, non-compiler tools | ✅ |
-| **M4** | Config file, coordinator with web UI (helper discovery, build monitor, adjustable donated cores, schedules), build cache from recorded inputs | |
+| **M4** | Config file, coordinator with web UI (helper discovery, build monitor, adjustable donated cores, schedules), result cache with ccache-style keys (compiler + command line + preprocessed source) | |
 
 Known limitations:
 - Exec mode is Linux to Linux on the same CPU architecture. Other combinations use compile mode.
