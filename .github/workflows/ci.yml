@@ -66,6 +66,20 @@ jobs:
       - name: Smoke test (helper + corefarmd + stub)
         run: python tests/smoke.py --bin target/release --cc clang
 
-      - name: End-to-end test (make project)
+      # Sandboxed exec needs unprivileged user namespaces, which Ubuntu's
+      # AppArmor policy restricts by default.
+      - name: Allow unprivileged user namespaces
+        if: runner.os == 'Linux'
+        run: |
+          sudo sysctl -w kernel.apparmor_restrict_unprivileged_userns=0 || true
+          ls -l /dev/fuse
+
+      - name: Integration tests
         if: runner.os != 'Windows'
-        run: tests/e2e/run.sh
+        env:
+          COREFARM_BIN: target/release
+          # On Linux the sandbox tests must run, not skip.
+          COREFARM_REQUIRE_SANDBOX: ${{ runner.os == 'Linux' && '1' || '' }}
+        run: |
+          python -m pip install --quiet pytest
+          python -m pytest tests/integration -v
