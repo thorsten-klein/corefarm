@@ -52,6 +52,14 @@ Options
 
    Never run exec-mode jobs; accept compile-mode jobs only.
 
+.. option:: --allow-network
+
+   Let exec-mode jobs use this machine's network when their initiator asks
+   for it (:option:`corefarmd --allow-network` or
+   :envvar:`COREFARM_ALLOW_NETWORK`). Without this option, every job runs in
+   its own network namespace with only loopback, whatever the initiator
+   asks. See :ref:`network-isolation`.
+
 .. option:: --coordinator ADDR
 
    Register with a :doc:`coordinator <corefarm-coordinator>` (``host:port``,
@@ -110,14 +118,22 @@ At startup the helper probes whether it can sandbox jobs (see
 
 .. code-block:: text
 
-   [corefarm-helper] listening on 0.0.0.0:7700 (slots: 16, sandbox: yes, tls: yes)
+   [corefarm-helper] listening on 0.0.0.0:7700 (slots: 16, sandbox: yes, network: isolated, tls: yes)
 
-It then logs one line per job:
+``network`` is ``isolated`` by default and ``on request`` with
+:option:`--allow-network`. It then logs one line per job:
 
 .. code-block:: text
 
-   [corefarm-helper] 10.0.0.5:50412 exec cc src/parser.c exit=0 outputs=3 340ms
+   [corefarm-helper] 10.0.0.5:50412 exec cc src/parser.c exit=0 outputs=3 network=isolated (files 41.3 MiB, fetched 0.1 MiB (0.0 MiB on the wire), blocks 0 fetched / 31 cached) 340ms
+   [corefarm-helper] total since start: files 9120.4 MiB, fetched 212.9 MiB (71.0 MiB on the wire), blocks 230 fetched / 7105 cached
    [corefarm-helper] 10.0.0.7:41210 compile src/lexer.c exit=0 298ms
+
+For exec jobs, ``files`` is the size of the files whose content the job
+asked for, ``fetched`` what actually had to come from the initiator (the
+rest came from the content cache, or was never read; see
+:ref:`block-transfer`), and ``blocks`` counts blocks of large files. The
+``total since start`` line adds up all exec jobs.
 
 Pausing
 -------
@@ -151,7 +167,8 @@ coordinator are logged too:
 Disk usage
 ----------
 
-* ``DIR/cas``: the content cache, bounded by :option:`--cache-size`.
+* ``DIR/cas``: the content cache, bounded by :option:`--cache-size`. It holds
+  small files whole and blocks of large files, both named by their hash.
 * ``DIR/job-*``, ``DIR/sandbox-*``: one scratch directory per running job,
   removed afterwards.
 

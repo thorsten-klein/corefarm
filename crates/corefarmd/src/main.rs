@@ -45,6 +45,8 @@ usage: corefarmd [OPTIONS]
   --tls DIR            use mutual TLS; uses DIR/ca.pem, DIR/initiator.pem, DIR/initiator.key
   --timeout SECS       max time to wait for a helper result (default: 600)
   --coordinator ADDR   get helpers from a coordinator (host:port) and report jobs to it
+  --allow-network      ask helpers to give exec jobs network access (granted only by
+                       helpers started with --allow-network; default: isolated)
   --config FILE        config file (default: $COREFARM_CONFIG, ~/.config/corefarm/config.toml,
                        /etc/corefarm/config.toml); options override it
 
@@ -60,6 +62,7 @@ struct Config {
     tls: Option<PathBuf>,
     timeout: Duration,
     coordinator: Option<String>,
+    allow_network: bool,
 }
 
 /// Defaults, overridden by the config file's `[daemon]` section, overridden
@@ -91,6 +94,7 @@ fn parse_args(args: Vec<String>) -> Result<Config> {
         tls: file.tls,
         timeout: Duration::from_secs(file.timeout.unwrap_or(600)),
         coordinator: file.coordinator,
+        allow_network: file.allow_network.unwrap_or(false),
     };
     let (mut cli_helpers, mut cli_exports) = (Vec::new(), Vec::new());
     let mut it = args.into_iter();
@@ -111,6 +115,7 @@ fn parse_args(args: Vec<String>) -> Result<Config> {
             }
             "--tls" => cfg.tls = Some(value()?.into()),
             "--timeout" => cfg.timeout = Duration::from_secs(value()?.parse().context("--timeout")?),
+            "--allow-network" => cfg.allow_network = true,
             "-h" | "--help" => {
                 println!("{USAGE}");
                 exit(0);
@@ -157,6 +162,8 @@ struct Daemon {
     tls: Option<Arc<rustls::ClientConfig>>,
     timeout: Duration,
     session: u64,
+    /// Ask helpers for network access for every exec job.
+    allow_network: bool,
     /// `Some` when a coordinator is configured.
     reports: Option<Mutex<Vec<JobRecord>>>,
 }
@@ -286,6 +293,7 @@ impl Daemon {
         let roots = SYSTEM_ROOTS.iter().map(PathBuf::from).chain(self.exports.iter().cloned()).chain([project.clone()]);
         let mut fs = JobFs::new(Exports::new(roots), &self.hashes);
         job.session = self.session;
+        job.allow_network |= self.allow_network;
         job.project = project.display().to_string();
         job.immutable = SYSTEM_ROOTS
             .iter()
@@ -308,9 +316,10 @@ impl Daemon {
                 }
                 res.outputs = exports::relevant_outputs(&project, res.outputs);
                 eprintln!(
-                    "[corefarmd] remote {addr} exec {label} {}ms (served {} KiB)",
+                    "[corefarmd] remote {addr} exec {label} {}ms (served {} KiB, {} KiB on the wire)",
                     start.elapsed().as_millis(),
-                    fs.bytes_served / 1024
+                    fs.bytes_served / 1024,
+                    fs.wire_bytes / 1024
                 );
                 DaemonMsg::ExecDone(res)
             }
@@ -513,6 +522,7 @@ fn run() -> Result<()> {
         tls,
         timeout: cfg.timeout,
         session: session_id(),
+        allow_network: cfg.allow_network,
         reports: cfg.coordinator.as_ref().map(|_| Mutex::new(Vec::new())),
     });
     if let Some(addr) = cfg.coordinator.clone() {

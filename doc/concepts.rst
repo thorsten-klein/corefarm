@@ -86,11 +86,63 @@ file system is *your machine's*, served on demand:
 * **Writes are captured.** All writes go to a throwaway overlay. After the job,
   the helper sends back created, changed and deleted files; ``corefarmd``
   checks them (see :ref:`export-policy`) and ``corefarm`` applies them.
+* **Large files go block by block.** See :ref:`block-transfer`.
 * **Compressed.** File contents are compressed with zstd on the wire.
+* **No network.** Jobs run in their own network namespace with only loopback,
+  unless initiator and helper both allow the network (see
+  :ref:`network-isolation`).
 
 Requirements: initiator and helper are Linux on the same CPU architecture, and
 the helper supports unprivileged user namespaces, FUSE and overlayfs (see
 :ref:`sandbox-requirements`).
+
+.. _block-transfer:
+
+Large files: block-wise transfer
+~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~
+
+Files smaller than 2 MiB travel whole. Larger ones (compiler binaries,
+``libLLVM``, the 200+ MB ``locale-archive``, big generated sources or data
+files) are split into blocks:
+
+* ``corefarmd`` cuts each large file into blocks of 256 KiB to 4 MiB (about
+  1 MiB on average) with *content-defined chunking*: a rolling hash over the
+  last 64 bytes decides where a block ends, so the boundaries follow the
+  content, not fixed offsets. Each block is identified by its BLAKE3 hash.
+  The block list is computed once per file version, in the same pass as the
+  file's hash.
+* When a job opens a large file, the helper gets only the block list. Reads,
+  including page faults of ``mmap``-ed files, fetch the blocks they touch.
+  Sequential reads fetch two more blocks in the same request, so the next
+  reads find them local.
+* Blocks are stored in the helper's content cache under their hash, like
+  whole files. Parallel jobs needing the same block wait for one transfer.
+
+The effect:
+
+* Reading a little of a large file costs a block or two. A job that reads
+  1 KiB from the middle of a 50 MiB file transfers under 2 MiB; a fresh
+  helper running ``sh`` fetches about 11 MiB instead of shipping the whole
+  ``locale-archive``.
+* **Delta transfer.** When a large file changes, blocks whose bytes didn't
+  change keep their hash and are not transferred again, even when an
+  insertion shifted them. After editing a 40 MiB file in two places, the
+  next job that reads all of it fetches two blocks (under 4 MiB) instead of
+  40 MiB.
+
+Every block is checked against its hash, on the initiator before sending and
+on the helper before storing. A file that changes while a job reads it fails
+the read (``ESTALE``) instead of mixing versions.
+
+Both sides log what this saves. ``corefarmd`` reports the content it served
+per job, before and after compression; the helper reports how much file
+content the job asked for, how much it actually fetched, and how many blocks
+came from its cache:
+
+.. code-block:: text
+
+   [corefarmd] remote 10.0.0.11:7700 exec sh -c ... 68ms (served 1886 KiB, 1825 KiB on the wire)
+   [corefarm-helper] 10.0.0.5:50412 exec sh -c ... exit=0 outputs=0 network=isolated (files 270.5 MiB, fetched 1.8 MiB (1.8 MiB on the wire), blocks 1 fetched / 12 cached) 100ms
 
 Compile mode (any OS)
 ---------------------

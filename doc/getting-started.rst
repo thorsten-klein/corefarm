@@ -36,7 +36,7 @@ On each machine that should donate cores, as a **normal user** (not root):
 .. code-block:: console
 
    $ corefarm-helper --listen 0.0.0.0:7700 --slots 16
-   [corefarm-helper] listening on 0.0.0.0:7700 (slots: 16, sandbox: yes, tls: no)
+   [corefarm-helper] listening on 0.0.0.0:7700 (slots: 16, sandbox: yes, network: isolated, tls: no)
    [corefarm-helper] WARNING: no --tls. Anyone who can reach 0.0.0.0:7700 can run jobs on this machine. ...
 
 ``--slots`` is the number of jobs this machine accepts at once: usually its

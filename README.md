@@ -447,8 +447,9 @@ on the initiator. Writes elsewhere make the job run locally instead.
 
 **On the helper.** Each job runs as the helper's user in a new user and mount
 namespace with `no_new_privs`, its own `/tmp`, a read-only view of the
-initiator's files and a throwaway overlay for writes. The network is not
-isolated yet. Compile-mode jobs only run known compiler names and refuse
+initiator's files and a throwaway overlay for writes, and in its own network
+namespace with only loopback, unless both the initiator and the helper allow
+network access (`--allow-network`). Compile-mode jobs only run known compiler names and refuse
 plugin, spec, wrapper and output-path flags.
 
 **Locally.** `corefarm-helper` listens on loopback unless told otherwise and
@@ -505,9 +506,6 @@ doc/                 Sphinx documentation (GitHub Pages)
 
 Known limitations:
 - Exec mode is Linux to Linux on the same CPU architecture. Other combinations use compile mode.
-- Files are transferred whole. The first job on a fresh helper pays for large
-  files such as `locale-archive`; later jobs read them from the cache.
-- The sandbox does not isolate the network yet.
 - In compile mode, helpers need the same compiler version as the initiator, and preprocessing uses initiator CPU.
 - Without a coordinator, helpers come from a static list per initiator. The
   coordinator's limit per initiator is a fixed cap, not a fair share.
