@@ -15,8 +15,8 @@
 mod denials;
 mod exports;
 mod sched;
-mod watch;
 mod toolchain;
+mod watch;
 mod workspace;
 
 use std::io::Read;
@@ -500,14 +500,7 @@ impl Daemon {
         Ok(Prepared { job, project, exports })
     }
 
-    fn exec_remote(
-        &self,
-        i: usize,
-        label: &str,
-        job: ExecJob,
-        scope: &JobScope,
-        cancel: &Cancel,
-    ) -> (DaemonMsg, u64) {
+    fn exec_remote(&self, i: usize, label: &str, job: ExecJob, scope: &JobScope, cancel: &Cancel) -> (DaemonMsg, u64) {
         let start = Instant::now();
         let addr = self.sched.helper_addr(i);
         let Prepared { job, project, exports } = match self.prepare_exec(label, job, scope) {
