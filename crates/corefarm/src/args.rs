@@ -80,102 +80,141 @@ fn lang_of(source: &str, compiler: &str) -> Option<Lang> {
         _ => return None,
     };
     // g++ / clang++ compile .c files as C++.
-    let driver = Path::new(compiler).file_name().and_then(|f| f.to_str()).unwrap_or(compiler);
+    let driver = Path::new(compiler).file_name().and_then(std::ffi::OsStr::to_str).unwrap_or(compiler);
     if lang == Lang::C && driver.contains("++") { Some(Lang::Cxx) } else { Some(lang) }
 }
 
 fn default_object(source: &str) -> String {
-    let stem = Path::new(source).file_stem().and_then(|s| s.to_str()).unwrap_or("a");
+    let stem = Path::new(source).file_stem().and_then(std::ffi::OsStr::to_str).unwrap_or("a");
     format!("{stem}.o")
+}
+
+/// What `analyze` collects while walking the arguments.
+#[derive(Default)]
+struct Scan {
+    pre: Vec<String>,
+    remote: Vec<String>,
+    target_args: Vec<String>,
+    has_c: bool,
+    source: Option<(String, Lang)>,
+    output: Option<String>,
+    deps: bool,
+    dep_file: bool,
+    dep_target: bool,
+}
+
+impl Scan {
+    fn note_dep_opt(&mut self, a: &str) {
+        if a.starts_with("-MF") {
+            self.dep_file = true;
+        }
+        if a.starts_with("-MT") || a.starts_with("-MQ") {
+            self.dep_target = true;
+        }
+    }
+
+    /// Takes one argument (and its value from `it`, if it has one). `None`
+    /// means the invocation can't be distributed.
+    fn take<'a>(&mut self, a: &str, it: &mut impl Iterator<Item = &'a String>, compiler: &str) -> Option<()> {
+        if is_local_only(a) {
+            return None;
+        }
+        if a == "-c" {
+            self.has_c = true;
+        } else if a == "-o" {
+            self.output = Some(it.next()?.clone());
+        } else if let Some(o) = a.strip_prefix("-o") {
+            self.output = Some(o.to_owned());
+        } else if PRE_FLAGS.contains(&a) {
+            self.deps |= a == "-MD" || a == "-MMD";
+            self.pre.push(a.to_owned());
+        } else if PRE_WITH_VALUE.contains(&a) {
+            self.note_dep_opt(a);
+            self.pre.push(a.to_owned());
+            self.pre.push(it.next()?.clone());
+        } else if PRE_JOINED.iter().any(|p| a.len() > p.len() && a.starts_with(p)) {
+            self.note_dep_opt(a);
+            self.pre.push(a.to_owned());
+        } else if OTHER_WITH_VALUE.contains(&a) {
+            self.option_with_value(a, it.next()?);
+        } else if a.starts_with('-') {
+            self.option(a);
+        } else {
+            self.input(a, compiler)?;
+        }
+        Some(())
+    }
+
+    /// An option with a separate value that both steps need.
+    fn option_with_value(&mut self, a: &str, v: &str) {
+        if a == "-target" {
+            self.target_args.extend([a.to_owned(), v.to_owned()]);
+        }
+        for dst in [&mut self.pre, &mut self.remote] {
+            dst.push(a.to_owned());
+            dst.push(v.to_owned());
+        }
+    }
+
+    /// Any other option: both steps get it.
+    fn option(&mut self, a: &str) {
+        if a.starts_with("--target=") {
+            self.target_args.push(a.to_owned());
+        }
+        self.pre.push(a.to_owned());
+        self.remote.push(a.to_owned());
+    }
+
+    /// A source file; a second one makes the invocation local.
+    fn input(&mut self, a: &str, compiler: &str) -> Option<()> {
+        if self.source.is_some() {
+            return None;
+        }
+        self.source = Some((a.to_owned(), lang_of(a, compiler)?));
+        Some(())
+    }
+
+    /// `-MD`/`-MMD` derive the dep file and target from `-o`, which the
+    /// preprocessing run doesn't get, so spell them out.
+    fn spell_out_deps(&mut self, output: &str) {
+        if !self.deps {
+            return;
+        }
+        if !self.dep_file {
+            self.pre.push("-MF".into());
+            self.pre.push(Path::new(output).with_extension("d").to_string_lossy().into_owned());
+        }
+        if !self.dep_target {
+            self.pre.push("-MQ".into());
+            self.pre.push(output.to_owned());
+        }
+    }
 }
 
 /// Returns `None` when the invocation is not a single-source `-c` compile that
 /// can be distributed (linking, `-E`, response files, unknown sources, ...).
 pub fn analyze(compiler: &str, args: &[String]) -> Option<Plan> {
-    let mut pre: Vec<String> = Vec::new();
-    let mut remote: Vec<String> = Vec::new();
-    let mut target_args: Vec<String> = Vec::new();
-    let mut has_c = false;
-    let mut source: Option<(String, Lang)> = None;
-    let mut output: Option<String> = None;
-    let (mut deps, mut dep_file, mut dep_target) = (false, false, false);
-
-    let mut note_dep_opt = |a: &str| {
-        if a.starts_with("-MF") {
-            dep_file = true;
-        }
-        if a.starts_with("-MT") || a.starts_with("-MQ") {
-            dep_target = true;
-        }
-    };
-
+    let mut scan = Scan::default();
     let mut it = args.iter();
     while let Some(arg) = it.next() {
-        let a = arg.as_str();
-        if is_local_only(a) {
-            return None;
-        }
-        if a == "-c" {
-            has_c = true;
-        } else if a == "-o" {
-            output = Some(it.next()?.clone());
-        } else if let Some(o) = a.strip_prefix("-o") {
-            output = Some(o.to_owned());
-        } else if PRE_FLAGS.contains(&a) {
-            deps |= a == "-MD" || a == "-MMD";
-            pre.push(a.to_owned());
-        } else if PRE_WITH_VALUE.contains(&a) {
-            note_dep_opt(a);
-            pre.push(a.to_owned());
-            pre.push(it.next()?.clone());
-        } else if PRE_JOINED.iter().any(|p| a.len() > p.len() && a.starts_with(p)) {
-            note_dep_opt(a);
-            pre.push(a.to_owned());
-        } else if OTHER_WITH_VALUE.contains(&a) {
-            let v = it.next()?;
-            if a == "-target" {
-                target_args.extend([a.to_owned(), v.clone()]);
-            }
-            for dst in [&mut pre, &mut remote] {
-                dst.push(a.to_owned());
-                dst.push(v.clone());
-            }
-        } else if a.starts_with('-') {
-            if a.starts_with("--target=") {
-                target_args.push(a.to_owned());
-            }
-            pre.push(a.to_owned());
-            remote.push(a.to_owned());
-        } else {
-            if source.is_some() {
-                return None;
-            }
-            source = Some((a.to_owned(), lang_of(a, compiler)?));
-        }
+        scan.take(arg, &mut it, compiler)?;
     }
-
-    if !has_c {
+    if !scan.has_c {
         return None;
     }
-    let (source, lang) = source?;
-    let output = output.unwrap_or_else(|| default_object(&source));
-
-    // `-MD`/`-MMD` derive the dep file and target from `-o`, which the
-    // preprocessing run doesn't get, so spell them out.
-    if deps {
-        if !dep_file {
-            pre.push("-MF".into());
-            pre.push(Path::new(&output).with_extension("d").to_string_lossy().into_owned());
-        }
-        if !dep_target {
-            pre.push("-MQ".into());
-            pre.push(output.clone());
-        }
-    }
-    pre.push("-E".into());
-    pre.push(source.clone());
-
-    Some(Plan { lang, source, output, preprocess_args: pre, remote_args: remote, target_args })
+    let (source, lang) = scan.source.take()?;
+    let output = scan.output.take().unwrap_or_else(|| default_object(&source));
+    scan.spell_out_deps(&output);
+    scan.pre.push("-E".into());
+    scan.pre.push(source.clone());
+    Some(Plan {
+        lang,
+        source,
+        output,
+        preprocess_args: scan.pre,
+        remote_args: scan.remote,
+        target_args: scan.target_args,
+    })
 }
 
 /// Whether a compiler invocation may run in the remote sandbox (`Exec` mode).
