@@ -105,7 +105,7 @@ def test_output_in_private_tmp_falls_back(exec_farm, home_project, tmp_path):
     assert out.exists()
     falls = exec_farm.daemon.lines("fallback")
     assert len(falls) == 1, exec_farm.logs()
-    assert "private to the sandbox" in falls[0]
+    assert "private to each machine" in falls[0]
 
 
 def test_arbitrary_command_changes_are_applied(exec_farm, home_project):
