@@ -70,20 +70,23 @@ is_root() {
 
 # fetch URL FILE
 fetch() {
+    fetch_url=$1
+    fetch_out=$2
     if command -v curl >/dev/null 2>&1; then
-        curl -fsSL --retry 3 -o "$2" "$1"
+        curl -fsSL --retry 3 -o "$fetch_out" "$fetch_url"
     elif command -v wget >/dev/null 2>&1; then
-        wget -q -O "$2" "$1"
+        wget -q -O "$fetch_out" "$fetch_url"
     else
         die "needs curl or wget"
     fi
 }
 
 sha256() {
+    sha_file=$1
     if command -v sha256sum >/dev/null 2>&1; then
-        sha256sum "$1" | cut -d' ' -f1
+        sha256sum "$sha_file" | cut -d' ' -f1
     elif command -v shasum >/dev/null 2>&1; then
-        shasum -a 256 "$1" | cut -d' ' -f1
+        shasum -a 256 "$sha_file" | cut -d' ' -f1
     else
         die "needs sha256sum or shasum to verify the download"
     fi
@@ -119,9 +122,11 @@ create_user() {
 # install_unit NAME DEST_DIR: copies a unit from the archive, pointing it at
 # the binaries in $prefix.
 install_unit() {
-    sed "s#/usr/bin/#$prefix/#g" "$dir/systemd/$1" >"$2/$1"
-    chmod 0644 "$2/$1"
-    echo "installed $2/$1"
+    unit_name=$1
+    unit_dest=$2
+    sed "s#/usr/bin/#$prefix/#g" "$dir/systemd/$unit_name" >"$unit_dest/$unit_name"
+    chmod 0644 "$unit_dest/$unit_name"
+    echo "installed $unit_dest/$unit_name"
 }
 
 install_system_services() {
@@ -171,7 +176,7 @@ echo "downloading $name.tar.gz"
 fetch "$base/$name.tar.gz" "$tmp/$name.tar.gz"
 fetch "$base/SHA256SUMS" "$tmp/SHA256SUMS"
 
-expected=$(awk -v f="$name.tar.gz" '$2 == f || $2 == "*" f { print $1 }' "$tmp/SHA256SUMS")
+expected=$(awk -v f="$name.tar.gz" '$2 == f || $2 == "*" f || $2 == "./" f { print $1 }' "$tmp/SHA256SUMS")
 [ -n "$expected" ] || die "$name.tar.gz is not listed in SHA256SUMS"
 actual=$(sha256 "$tmp/$name.tar.gz")
 [ "$actual" = "$expected" ] || die "checksum mismatch for $name.tar.gz: got $actual, expected $expected"

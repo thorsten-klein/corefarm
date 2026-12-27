@@ -56,7 +56,7 @@ pub fn same_token(a: &str, b: &str) -> bool {
 
 #[cfg(unix)]
 mod imp {
-    use super::*;
+    use super::{Conn, Context, Path, Result, bail};
     use std::fs;
     use std::os::unix::fs::PermissionsExt;
     use std::os::unix::net::{UnixListener, UnixStream};
@@ -99,7 +99,7 @@ mod imp {
 
 #[cfg(not(unix))]
 mod imp {
-    use super::*;
+    use super::{Conn, Path, Result, random_token};
     use anyhow::Context;
     use std::fs;
     use std::net::{TcpListener, TcpStream};

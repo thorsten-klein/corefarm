@@ -140,7 +140,7 @@ pub fn main(svc: &Service, args: Vec<String>, run: RunFn) -> Result<()> {
 
 #[cfg(not(windows))]
 mod imp {
-    use super::*;
+    use super::{Manage, Result, RunFn, Service, bail};
 
     const NOT_WINDOWS: &str = "Windows services are only available on Windows; on Linux use the systemd units \
                                (https://thorsten-klein.github.io/corefarm/configuration/services.html)";
@@ -156,7 +156,7 @@ mod imp {
 
 #[cfg(windows)]
 mod imp {
-    use super::*;
+    use super::{Account, Manage, Result, RunFn, Service};
     use anyhow::Context;
     use std::ffi::OsString;
     use std::path::PathBuf;

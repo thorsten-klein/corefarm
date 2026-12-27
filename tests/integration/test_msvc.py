@@ -104,7 +104,8 @@ def test_compile_error_is_reported_from_local_rerun(msvc_farm, msvc_project, too
     (msvc_project / "c.c").write_text("int broken( {\n")
     r = msvc_farm.run(compile_cmd(msvc_farm, "/Foobj/", "c.c"), cwd=msvc_project, check=False, **env_with(toolbin))
     assert r.returncode != 0
-    assert "c.c" in r.stderr and "error" in r.stderr
+    assert 'c.c' in r.stderr
+    assert 'error' in r.stderr
     assert "remote compile of c.c failed; compiling locally" in r.stderr
     assert not (msvc_project / "obj" / "c.obj").exists()
 

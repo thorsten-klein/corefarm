@@ -44,7 +44,8 @@ def test_timeline_data_and_csv_export(farm, project, reference_output, needs_mak
     jobs = detail["jobs"]
     assert len(jobs) == NSRC
     for j in jobs:
-        assert j["outcome"] == "remote" and j["success"], j
+        assert j['outcome'] == 'remote', j
+        assert j['success'], j
         assert j["host"] in ("h0", "h1")
         assert j["lane"] in (0, 1), "two slots per helper"
         assert detail["build"]["started_ms"] <= j["started_ms"] <= detail["build"]["ended_ms"]
@@ -52,12 +53,15 @@ def test_timeline_data_and_csv_export(farm, project, reference_output, needs_mak
     assert c.api("/api/builds/999999")[0] == 404
 
     status, headers, body = c.raw("/api/jobs.csv")
-    assert status == 200 and headers["Content-Type"].startswith("text/csv")
+    assert status == 200
+    assert headers['Content-Type'].startswith('text/csv')
     rows = list(csv.DictReader(io.StringIO(body.decode())))
-    assert len(rows) == NSRC and {r["outcome"] for r in rows} == {"remote"}
+    assert len(rows) == NSRC
+    assert {r['outcome'] for r in rows} == {'remote'}
     status, _, body = c.raw("/api/builds.csv")
     rows = list(csv.DictReader(io.StringIO(body.decode())))
-    assert rows[0]["id"] == str(b["id"]) and rows[0]["remote"] == str(NSRC)
+    assert rows[0]['id'] == str(b['id'])
+    assert rows[0]['remote'] == str(NSRC)
 
     stats = c.api("/api/stats")[1]
     assert stats["totals"]["jobs"] == NSRC
@@ -76,11 +80,13 @@ def test_history_survives_a_coordinator_restart(farm, project, needs_make):
     c2 = Coordinator(farm.bin_dir, farm.root / "coord")
     farm.coordinator = c2
     st = c2.state()
-    assert st["builds"] and st["builds"][0]["id"] == b["id"]
+    assert st['builds']
+    assert st['builds'][0]['id'] == b['id']
     assert st["builds"][0]["remote"] == NSRC
     assert c2.api(f"/api/builds/{b['id']}")[1]["jobs"][0]["host"] == "h0"
     audit = c2.api("/api/audit")[1]
-    assert audit[0]["action"] == "helper h0" and "slots" in audit[0]["detail"]
+    assert audit[0]['action'] == 'helper h0'
+    assert 'slots' in audit[0]['detail']
     assert (farm.root / "coord" / "coordinator-jobs.jsonl").exists()
 
 
@@ -92,7 +98,8 @@ def test_pools_keep_helpers_apart(farm, project, reference_output, needs_make):
     assert app_output(project) == reference_output
     gpu = farm.helpers[0].addr
     remote = farm.daemon.lines("remote")
-    assert len(remote) == NSRC and not [l for l in remote if gpu in l], farm.logs()
+    assert len(remote) == NSRC, farm.logs()
+    assert not [l for l in remote if gpu in l], farm.logs()
 
     # Moving the daemon to the gpu pool in the UI swaps its helpers.
     name = c.state()["initiators"][0]["name"]

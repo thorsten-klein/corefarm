@@ -42,6 +42,7 @@ version() {
             echo "${GITHUB_REF_NAME#v}"
             return
             ;;
+        *) ;; # branches: a development version from Cargo.toml and the commit
     esac
     cargo_version=$(sed -n 's/^version = "\(.*\)"/\1/p' "$root/Cargo.toml" | head -n 1)
     commit=$(git -C "$root" rev-parse --short=7 HEAD 2>/dev/null || echo unknown)
@@ -49,10 +50,11 @@ version() {
 }
 
 sha256() {
+    sha_file=$1
     if command -v sha256sum >/dev/null 2>&1; then
-        sha256sum "$1" | cut -d' ' -f1
+        sha256sum "$sha_file" | cut -d' ' -f1
     else
-        shasum -a 256 "$1" | cut -d' ' -f1
+        shasum -a 256 "$sha_file" | cut -d' ' -f1
     fi
 }
 
@@ -67,7 +69,7 @@ fetch_nfpm() {
     if [ ! -x "$dir/nfpm" ]; then
         mkdir -p "$dir"
         archive=$dir/nfpm.tar.gz
-        curl -fsSL --retry 3 -o "$archive" \
+        curl -fsSL --proto '=https' --tlsv1.2 --retry 3 -o "$archive" \
             "https://github.com/goreleaser/nfpm/releases/download/v$NFPM_RELEASE/nfpm_${NFPM_RELEASE}_Linux_$host.tar.gz"
         actual=$(sha256 "$archive")
         [ "$actual" = "$expected" ] || die "nfpm checksum mismatch: got $actual, expected $expected"

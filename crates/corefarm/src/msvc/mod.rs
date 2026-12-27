@@ -93,7 +93,7 @@ pub fn masquerade() -> Option<i32> {
         // Started by corefarm itself: never wrap twice.
         return Some(crate::run_local(&argv));
     }
-    Some(main(&argv))
+    Some(compile_all(&argv))
 }
 
 /// The compiler this binary stands in for: `$COREFARM_CL` /
@@ -123,7 +123,7 @@ fn same_file(a: &Path, b: &Path) -> bool {
 }
 
 /// `corefarm cl ...`: `argv[0]` is the compiler.
-pub fn main(argv: &[OsString]) -> i32 {
+pub fn compile_all(argv: &[OsString]) -> i32 {
     // SAFETY: still single-threaded.
     unsafe { std::env::set_var(crate::NESTED_ENV, "1") };
     match prepare(argv) {

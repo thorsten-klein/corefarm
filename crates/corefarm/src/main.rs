@@ -74,7 +74,7 @@ fn main() {
         _ => {}
     }
     if argv[0].to_str().is_some_and(msvc::is_driver) {
-        exit(msvc::main(&argv));
+        exit(msvc::compile_all(&argv));
     }
     // SAFETY: still single-threaded.
     unsafe { std::env::set_var(NESTED_ENV, "1") };

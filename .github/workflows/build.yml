@@ -115,7 +115,7 @@ jobs:
       - name: Checksums
         run: |
           cp packaging/install.sh dist/
-          cd dist && sha256sum * > SHA256SUMS && cat SHA256SUMS
+          cd dist && sha256sum -- ./* > SHA256SUMS && cat SHA256SUMS
 
       - uses: softprops/action-gh-release@4b16ca36ffa01f3b44351ceb81325d21f48602d5 # v3.1.1
         with:

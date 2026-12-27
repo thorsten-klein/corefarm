@@ -44,11 +44,13 @@ def test_pause_and_resume(farm, project, reference_output, needs_make):
     farm.make(project)
     assert app_output(project) == reference_output
     remote = farm.daemon.lines("remote")
-    assert remote and all(other.addr in l for l in remote), farm.logs()
+    assert remote, farm.logs()
+    assert all((other.addr in l for l in remote)), farm.logs()
     assert "paused: local pause" in farm.daemon.text()
 
     out = ctl(farm, 0, "resume").stdout
-    assert out.startswith("resumed") and "accepting jobs" in out, out
+    assert out.startswith('resumed'), out
+    assert 'accepting jobs' in out, out
 
 
 def test_timed_pause_ends_by_itself(farm):
@@ -73,7 +75,8 @@ def test_pause_is_reported_to_the_coordinator(farm):
 def test_errors(farm, tmp_path):
     exe = binary(farm.bin_dir, "corefarm-helper")
     r = subprocess.run([exe, "status", "--control", str(tmp_path / "nope.sock")], capture_output=True, text=True)
-    assert r.returncode != 0 and "no running helper found" in r.stderr
+    assert r.returncode != 0
+    assert 'no running helper found' in r.stderr
     farm.helper(sandbox=False)
     assert "missing unit" in ctl(farm, 0, "pause", "--for", "5", check=False).stderr
 
@@ -82,6 +85,8 @@ def test_errors(farm, tmp_path):
 @pytest.mark.parametrize("program", ["corefarm-helper", "corefarm-coordinator"])
 def test_windows_service_commands_elsewhere(bin_dir, program):
     r = subprocess.run([binary(bin_dir, program), "service", "install"], capture_output=True, text=True)
-    assert r.returncode != 0 and "systemd" in r.stderr, r.stderr
+    assert r.returncode != 0, r.stderr
+    assert 'systemd' in r.stderr, r.stderr
     r = subprocess.run([binary(bin_dir, program), "service", "--help"], capture_output=True, text=True)
-    assert r.returncode == 0 and f"{program} service install" in r.stdout
+    assert r.returncode == 0
+    assert f'{program} service install' in r.stdout

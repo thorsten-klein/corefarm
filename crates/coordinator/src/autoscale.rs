@@ -261,14 +261,16 @@ mod tests {
     fn runs_the_command_with_its_environment() {
         let out = std::env::temp_dir().join(format!("corefarm-scale-{}", std::process::id()));
         let mut c = cfg();
-        c.up = Some(format!("echo $COREFARM_POOL $COREFARM_WANTED_SLOTS > '{}'", out.display()));
+        c.up = Some(if cfg!(windows) {
+            format!("echo %COREFARM_POOL% %COREFARM_WANTED_SLOTS%> \"{}\"", out.display())
+        } else {
+            format!("echo $COREFARM_POOL $COREFARM_WANTED_SLOTS > '{}'", out.display())
+        });
         let a = Autoscaler::new(c);
         let (tx, rx) = std::sync::mpsc::channel();
         a.spawn(Action::Up { pool: "p".into(), wanted: 3, demand: 5, offered: 2 }, move |_, r| tx.send(r).unwrap());
         assert_eq!(rx.recv_timeout(Duration::from_secs(10)).unwrap(), "ok");
-        if cfg!(unix) {
-            assert_eq!(std::fs::read_to_string(&out).unwrap().trim(), "p 3");
-        }
+        assert_eq!(std::fs::read_to_string(&out).unwrap().trim(), "p 3");
         let _ = std::fs::remove_file(&out);
         assert!(run_command("exit 3", &[]).starts_with("failed"));
     }
