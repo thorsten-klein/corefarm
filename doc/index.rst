@@ -82,6 +82,7 @@ Result cache
    examples/team-farm
    examples/mixed-os
    examples/code-generators
+   examples/ci
 
 .. toctree::
    :maxdepth: 1

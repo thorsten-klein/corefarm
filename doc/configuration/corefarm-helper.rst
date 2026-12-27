@@ -9,6 +9,12 @@ dedicated unprivileged user.
 .. code-block:: text
 
    corefarm-helper [OPTIONS]
+   corefarm-helper status | pause [--for DURATION] | resume
+   corefarm-helper service install | uninstall | start | stop     (Windows)
+
+The first form runs the helper. ``status``, ``pause`` and ``resume`` control
+the helper running on the same machine (see :ref:`helper-local-control`);
+``service`` manages the Windows service (see :ref:`helper-windows-service`).
 
 Options
 -------
@@ -88,6 +94,18 @@ Options
    farm off workstations while their users are busy. Not available on
    Windows, where the load isn't known. Default: no limit.
 
+.. option:: --control PATH
+
+   Local control endpoint used by ``status``, ``pause`` and ``resume``.
+   Default: ``control.sock`` in :option:`--workdir` (Windows:
+   ``control.addr``). The packaged systemd unit uses
+   ``/run/corefarm-helper/control.sock``.
+
+.. option:: --service
+
+   Run under the Windows service manager. ``corefarm-helper service install``
+   sets it; don't use it yourself.
+
 .. option:: --config FILE
 
    Read the ``[helper]`` section of this file instead of the default
@@ -127,7 +145,9 @@ A helper stops taking new jobs while
 * the current time is outside every :option:`--schedule` window,
 * the load is above :option:`--max-load`,
 * it is disabled in the coordinator, or the coordinator set its donated slots
-  to 0.
+  to 0,
+* someone paused it on the machine with ``corefarm-helper pause`` (this wins
+  over everything else, see below).
 
 The state is checked every 2 seconds and logged when it changes:
 
@@ -147,6 +167,95 @@ coordinator are logged too:
    [corefarm-helper] registered with coordinator coord:7690 as ws-bob
    [corefarm-helper] coordinator: enabled, slots: 2
    [corefarm-helper] coordinator: disabled, slots: 4 (own setting)
+
+.. _helper-local-control:
+
+Status, pause and resume
+------------------------
+
+The person working at a helper machine can see what the helper does and
+take their cores back for a while, without a coordinator and without
+network access:
+
+.. code-block:: console
+
+   $ corefarm-helper status
+   helper:      ws-bob (corefarm 0.1.0), listening on 0.0.0.0:7700, sandbox: yes
+   state:       accepting jobs
+   slots:       2 of 8 busy
+   coordinator: coord:7690 (connected)
+         12s  10.0.0.5:50412          exec cc src/parser.c
+          3s  10.0.0.7:41210          compile src/lexer.c
+
+   $ corefarm-helper pause --for 2h
+   paused for 2h00m
+   ...
+   state:       paused: local pause (2h00m left)
+
+   $ corefarm-helper resume
+   resumed
+
+``pause`` without ``--for`` lasts until ``resume`` or until the helper
+restarts. ``--for`` takes a duration with units: ``90s``, ``30m``, ``2h``,
+``1h30m``, ``1d``. Running jobs finish; new jobs are rejected and initiators
+use other helpers or build locally. The coordinator shows the pause as the
+helper's status. ``resume`` only ends the local pause: a schedule, load limit
+or coordinator setting that pauses the helper still applies.
+
+The commands find the helper through its control endpoint:
+
+* **Linux, macOS**: a Unix socket, ``control.sock`` in the helper's work
+  directory, with mode ``0600``. Only the helper's user and root can use it,
+  so for the packaged service run ``sudo corefarm-helper status``.
+* **Windows**: the helper listens on a random loopback port and writes the
+  port and a random token to ``control.addr`` in its work directory. Only
+  users who can read that file can control the helper.
+
+The commands read the work directory from the same options and config file
+as the helper (``--workdir``, ``--config``); pass ``--control PATH`` to name
+the endpoint directly. If there is no endpoint there, they try the one of the
+system service: ``/run/corefarm-helper/control.sock`` on Linux,
+``C:\ProgramData\corefarm\helper\control.addr`` on Windows.
+
+.. note::
+
+   A tray icon for desktop helpers is not part of corefarm yet: the
+   cross-platform tray libraries need a GUI toolkit (GTK on Linux), which
+   doesn't fit the small, dependency-free binaries. Desktop users can bind
+   ``corefarm-helper pause --for 1h`` and ``resume`` to a keyboard shortcut
+   or launcher; ``status`` output is stable enough for scripts and status
+   bar widgets.
+
+.. _helper-windows-service:
+
+Windows service
+---------------
+
+On Windows the helper runs as a service. From an elevated prompt:
+
+.. code-block:: doscon
+
+   > corefarm-helper service install -- --config C:\ProgramData\corefarm\config.toml
+   > corefarm-helper service start
+
+``service install`` registers the service ``corefarm-helper`` to start with
+Windows as ``NT AUTHORITY\LocalService`` (few privileges; the helper runs
+compilers for other machines) and to restart 10 seconds after a failure.
+Everything after ``--`` is passed to the helper. Options:
+
+``--manual``
+   Don't start with Windows, only with ``service start``.
+``--account local-service|network-service|local-system``
+   The account the service runs as. Default: ``local-service``.
+
+``service stop``, ``service start`` and ``service uninstall`` do what they
+say. The service writes its log to
+``C:\ProgramData\corefarm\log\corefarm-helper.log`` (the previous log is
+kept as ``.log.old`` once it reaches 10 MB).
+
+The release archive contains ``install-service.ps1``, which does all of this,
+including the config file and directory permissions; see
+:ref:`windows-service-install`.
 
 Disk usage
 ----------

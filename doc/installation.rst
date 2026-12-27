@@ -20,35 +20,154 @@ no runtime dependencies.
 
 Installing all of them everywhere is simplest.
 
+.. _prebuilt-binaries:
+
 Prebuilt binaries
 -----------------
 
-Download the archive for your platform from the
-`releases page <https://github.com/thorsten-klein/corefarm/releases>`_:
+Every `release <https://github.com/thorsten-klein/corefarm/releases>`_
+contains:
 
 .. list-table::
    :header-rows: 1
 
    * - Platform
-     - Archive
+     - Files
    * - Linux x86_64 (static)
-     - ``corefarm-<version>-x86_64-unknown-linux-musl.tar.gz``
+     - ``corefarm-<version>-x86_64-unknown-linux-musl.tar.gz``,
+       ``corefarm_<version>-1_amd64.deb``, ``corefarm-<version>-1.x86_64.rpm``
    * - Linux aarch64 (static)
-     - ``corefarm-<version>-aarch64-unknown-linux-musl.tar.gz``
+     - ``corefarm-<version>-aarch64-unknown-linux-musl.tar.gz``,
+       ``corefarm_<version>-1_arm64.deb``, ``corefarm-<version>-1.aarch64.rpm``
    * - Windows x86_64
      - ``corefarm-<version>-x86_64-pc-windows-msvc.zip``
+   * - all
+     - ``SHA256SUMS`` (checksums of all files), ``install.sh``
 
-Each archive contains all four binaries. There are no macOS archives for
-now; on macOS, build :ref:`from source <from-source>`. Put the binaries on your
-``PATH``:
+Each archive and package contains all four binaries. The Linux binaries are
+static, so the same files work on every distribution. There are no macOS
+builds for now; on macOS, build :ref:`from source <from-source>`.
+
+Builds of the ``develop`` branch, including the packages, are attached to
+each run of the *Build* workflow on GitHub Actions.
+
+Packages (Debian, Ubuntu, Fedora, RHEL, SUSE)
+^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
 
 .. code-block:: console
 
+   $ sudo apt install ./corefarm_<version>-1_amd64.deb       # Debian, Ubuntu
+   $ sudo dnf install ./corefarm-<version>-1.x86_64.rpm      # Fedora, RHEL
+   $ sudo zypper install ./corefarm-<version>-1.x86_64.rpm   # openSUSE, SLES
+
+The package installs
+
+* the binaries to ``/usr/bin``,
+* the systemd units ``corefarm-helper.service`` and
+  ``corefarm-coordinator.service`` (system services running as the user
+  ``corefarm``, which the package creates) and ``corefarmd.service`` (a user
+  service),
+* an example ``/etc/corefarm/config.toml`` with every line commented out.
+  Your changes to it are kept on upgrades.
+
+It doesn't enable or start any service: configure first, then start what
+this machine should run. See :doc:`configuration/services`.
+
+.. code-block:: console
+
+   $ sudoedit /etc/corefarm/config.toml          # [helper] listen, tls, ...
+   $ sudo systemctl enable --now corefarm-helper
+   $ sudo corefarm-helper status
+
+Removing the package stops and disables the services. The ``corefarm`` user
+and ``/var/lib/corefarm`` (helper cache, coordinator settings) are kept.
+
+Install script (any Linux)
+^^^^^^^^^^^^^^^^^^^^^^^^^^
+
+``install.sh`` downloads the archive for this machine's architecture,
+checks it against the release's ``SHA256SUMS`` and installs the binaries:
+
+.. code-block:: console
+
+   $ curl -fsSL https://github.com/thorsten-klein/corefarm/releases/latest/download/install.sh | sh
+
+As root it installs to ``/usr/local/bin``, otherwise to ``~/.local/bin``.
+Options (pass them with ``sh -s -- OPTIONS`` when piping):
+
+``--version TAG``
+   A specific release, for example ``v0.2.0``. Default: the latest release.
+``--prefix DIR``
+   Install the binaries into ``DIR``.
+``--helper``, ``--coordinator``
+   Also install the systemd system unit(s), create the ``corefarm`` user and
+   an example ``/etc/corefarm/config.toml``. Needs root. The units are not
+   enabled or started.
+``--daemon``
+   Also install the ``corefarmd`` systemd user unit for the current user.
+
+.. code-block:: console
+
+   $ curl -fsSL https://github.com/thorsten-klein/corefarm/releases/latest/download/install.sh \
+       | sudo sh -s -- --helper
+
+To read the script before running it, download it first. To install from a
+mirror, set ``COREFARM_BASE_URL`` (files at ``URL/TAG/...``) and pass
+``--version``.
+
+Archives
+^^^^^^^^
+
+Unpack and put the binaries on your ``PATH``:
+
+.. code-block:: console
+
+   $ sha256sum --check --ignore-missing SHA256SUMS
    $ tar xf corefarm-<version>-x86_64-unknown-linux-musl.tar.gz
    $ sudo install corefarm-<version>-x86_64-unknown-linux-musl/corefarm* /usr/local/bin/
 
-Builds of the ``develop`` branch are attached to each run of the *Build*
-workflow on GitHub Actions.
+The Linux archives also contain the systemd units (``systemd/``) and the
+example config file (``config.toml.example``).
+
+.. _windows-service-install:
+
+Windows
+^^^^^^^
+
+Unpack the zip archive. For initiators, put the directory on your ``PATH``
+and start ``corefarmd`` at logon (see :doc:`configuration/services`).
+
+On helper machines, and for a coordinator, run ``install-service.ps1`` from
+the archive in an elevated PowerShell:
+
+.. code-block:: doscon
+
+   > powershell -ExecutionPolicy Bypass -File .\install-service.ps1 -Helper
+   > powershell -ExecutionPolicy Bypass -File .\install-service.ps1 -Coordinator -OpenFirewall
+
+It
+
+* copies the binaries to ``C:\Program Files\corefarm`` and adds that to the
+  system ``PATH``,
+* creates ``C:\ProgramData\corefarm`` with a config file, the helper's work
+  directory and a log directory, readable only by Administrators, SYSTEM and
+  the service account,
+* registers the service(s) with ``corefarm-helper service install`` (see
+  :ref:`helper-windows-service`): started with Windows, running as
+  ``NT AUTHORITY\LocalService``, restarted on failure, and starts them.
+
+``-OpenFirewall`` allows inbound TCP 7700 (helper) or 7690 (coordinator),
+``-NoStart`` only registers the services, and ``-Uninstall`` removes them.
+Edit ``C:\ProgramData\corefarm\config.toml`` (at least ``listen`` and
+``tls`` in ``[helper]``) and restart the service:
+
+.. code-block:: doscon
+
+   > notepad C:\ProgramData\corefarm\config.toml
+   > powershell Restart-Service corefarm-helper
+   > corefarm-helper status
+
+There is no MSI installer yet.
 
 .. _from-source:
 
