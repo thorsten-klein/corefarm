@@ -452,6 +452,7 @@ mod tests {
         assert_eq!(key(&id, &g0, x, b"i"), key(&id, &g0, y, b"i"));
     }
 
+    #[cfg(unix)] // Unix paths, see basedir.rs
     #[test]
     fn base_dirs_make_checkouts_interchangeable() {
         let id = [1u8; 32];

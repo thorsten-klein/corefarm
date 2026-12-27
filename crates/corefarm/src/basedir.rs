@@ -212,7 +212,8 @@ pub fn compiler_supports_map(compiler: &str, id_hex: &str, cache_dir: &Path) -> 
     ok
 }
 
-#[cfg(test)]
+// Unix paths: base_dir is only used with GCC-style compilers on Unix so far.
+#[cfg(all(test, unix))]
 mod tests {
     use super::*;
 
