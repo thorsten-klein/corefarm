@@ -128,7 +128,7 @@ fn local_minute() -> u32 {
 // ---------------------------------------------------------------------------
 
 fn cpus() -> f64 {
-    thread::available_parallelism().map(|n| n.get()).unwrap_or(1) as f64
+    thread::available_parallelism().map(std::num::NonZero::get).unwrap_or(1) as f64
 }
 
 /// One-minute load average per CPU, if the platform reports it.

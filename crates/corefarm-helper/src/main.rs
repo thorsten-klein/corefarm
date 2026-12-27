@@ -89,7 +89,7 @@ fn parse_args(args: Vec<String>) -> Result<Config> {
     let schedule = file.schedule.iter().map(|w| control::Window::parse(w)).collect::<Result<Vec<_>>>()?;
     let mut cfg = Config {
         listen: file.listen.unwrap_or_else(|| "127.0.0.1:7700".into()),
-        slots: file.slots.unwrap_or_else(|| thread::available_parallelism().map(|n| n.get()).unwrap_or(1)),
+        slots: file.slots.unwrap_or_else(|| thread::available_parallelism().map(std::num::NonZero::get).unwrap_or(1)),
         workdir: file.workdir.unwrap_or_else(|| std::env::temp_dir().join("corefarm-helper")),
         cache_mb: file.cache_size_mb.unwrap_or(10240),
         tls: file.tls,

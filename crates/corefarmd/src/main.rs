@@ -74,7 +74,9 @@ fn parse_args(args: Vec<String>) -> Result<Config> {
             .filter(|p| !p.is_empty())
             .or(file.socket)
             .unwrap_or_else(ipc::default_endpoint),
-        local_slots: file.local_slots.unwrap_or_else(|| thread::available_parallelism().map(|n| n.get()).unwrap_or(1)),
+        local_slots: file
+            .local_slots
+            .unwrap_or_else(|| thread::available_parallelism().map(std::num::NonZero::get).unwrap_or(1)),
         helpers: file
             .helpers
             .iter()
@@ -433,20 +435,68 @@ fn session_id() -> u64 {
     nanos ^ (u64::from(std::process::id()) << 32)
 }
 
+/// `corefarmd gen-certs DIR`.
+fn gen_certs(dir: Option<String>) -> Result<()> {
+    let dir = dir.context("gen-certs needs a directory")?;
+    let written = corefarm_proto::tls::generate(Path::new(&dir))?;
+    for p in &written {
+        println!("wrote {}", p.display());
+    }
+    println!(
+        "\nHelpers need ca.pem, helper.pem and helper.key   (corefarm-helper --tls DIR)\n\
+         Initiators need ca.pem, initiator.pem and initiator.key   (corefarmd --tls DIR)\n\
+         Keep ca.key offline; it can issue certificates the whole farm trusts."
+    );
+    Ok(())
+}
+
+/// Keeps a session with the coordinator, reconnecting every 5 s.
+fn spawn_coordinator(d: Arc<Daemon>, addr: String) {
+    thread::spawn(move || {
+        let mut logged = false;
+        loop {
+            if let Err(e) = d.coordinator_session(&addr, &mut logged) {
+                if !logged {
+                    eprintln!("[corefarmd] coordinator {addr}: {e:#}");
+                    logged = true;
+                }
+            }
+            thread::sleep(Duration::from_secs(5));
+        }
+    });
+}
+
+/// Learns helper capabilities before taking jobs, then keeps checking.
+fn start_probes(daemon: &Arc<Daemon>) {
+    let probes: Vec<_> = (0..daemon.sched.helper_count())
+        .map(|i| {
+            let d = Arc::clone(daemon);
+            thread::spawn(move || d.probe(i))
+        })
+        .collect();
+    for p in probes {
+        let _ = p.join();
+    }
+    let d = Arc::clone(daemon);
+    thread::spawn(move || {
+        let mut round = 0u64;
+        loop {
+            thread::sleep(Duration::from_secs(5));
+            round += 1;
+            for i in 0..d.sched.helper_count() {
+                // Down or unknown helpers every 5 s, healthy ones every minute.
+                if d.sched.needs_probe(i) || (round % 12 == 0 && d.sched.is_static(i)) {
+                    d.probe(i);
+                }
+            }
+        }
+    });
+}
+
 fn run() -> Result<()> {
     let mut args = std::env::args().skip(1).peekable();
     if args.peek().map(String::as_str) == Some("gen-certs") {
-        let dir = args.nth(1).context("gen-certs needs a directory")?;
-        let written = corefarm_proto::tls::generate(Path::new(&dir))?;
-        for p in &written {
-            println!("wrote {}", p.display());
-        }
-        println!(
-            "\nHelpers need ca.pem, helper.pem and helper.key   (corefarm-helper --tls DIR)\n\
-             Initiators need ca.pem, initiator.pem and initiator.key   (corefarmd --tls DIR)\n\
-             Keep ca.key offline; it can issue certificates the whole farm trusts."
-        );
-        return Ok(());
+        return gen_certs(args.nth(1));
     }
     let cfg = parse_args(args.collect())?;
     let tls = match &cfg.tls {
@@ -466,47 +516,10 @@ fn run() -> Result<()> {
         reports: cfg.coordinator.as_ref().map(|_| Mutex::new(Vec::new())),
     });
     if let Some(addr) = cfg.coordinator.clone() {
-        let d = Arc::clone(&daemon);
-        thread::spawn(move || {
-            let mut logged = false;
-            loop {
-                if let Err(e) = d.coordinator_session(&addr, &mut logged) {
-                    if !logged {
-                        eprintln!("[corefarmd] coordinator {addr}: {e:#}");
-                        logged = true;
-                    }
-                }
-                thread::sleep(Duration::from_secs(5));
-            }
-        });
+        spawn_coordinator(Arc::clone(&daemon), addr);
     }
 
-    // Learn helper capabilities before taking jobs, then keep checking.
-    let probes: Vec<_> = (0..daemon.sched.helper_count())
-        .map(|i| {
-            let d = Arc::clone(&daemon);
-            thread::spawn(move || d.probe(i))
-        })
-        .collect();
-    for p in probes {
-        let _ = p.join();
-    }
-    {
-        let d = Arc::clone(&daemon);
-        thread::spawn(move || {
-            let mut round = 0u64;
-            loop {
-                thread::sleep(Duration::from_secs(5));
-                round += 1;
-                for i in 0..d.sched.helper_count() {
-                    // Down or unknown helpers every 5 s, healthy ones every minute.
-                    if d.sched.needs_probe(i) || (round % 12 == 0 && d.sched.is_static(i)) {
-                        d.probe(i);
-                    }
-                }
-            }
-        });
-    }
+    start_probes(&daemon);
 
     prepare_endpoint(&cfg.socket)?;
     let listener = ipc::bind(&cfg.socket).with_context(|| format!("bind {}", cfg.socket))?;

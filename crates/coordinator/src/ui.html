@@ -73,7 +73,12 @@
 
   <section>
     <h2>Helpers <small>donated slots can be changed at runtime; empty means the helper's own setting</small></h2>
-    <div class="scroll"><table id="helpers"></table></div>
+    <div class="scroll"><table>
+      <thead><tr><th>Name</th><th>Address</th><th>Platform</th><th>Status</th><th>Busy</th>
+    <th class="num">Load/CPU</th><th class="num">Free mem</th><th class="num">Jobs</th>
+    <th>Donated slots</th><th>Enabled</th></tr></thead>
+      <tbody id="helpers"></tbody>
+    </table></div>
   </section>
 
   <section>
@@ -89,29 +94,46 @@
 
   <section>
     <h2>Builds <small>jobs of one initiator, split by pauses over 30 s</small></h2>
-    <div class="scroll"><table id="builds"></table></div>
+    <div class="scroll"><table>
+      <thead><tr><th>#</th><th>Initiator</th><th>Started</th><th class="num">Duration</th>
+    <th class="num">Remote</th><th class="num">Local</th><th class="num">Cached</th><th class="num">Fallback</th>
+    <th class="num">Job time</th><th class="num">Served</th></tr></thead>
+      <tbody id="builds"></tbody>
+    </table></div>
   </section>
 
   <section>
     <h2>Recent jobs</h2>
-    <div class="scroll"><table id="jobs"></table></div>
+    <div class="scroll"><table>
+      <thead><tr><th>Finished</th><th>Initiator</th><th>Job</th><th>Ran</th><th>Where / why</th>
+    <th class="num">Time</th><th class="num">Served</th></tr></thead>
+      <tbody id="jobs"></tbody>
+    </table></div>
   </section>
 
   <section>
     <h2>Initiators</h2>
-    <div class="scroll"><table id="initiators"></table></div>
+    <div class="scroll"><table>
+      <thead><tr><th>Initiator</th><th>Status</th><th class="num">Jobs</th></tr></thead>
+      <tbody id="initiators"></tbody>
+    </table></div>
   </section>
 </main>
-<script>
-"use strict";
+<script type="module">
 const $ = (id) => document.getElementById(id);
 const esc = (s) => String(s ?? "").replace(/[&<>"']/g, (c) =>
   ({ "&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;", "'": "&#39;" }[c]));
 const fmtTime = (secs) => secs ? new Date(secs * 1000).toLocaleTimeString() : "";
-const fmtDur = (ms) => ms < 1000 ? ms + " ms" : ms < 60000 ? (ms / 1000).toFixed(1) + " s"
-  : Math.floor(ms / 60000) + " min " + Math.round((ms % 60000) / 1000) + " s";
-const fmtBytes = (b) => b < 1024 ? b + " B" : b < 1048576 ? (b / 1024).toFixed(0) + " KiB"
-  : (b / 1048576).toFixed(1) + " MiB";
+function fmtDur(ms) {
+  if (ms < 1000) return ms + " ms";
+  if (ms < 60000) return (ms / 1000).toFixed(1) + " s";
+  return Math.floor(ms / 60000) + " min " + Math.round((ms % 60000) / 1000) + " s";
+}
+function fmtBytes(b) {
+  if (b < 1024) return b + " B";
+  if (b < 1048576) return (b / 1024).toFixed(0) + " KiB";
+  return (b / 1048576).toFixed(1) + " MiB";
+}
 let editing = false;
 
 async function post(path, body) {
@@ -127,8 +149,9 @@ async function post(path, body) {
 function statusPill(h) {
   if (!h.online) return '<span class="pill off">offline</span>';
   if (h.offered) return '<span class="pill ok">available</span>';
-  const cls = h.status.startsWith("disabled") ? "off" : h.status.startsWith("paused") || h.status.startsWith("busy")
-    || h.status.startsWith("low") ? "warn" : "bad";
+  let cls = "bad";
+  if (h.status.startsWith("disabled")) cls = "off";
+  else if (["paused", "busy", "low"].some((p) => h.status.startsWith(p))) cls = "warn";
   return `<span class="pill ${cls}">${esc(h.status)}</span>`;
 }
 
@@ -136,12 +159,10 @@ function renderHelpers(helpers) {
   if (editing) return;
   const t = $("helpers");
   if (!helpers.length) {
-    t.innerHTML = '<tr><td class="empty">No helpers yet. Start one with <code>corefarm-helper --coordinator HOST:7690</code>.</td></tr>';
+    t.innerHTML = '<tr><td class="empty" colspan="10">No helpers yet. Start one with <code>corefarm-helper --coordinator HOST:7690</code>.</td></tr>';
     return;
   }
-  t.innerHTML = `<tr><th>Name</th><th>Address</th><th>Platform</th><th>Status</th><th>Busy</th>
-    <th class="num">Load/CPU</th><th class="num">Free mem</th><th class="num">Jobs</th>
-    <th>Donated slots</th><th>Enabled</th></tr>` + helpers.map((h) => {
+  t.innerHTML = helpers.map((h) => {
     const pct = h.slots ? Math.min(100, (100 * h.running) / h.slots) : 0;
     return `<tr data-name="${esc(h.name)}">
       <td><b>${esc(h.name)}</b></td>
@@ -161,10 +182,8 @@ function renderHelpers(helpers) {
 
 function renderBuilds(builds) {
   const t = $("builds");
-  if (!builds.length) { t.innerHTML = '<tr><td class="empty">No builds reported yet.</td></tr>'; return; }
-  t.innerHTML = `<tr><th>#</th><th>Initiator</th><th>Started</th><th class="num">Duration</th>
-    <th class="num">Remote</th><th class="num">Local</th><th class="num">Cached</th><th class="num">Fallback</th>
-    <th class="num">Job time</th><th class="num">Served</th></tr>` + builds.slice(0, 30).map((b) => `<tr>
+  if (!builds.length) { t.innerHTML = '<tr><td class="empty" colspan="10">No builds reported yet.</td></tr>'; return; }
+  t.innerHTML = builds.slice(0, 30).map((b) => `<tr>
       <td class="muted">${b.id}</td><td>${esc(b.initiator)}</td><td>${fmtTime(b.started)}</td>
       <td class="num">${b.last > b.started ? fmtDur((b.last - b.started) * 1000) : "&lt; 1 s"}</td>
       <td class="num">${b.remote}</td><td class="num">${b.local}</td><td class="num">${b.cached}</td>
@@ -174,10 +193,9 @@ function renderBuilds(builds) {
 
 function renderJobs(jobs) {
   const t = $("jobs");
-  if (!jobs.length) { t.innerHTML = '<tr><td class="empty">No jobs reported yet.</td></tr>'; return; }
+  if (!jobs.length) { t.innerHTML = '<tr><td class="empty" colspan="7">No jobs reported yet.</td></tr>'; return; }
   const cls = { remote: "ok", cached: "ok", local: "off", fallback: "warn" };
-  t.innerHTML = `<tr><th>Finished</th><th>Initiator</th><th>Job</th><th>Ran</th><th>Where / why</th>
-    <th class="num">Time</th><th class="num">Served</th></tr>` + jobs.slice(0, 50).map((j) => `<tr>
+  t.innerHTML = jobs.slice(0, 50).map((j) => `<tr>
       <td class="muted">${fmtTime(j.finished)}</td><td>${esc(j.initiator)}</td><td>${esc(j.label)}</td>
       <td><span class="pill ${cls[j.outcome] || "off"}">${esc(j.outcome)}</span></td>
       <td class="muted" title="${esc(j.detail)}">${esc(j.detail.length > 70 ? j.detail.slice(0, 70) + "…" : j.detail)}</td>
@@ -187,10 +205,10 @@ function renderJobs(jobs) {
 function renderInitiators(list) {
   const t = $("initiators");
   if (!list.length) {
-    t.innerHTML = '<tr><td class="empty">No initiators yet. Start <code>corefarmd --coordinator HOST:7690</code>.</td></tr>';
+    t.innerHTML = '<tr><td class="empty" colspan="3">No initiators yet. Start <code>corefarmd --coordinator HOST:7690</code>.</td></tr>';
     return;
   }
-  t.innerHTML = `<tr><th>Initiator</th><th>Status</th><th class="num">Jobs</th></tr>` + list.map((i) => `<tr>
+  t.innerHTML = list.map((i) => `<tr>
     <td>${esc(i.name)}</td><td>${i.online ? '<span class="pill ok">online</span>' : '<span class="pill off">offline</span>'}</td>
     <td class="num">${i.jobs}</td></tr>`).join("");
 }
@@ -268,7 +286,7 @@ $("settings").addEventListener("submit", async (e) => {
   } catch (err) { $("settings-msg").textContent = err.message; }
 });
 
-refresh();
+await refresh();
 setInterval(refresh, 2000);
 </script>
 </body>
