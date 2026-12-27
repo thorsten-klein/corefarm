@@ -19,7 +19,9 @@ use std::time::{Duration, Instant};
 
 use anyhow::{Result, bail};
 use corefarm_proto::chunk::{BlockRange, BlockRef};
-use corefarm_proto::{Digest, ExecEvent, ExecJob, ExecResult, FsReply, FsRequest, Meta, read_frame, write_frame};
+use corefarm_proto::{
+    Digest, ExecEvent, ExecJob, ExecResult, FsReply, FsRequest, HEARTBEAT, Meta, read_frame, write_frame,
+};
 use serde::{Deserialize, Serialize};
 
 use crate::cas::{Cas, Claim, TryClaim};
@@ -405,7 +407,7 @@ pub fn run_exec<C: std::io::Read + std::io::Write + ?Sized>(
         .stderr(Stdio::piped())
         .spawn()?;
     let mut to_child = child.stdin.take().expect("piped");
-    let mut from_child = std::io::BufReader::new(child.stdout.take().expect("piped"));
+    let from_child = std::io::BufReader::new(child.stdout.take().expect("piped"));
     let mut child_err = child.stderr.take().expect("piped");
     let err_reader = std::thread::spawn(move || {
         let mut buf = Vec::new();
@@ -432,39 +434,28 @@ pub fn run_exec<C: std::io::Read + std::io::Write + ?Sized>(
         })
     };
 
-    let label = job.label.clone();
     write_frame(&mut to_child, &ParentMsg::Job(job.clone()))?;
-    let outcome = loop {
-        match read_frame::<_, ChildMsg>(&mut from_child) {
-            Ok(ChildMsg::Fs(req)) => {
-                let reply = serve(conn, cas, meta, &job, req, stats)?;
-                write_frame(&mut to_child, &reply)?;
-            }
-            Ok(ChildMsg::Done(res)) => {
-                let summary = format!(
-                    "{label} exit={} outputs={} network={} ({})",
-                    res.exit_code,
-                    res.outputs.len(),
-                    if job.allow_network { "yes" } else { "isolated" },
-                    stats.summary()
-                );
-                write_frame(conn, &ExecEvent::Done(res))?;
-                break Ok(summary);
-            }
-            Ok(ChildMsg::Failed(why)) => {
-                write_frame(conn, &ExecEvent::Rejected(why.clone()))?;
-                break Err(why);
-            }
-            Err(_) => {
-                let _ = child.kill();
-                let status = child.wait()?;
-                let stderr = err_reader.join().unwrap_or_default();
-                let why = format!("sandbox ended ({status}): {}", stderr.trim());
-                write_frame(conn, &ExecEvent::Rejected(why.clone()))?;
-                finished.store(true, Ordering::Relaxed);
-                let _ = watchdog.join();
-                return Err(anyhow::anyhow!(why));
-            }
+    let from_child = child_messages(from_child);
+    let relayed = relay(conn, cas, meta, &job, &from_child, &mut to_child, stats);
+    let outcome = match relayed {
+        Ok(Relayed::Done(summary)) => Ok(summary),
+        Ok(Relayed::Failed(why)) => Err(anyhow::anyhow!(why)),
+        Ok(Relayed::ChildGone) => {
+            let _ = child.kill();
+            let status = child.wait()?;
+            let stderr = err_reader.join().unwrap_or_default();
+            let why = format!("sandbox ended ({status}): {}", stderr.trim());
+            // The initiator may be gone as well; the job is over either way.
+            let _ = write_frame(conn, &ExecEvent::Rejected(why.clone()));
+            finished.store(true, Ordering::Relaxed);
+            let _ = watchdog.join();
+            return Err(anyhow::anyhow!(why));
+        }
+        // The initiator went away (it ran the job locally, or gave up):
+        // stop the job instead of letting it run until the timeout.
+        Err(e) => {
+            let _ = child.kill();
+            Err(e.context("initiator connection lost"))
         }
     };
     finished.store(true, Ordering::Relaxed);
@@ -472,7 +463,85 @@ pub fn run_exec<C: std::io::Read + std::io::Write + ?Sized>(
     let _ = child.wait();
     let _ = watchdog.join();
     let _ = err_reader.join();
-    outcome.map_err(|e| anyhow::anyhow!(e))
+    outcome
+}
+
+/// How relaying a job's messages ended.
+#[cfg(target_os = "linux")]
+enum Relayed {
+    /// Finished; the summary for the log.
+    Done(String),
+    /// The sandbox reported a failure, already passed on.
+    Failed(String),
+    /// The sandbox stopped talking without a result.
+    ChildGone,
+}
+
+/// Messages from the sandbox child, read on their own thread so the relay
+/// can send heartbeats while the child is quiet.
+#[cfg(target_os = "linux")]
+fn child_messages<R: std::io::Read + Send + 'static>(mut from_child: R) -> std::sync::mpsc::Receiver<Result<ChildMsg>> {
+    let (tx, rx) = std::sync::mpsc::channel();
+    std::thread::spawn(move || {
+        loop {
+            let msg = read_frame::<_, ChildMsg>(&mut from_child);
+            let more = matches!(msg, Ok(ChildMsg::Fs(_)));
+            if tx.send(msg).is_err() || !more {
+                return;
+            }
+        }
+    });
+    rx
+}
+
+/// Passes the child's file system requests on and its result back, with a
+/// heartbeat to `corefarmd` whenever the child is quiet for [`HEARTBEAT`].
+/// Errors are problems talking to `corefarmd`.
+#[cfg(target_os = "linux")]
+fn relay<C: std::io::Read + std::io::Write + ?Sized, W: std::io::Write>(
+    conn: &mut C,
+    cas: &Cas,
+    meta: &MetaCache,
+    job: &ExecJob,
+    from_child: &std::sync::mpsc::Receiver<Result<ChildMsg>>,
+    to_child: &mut W,
+    stats: &mut Transfer,
+) -> Result<Relayed> {
+    use std::sync::mpsc::RecvTimeoutError;
+    loop {
+        let msg = match from_child.recv_timeout(HEARTBEAT) {
+            Ok(Ok(msg)) => msg,
+            Ok(Err(_)) | Err(RecvTimeoutError::Disconnected) => return Ok(Relayed::ChildGone),
+            Err(RecvTimeoutError::Timeout) => {
+                write_frame(conn, &ExecEvent::Working)?;
+                continue;
+            }
+        };
+        match msg {
+            ChildMsg::Fs(req) => {
+                let reply = serve(conn, cas, meta, job, req, stats)?;
+                if write_frame(to_child, &reply).is_err() {
+                    return Ok(Relayed::ChildGone);
+                }
+            }
+            ChildMsg::Done(res) => {
+                let summary = format!(
+                    "{} exit={} outputs={} network={} ({})",
+                    job.label,
+                    res.exit_code,
+                    res.outputs.len(),
+                    if job.allow_network { "yes" } else { "isolated" },
+                    stats.summary()
+                );
+                write_frame(conn, &ExecEvent::Done(res))?;
+                return Ok(Relayed::Done(summary));
+            }
+            ChildMsg::Failed(why) => {
+                write_frame(conn, &ExecEvent::Rejected(why.clone()))?;
+                return Ok(Relayed::Failed(why));
+            }
+        }
+    }
 }
 
 struct RemoveDir<'a>(&'a Path);

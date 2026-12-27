@@ -391,17 +391,48 @@ fn read_exact_at(f: &fs::File, buf: &mut [u8], offset: u64) -> std::io::Result<(
 /// is gone afterwards.
 const PRIVATE_DIRS: &[&str] = &["/tmp", "/dev/shm"];
 
-/// The first argument naming a path in a private directory, unless the project
-/// itself lives there. Such a job may write a file the initiator expects
-/// (`-o /tmp/x.o`), which the sandbox would silently drop.
-pub fn private_path_arg<'a>(project: &Path, argv: &'a [String]) -> Option<&'a str> {
-    let private = |p: &str| {
-        PRIVATE_DIRS.iter().any(|d| {
-            p.strip_prefix(d).is_some_and(|rest| rest.is_empty() || rest.starts_with('/')) && !project.starts_with(d)
-        })
+/// The first argument naming a path in a private directory outside the
+/// project. Inside the sandbox such a path doesn't exist (`cc1: fatal error:
+/// No such file`), and whatever the job writes there is dropped, so these
+/// jobs run locally. A project that itself lives in `/tmp` stays visible.
+/// Absolute paths count anywhere in an argument (`-o/tmp/x`, `--out=/tmp/x`),
+/// relative ones with `..` are resolved against `cwd`.
+pub fn private_path_arg<'a>(project: &Path, cwd: &Path, argv: &'a [String]) -> Option<&'a str> {
+    let private = |p: &Path| {
+        let p = lexical(p);
+        PRIVATE_DIRS.iter().any(|d| p.starts_with(d)) && !p.starts_with(project)
     };
-    // Also catches joined forms such as `-o/tmp/x` or `--out=/tmp/x`.
-    argv.iter().skip(1).map(String::as_str).find(|a| a.find('/').is_some_and(|i| private(&a[i..])))
+    argv.iter().skip(1).map(String::as_str).find(|a| {
+        let absolute = a.find('/').is_some_and(|i| private(Path::new(&a[i..])));
+        absolute || relative_value(a).is_some_and(|v| private(&cwd.join(v)))
+    })
+}
+
+/// The relative path an argument names, when it climbs out with `..`.
+fn relative_value(arg: &str) -> Option<&str> {
+    const PREFIXES: &[&str] =
+        &["-isystem", "-iquote", "-idirafter", "-include", "-imacros", "-MF", "-MT", "-MQ", "-I", "-L", "-o"];
+    let value = match arg.split_once('=') {
+        Some((_, v)) if arg.starts_with('-') => v,
+        _ if arg.starts_with('-') => PREFIXES.iter().find_map(|p| arg.strip_prefix(p))?,
+        _ => arg,
+    };
+    (!value.starts_with('/') && value.split('/').any(|c| c == "..")).then_some(value)
+}
+
+/// `path` with `.` and `..` resolved without looking at the file system.
+fn lexical(path: &Path) -> PathBuf {
+    let mut out = PathBuf::new();
+    for c in path.components() {
+        match c {
+            Component::ParentDir => {
+                out.pop();
+            }
+            Component::CurDir => {}
+            other => out.push(other),
+        }
+    }
+    out
 }
 
 /// Checks that every output of a job lies inside its project.
@@ -488,12 +519,31 @@ mod tests {
     fn private_path_args() {
         let v = |a: &[&str]| a.iter().map(|s| s.to_string()).collect::<Vec<_>>();
         let home = Path::new("/home/u/p");
-        assert_eq!(private_path_arg(home, &v(&["cc", "-c", "a.c", "-o", "/tmp/a.o"])), Some("/tmp/a.o"));
-        assert_eq!(private_path_arg(home, &v(&["cc", "-o/tmp/a.o"])), Some("-o/tmp/a.o"));
-        assert_eq!(private_path_arg(home, &v(&["cc", "-MF", "/dev/shm/a.d"])), Some("/dev/shm/a.d"));
-        assert_eq!(private_path_arg(home, &v(&["cc", "-c", "a.c", "-I/tmpx", "-o", "a.o"])), None);
-        assert_eq!(private_path_arg(Path::new("/tmp/p"), &v(&["cc", "-o", "/tmp/p/a.o"])), None);
-        assert_eq!(private_path_arg(home, &v(&["/tmp/bin/cc", "-c", "a.c"])), None);
+        let check = |argv: &[&str]| private_path_arg(home, home, &v(argv)).map(str::to_owned);
+        assert_eq!(check(&["cc", "-c", "a.c", "-o", "/tmp/a.o"]).as_deref(), Some("/tmp/a.o"));
+        assert_eq!(check(&["cc", "-o/tmp/a.o"]).as_deref(), Some("-o/tmp/a.o"));
+        assert_eq!(check(&["cc", "-MF", "/dev/shm/a.d"]).as_deref(), Some("/dev/shm/a.d"));
+        assert_eq!(check(&["cc", "-c", "a.c", "-I/tmpx", "-o", "a.o"]), None);
+        assert_eq!(check(&["/tmp/bin/cc", "-c", "a.c"]), None);
+        assert_eq!(check(&["cc", "-c", "../src/a.c", "-I../inc"]), None, "relative, but not private");
+        assert_eq!(check(&["cc", "-I../../../tmp/x"]).as_deref(), Some("-I../../../tmp/x"));
+    }
+
+    #[test]
+    fn private_paths_of_a_project_in_tmp() {
+        let v = |a: &[&str]| a.iter().map(|s| s.to_string()).collect::<Vec<_>>();
+        let proj = Path::new("/tmp/b/build");
+        let check = |argv: &[&str]| private_path_arg(proj, proj, &v(argv)).map(str::to_owned);
+        // Inside the project: visible in the sandbox.
+        assert_eq!(check(&["cc", "-c", "/tmp/b/build/a.c", "-o", "/tmp/b/build/a.o"]), None);
+        assert_eq!(check(&["cc", "-c", "a.c", "-Isub/../inc"]), None);
+        // Elsewhere in /tmp: not, however it is spelled.
+        assert_eq!(check(&["cc", "-c", "/tmp/ws/a.c"]).as_deref(), Some("/tmp/ws/a.c"));
+        assert_eq!(check(&["cc", "-c", "/tmp/b/build/../ws/a.c"]).as_deref(), Some("/tmp/b/build/../ws/a.c"));
+        assert_eq!(check(&["cc", "-c", "../src/a.c"]).as_deref(), Some("../src/a.c"));
+        assert_eq!(check(&["cc", "-I../inc", "-c", "a.c"]).as_deref(), Some("-I../inc"));
+        assert_eq!(check(&["cc", "--sysroot=../sdk", "-c", "a.c"]).as_deref(), Some("--sysroot=../sdk"));
+        assert_eq!(check(&["cc", "-DX=../y", "-c", "a.c"]).as_deref(), Some("-DX=../y"), "conservative");
     }
 
     #[test]

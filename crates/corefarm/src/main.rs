@@ -24,6 +24,7 @@ mod cache_server;
 mod http;
 mod msvc;
 mod outputs;
+mod race;
 mod remote;
 mod run;
 mod summary;
@@ -51,6 +52,9 @@ enum Outcome {
     Done(i32),
     /// Run the program locally. Holds the corefarmd connection (if any) until done.
     Local(Option<LocalStream>),
+    /// A late remote job was also run locally, and the local run was used
+    /// (see `race.rs`); exit code of that run.
+    Raced(i32),
 }
 
 fn main() {
@@ -94,6 +98,10 @@ fn main() {
     let code = match try_remote(&argv, miss.as_ref()) {
         Ok(Outcome::Done(code)) => {
             summary::record(summary::Kind::Remote, None);
+            code
+        }
+        Ok(Outcome::Raced(code)) => {
+            summary::record(summary::Kind::Fallback, summary::take_fallback().as_deref());
             code
         }
         Ok(Outcome::Local(slot)) => {
@@ -458,9 +466,9 @@ fn try_remote(argv: &[OsString], miss: Option<&CacheMiss>) -> Result<Outcome> {
     match mode {
         Mode::Compile => {
             let plan = plan.context("corefarmd chose compile mode for a non-compile job")?;
-            remote_compile(&mut sock, program, plan, miss)
+            remote_compile(&mut sock, &argv, plan, miss)
         }
-        Mode::Exec => remote_exec(&mut sock, program, rest),
+        Mode::Exec => remote_exec(&mut sock, &argv),
     }
 }
 
@@ -472,12 +480,41 @@ fn handle_fallback(reason: String) -> Result<Outcome> {
     Ok(Outcome::Local(None))
 }
 
+/// What the daemon's answer to a remote job came to.
+enum Reply {
+    Msg(DaemonMsg),
+    /// The job was late, ran locally as well, and the local run won.
+    Raced(i32),
+}
+
+/// Waits for the daemon's answer to a job. When the daemon says the job is
+/// late, runs it locally as well and keeps the first result.
+fn await_reply(sock: &mut LocalStream, argv: &[String]) -> Result<Reply> {
+    let msg = read_frame(sock)?;
+    let DaemonMsg::Speculate(why) = msg else { return Ok(Reply::Msg(msg)) };
+    if verbose() {
+        eprintln!("corefarm: {why}; running {} locally as well", argv[0]);
+    }
+    let local: Vec<OsString> = argv.iter().map(OsString::from).collect();
+    match race::race(sock, &local)? {
+        race::Winner::Remote(msg) => Ok(Reply::Msg(msg)),
+        race::Winner::Local { code, stdout, stderr, reason } => {
+            emit_stdout(&stdout);
+            emit_stderr(&stderr);
+            summary::note_fallback(&reason);
+            let _ = write_frame(sock, &StubMsg::LocalDone { exit_code: code });
+            Ok(Reply::Raced(code))
+        }
+    }
+}
+
 fn remote_compile(
     sock: &mut LocalStream,
-    compiler: &str,
+    argv: &[String],
     plan: args::Plan,
     miss: Option<&CacheMiss>,
 ) -> Result<Outcome> {
+    let compiler = argv[0].as_str();
     let preprocessed = match miss {
         // Already preprocessed for the cache key.
         Some(m) => {
@@ -522,7 +559,11 @@ fn remote_compile(
     };
     write_frame(sock, &StubMsg::Compile(job))?;
 
-    match read_frame(sock)? {
+    let msg = match await_reply(sock, argv)? {
+        Reply::Msg(msg) => msg,
+        Reply::Raced(code) => return Ok(Outcome::Raced(code)),
+    };
+    match msg {
         DaemonMsg::Done(res) => {
             emit_stdout(&res.stdout);
             emit_stderr(&res.stderr);
@@ -586,15 +627,16 @@ fn ids() -> (u32, u32, u32) {
     (0, 0, 0o022)
 }
 
-fn remote_exec(sock: &mut LocalStream, program: &str, args: &[String]) -> Result<Outcome> {
+fn remote_exec(sock: &mut LocalStream, argv: &[String]) -> Result<Outcome> {
+    let (program, args) = argv.split_first().expect("argv checked non-empty");
     let Some(abs) = resolve_program(program) else {
         return handle_fallback(format!("{program} not found in PATH"));
     };
     let (uid, gid, umask) = ids();
-    let mut argv = vec![abs.to_string_lossy().into_owned()];
-    argv.extend(args.iter().cloned());
+    let mut remote_argv = vec![abs.to_string_lossy().into_owned()];
+    remote_argv.extend(args.iter().cloned());
     let job = ExecJob {
-        argv,
+        argv: remote_argv,
         env: remote_env(),
         cwd: std::env::current_dir()?.to_string_lossy().into_owned(),
         uid,
@@ -608,7 +650,11 @@ fn remote_exec(sock: &mut LocalStream, program: &str, args: &[String]) -> Result
         allow_network: allow_network(),
     };
     write_frame(sock, &StubMsg::Exec(job))?;
-    match read_frame(sock)? {
+    let msg = match await_reply(sock, argv)? {
+        Reply::Msg(msg) => msg,
+        Reply::Raced(code) => return Ok(Outcome::Raced(code)),
+    };
+    match msg {
         DaemonMsg::ExecDone(res) => {
             outputs::apply(res.outputs)?;
             emit_stdout(&res.stdout);

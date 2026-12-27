@@ -9,29 +9,33 @@
 //!   machine's files through `corefarmd` (see `exports.rs` for what it may read).
 //!
 //! If a helper fails, it is marked down for a while and the stub runs the job
-//! locally.
+//! locally. Late jobs are also started locally, failed ones retried locally
+//! (see `watch.rs`).
 
 mod exports;
 mod sched;
+mod watch;
 
 use std::io::Read;
 use std::net::{TcpStream, ToSocketAddrs};
 use std::path::{Path, PathBuf};
 use std::process::exit;
-use std::sync::{Arc, Mutex};
+use std::sync::{Arc, Mutex, mpsc};
 use std::thread;
 use std::time::{Duration, Instant};
 
 use anyhow::{Context, Result, bail};
 use corefarm_proto::failover::{self, RECHECK_PRIMARY};
 use corefarm_proto::ipc::{self, LocalStream};
+use corefarm_proto::msvc::ToolchainNeed;
 use corefarm_proto::{
-    CompileJob, Conn, CoordReply, CoordRequest, DaemonMsg, ExecEvent, ExecJob, HelperReply, HelperRequest, JobOutcome,
-    JobReport, Mode, PAUSED_PREFIX, PROTOCOL_VERSION, Platform, StubMsg, read_frame, write_frame,
+    CompileJob, Conn, CoordReply, CoordRequest, DaemonMsg, ExecEvent, ExecJob, ExecResult, HelperReply, HelperRequest,
+    JobOutcome, JobReport, Mode, PAUSED_PREFIX, PROTOCOL_VERSION, Platform, StubMsg, read_frame, write_frame,
 };
 
 use crate::exports::{Exports, HashCache, JobFs, SYSTEM_ROOTS, normalize, project_root};
 use crate::sched::{Helper, LaneGuard, Lanes, Scheduler, Slot, SlotGuard};
+use crate::watch::{Cancel, History, Policy};
 
 const USAGE: &str = "\
 usage: corefarmd [OPTIONS]
@@ -44,7 +48,13 @@ usage: corefarmd [OPTIONS]
   --helper ADDR=SLOTS  helper address and its slot count (default slots: 4); repeatable
   --export DIR         let sandboxed jobs read DIR (besides system dirs and the project); repeatable
   --tls DIR            use mutual TLS; uses DIR/ca.pem, DIR/initiator.pem, DIR/initiator.key
-  --timeout SECS       max time to wait for a helper result (default: 600)
+  --timeout SECS       give up on a remote attempt after SECS; the job then runs locally
+                       (default: 300)
+  --stall-timeout SECS a helper that sends no heartbeat for SECS counts as stopped (default: 10)
+  --straggler-secs N   start a remote job locally as well once it runs longer than
+                       max(N, 4 x the median of comparable jobs); first result wins (default: 30)
+  --no-speculate       never start late remote jobs locally as well
+  --no-local-retry     report remote failures as they are instead of retrying them locally
   --coordinator ADDR   get helpers from a coordinator (host:port) and report jobs to it;
                        several (comma-separated or repeated) are tried in order
   --pool NAME          use only the coordinator's helpers of this pool (default: default)
@@ -64,7 +74,7 @@ struct Config {
     helpers: Vec<(String, usize)>,
     exports: Vec<PathBuf>,
     tls: Option<PathBuf>,
-    timeout: Duration,
+    policy: Policy,
     coordinators: Vec<String>,
     pool: Option<String>,
     priority: Option<u32>,
@@ -76,6 +86,7 @@ struct Config {
 /// replace the lists from the file.
 fn parse_args(args: Vec<String>) -> Result<Config> {
     let file = config_file(&args)?.daemon;
+    let policy = Policy::new(&file);
     let mut cfg = Config {
         // Same order as the `corefarm` wrapper: $COREFARM_SOCKET, then the file.
         socket: std::env::var("COREFARM_SOCKET")
@@ -97,8 +108,8 @@ fn parse_args(args: Vec<String>) -> Result<Config> {
             .iter()
             .map(|p| std::fs::canonicalize(p).with_context(|| format!("[daemon] exports: {}", p.display())))
             .collect::<Result<_>>()?,
+        policy,
         tls: file.tls,
-        timeout: Duration::from_secs(file.timeout.unwrap_or(600)),
         coordinators: failover::parse_list(&file.coordinator),
         pool: file.pool,
         priority: file.priority,
@@ -124,7 +135,15 @@ fn parse_args(args: Vec<String>) -> Result<Config> {
                 cli_exports.push(p);
             }
             "--tls" => cfg.tls = Some(value()?.into()),
-            "--timeout" => cfg.timeout = Duration::from_secs(value()?.parse().context("--timeout")?),
+            "--timeout" => cfg.policy.timeout = Duration::from_secs(value()?.parse().context("--timeout")?),
+            "--stall-timeout" => {
+                cfg.policy.stall = Duration::from_secs(value()?.parse::<u64>().context("--stall-timeout")?.max(3));
+            }
+            "--straggler-secs" => {
+                cfg.policy.straggler = Duration::from_secs(value()?.parse().context("--straggler-secs")?);
+            }
+            "--no-speculate" => cfg.policy.speculate = false,
+            "--no-local-retry" => cfg.policy.retry_failed_locally = false,
             "--allow-network" => cfg.allow_network = true,
             "-h" | "--help" => {
                 println!("{USAGE}");
@@ -192,7 +211,9 @@ struct Daemon {
     hashes: HashCache,
     exports: Vec<PathBuf>,
     tls: Option<Arc<rustls::ClientConfig>>,
-    timeout: Duration,
+    policy: Policy,
+    /// Durations of recent remote jobs, to tell when one is late.
+    history: History,
     session: u64,
     /// Ask helpers for network access for every exec job.
     allow_network: bool,
@@ -281,15 +302,31 @@ impl Daemon {
 
     /// Opens a connection to a helper, over TLS when configured.
     fn connect(&self, addr: &str, timeout: Duration) -> Result<Box<dyn Conn>> {
-        let sa = addr.to_socket_addrs()?.next().with_context(|| format!("cannot resolve {addr}"))?;
-        let s = TcpStream::connect_timeout(&sa, CONNECT_TIMEOUT)?;
-        s.set_nodelay(true)?;
-        s.set_read_timeout(Some(timeout))?;
-        s.set_write_timeout(Some(timeout))?;
+        self.wrap(tcp(addr, timeout)?)
+    }
+
+    /// A connection for one job: reads and writes time out after the stall
+    /// timeout (helpers send heartbeats), and `cancel` can cut it.
+    fn connect_job(&self, addr: &str, cancel: &Cancel) -> Result<Box<dyn Conn>> {
+        let s = tcp(addr, self.policy.stall)?;
+        cancel.attach(&s);
+        self.wrap(s)
+    }
+
+    fn wrap(&self, s: TcpStream) -> Result<Box<dyn Conn>> {
         Ok(match &self.tls {
             Some(cfg) => Box::new(corefarm_proto::tls::connect(cfg, s)?),
             None => Box::new(s),
         })
+    }
+
+    /// Turns a timed-out read into a message users can act on.
+    fn explain(&self, e: anyhow::Error) -> anyhow::Error {
+        if watch::is_timeout(&e) {
+            anyhow::anyhow!("no heartbeat for {} s (helper stopped or unreachable)", self.policy.stall.as_secs())
+        } else {
+            e
+        }
     }
 
     fn probe(&self, i: usize) {
@@ -327,32 +364,50 @@ impl Daemon {
         }
     }
 
-    fn forward_compile(&self, addr: &str, job: CompileJob) -> Result<HelperReply> {
-        let mut c = self.connect(addr, self.timeout)?;
+    fn forward_compile(&self, addr: &str, job: CompileJob, cancel: &Cancel) -> Result<HelperReply> {
+        let mut c = self.connect_job(addr, cancel)?;
         write_frame(&mut c, &HelperRequest::Compile { version: PROTOCOL_VERSION, job })?;
-        read_frame(&mut c)
+        loop {
+            match read_frame(&mut c).map_err(|e| self.explain(e))? {
+                HelperReply::Working => {}
+                reply => return Ok(reply),
+            }
+        }
     }
 
     /// Runs an exec job on a helper, serving its file system requests.
-    fn forward_exec(&self, addr: &str, job: ExecJob, fs: &mut JobFs) -> Result<ExecEvent> {
-        let mut c = self.connect(addr, self.timeout)?;
+    fn forward_exec(&self, addr: &str, job: ExecJob, fs: &mut JobFs, cancel: &Cancel) -> Result<ExecEvent> {
+        let mut c = self.connect_job(addr, cancel)?;
         write_frame(&mut c, &HelperRequest::Exec { version: PROTOCOL_VERSION, job })?;
         loop {
-            match read_frame(&mut c)? {
+            match read_frame(&mut c).map_err(|e| self.explain(e))? {
                 ExecEvent::Fs(req) => write_frame(&mut c, &fs.serve(req))?,
+                ExecEvent::Working => {}
                 done => return Ok(done),
             }
         }
     }
 
-    fn exec_remote(&self, i: usize, label: &str, mut job: ExecJob, start: Instant, served: &mut u64) -> DaemonMsg {
+    /// A failed remote attempt: the helper is marked down, unless the attempt
+    /// was cancelled on purpose (the job already finished locally).
+    fn remote_error(&self, i: usize, label: &str, addr: &str, e: &anyhow::Error, cancel: &Cancel) -> DaemonMsg {
+        if cancel.is_cancelled() {
+            return DaemonMsg::Fallback("remote attempt cancelled".into());
+        }
+        self.sched.mark_down(i);
+        eprintln!("[corefarmd] fallback {label}: {addr}: {e:#} (helper marked down)");
+        DaemonMsg::Fallback(format!("{addr}: {e:#}"))
+    }
+
+    fn exec_remote(&self, i: usize, label: &str, mut job: ExecJob, cancel: &Cancel) -> (DaemonMsg, u64) {
+        let start = Instant::now();
         let addr = self.sched.helper_addr(i);
-        let Some(cwd) = normalize(&job.cwd) else { return DaemonMsg::Fallback("relative cwd".into()) };
+        let Some(cwd) = normalize(&job.cwd) else { return (DaemonMsg::Fallback("relative cwd".into()), 0) };
         let project = project_root(&cwd);
-        if let Some(arg) = exports::private_path_arg(&project, &job.argv) {
-            let why = format!("argument {arg} points into a directory private to the sandbox");
+        if let Some(arg) = exports::private_path_arg(&project, &cwd, &job.argv) {
+            let why = format!("{arg} is in a directory private to each machine, outside the project");
             eprintln!("[corefarmd] fallback {label}: {why}");
-            return DaemonMsg::Fallback(why);
+            return (DaemonMsg::Fallback(why), 0);
         }
         let roots = SYSTEM_ROOTS.iter().map(PathBuf::from).chain(self.exports.iter().cloned()).chain([project.clone()]);
         let mut fs = JobFs::new(Exports::new(roots), &self.hashes);
@@ -365,45 +420,53 @@ impl Daemon {
             .map(|r| r.to_string())
             .collect();
 
-        let r = self.forward_exec(&addr, job, &mut fs);
-        *served = fs.bytes_served;
-        match r {
-            Ok(ExecEvent::Done(mut res)) => {
-                if let Some(first) = fs.denied.first() {
-                    let why = format!("job used {first}, which is not exported (add --export to allow it)");
-                    eprintln!("[corefarmd] fallback {label}: {why}");
-                    return DaemonMsg::Fallback(why);
-                }
-                if let Err(why) = exports::validate_outputs(&project, &res.outputs) {
-                    eprintln!("[corefarmd] fallback {label}: {why}");
-                    return DaemonMsg::Fallback(why);
-                }
-                res.outputs = exports::relevant_outputs(&project, res.outputs);
-                eprintln!(
-                    "[corefarmd] remote {addr} exec {label} {}ms (served {} KiB, {} KiB on the wire)",
-                    start.elapsed().as_millis(),
-                    fs.bytes_served / 1024,
-                    fs.wire_bytes / 1024
-                );
-                DaemonMsg::ExecDone(res)
-            }
+        let r = self.forward_exec(&addr, job, &mut fs, cancel);
+        let msg = match r {
+            Ok(ExecEvent::Done(res)) => Self::exec_done(label, &addr, &project, &fs, res, start),
             Ok(ExecEvent::Rejected(why)) => {
                 self.note_rejection(i, &why);
                 eprintln!("[corefarmd] fallback {label}: {addr} rejected job: {why}");
                 DaemonMsg::Fallback(format!("{addr} rejected job: {why}"))
             }
-            Ok(ExecEvent::Fs(_)) => unreachable!("forward_exec handles Fs"),
-            Err(e) => {
-                self.sched.mark_down(i);
-                eprintln!("[corefarmd] fallback {label}: {addr}: {e:#} (helper marked down)");
-                DaemonMsg::Fallback(format!("{addr}: {e:#}"))
-            }
-        }
+            Ok(ExecEvent::Fs(_) | ExecEvent::Working) => unreachable!("forward_exec handles these"),
+            Err(e) => self.remote_error(i, label, &addr, &e, cancel),
+        };
+        (msg, fs.bytes_served)
     }
 
-    fn compile_remote(&self, i: usize, label: &str, job: CompileJob, start: Instant) -> DaemonMsg {
+    /// Checks a finished exec job: whatever it read must have been exported,
+    /// whatever it wrote must lie in the project.
+    fn exec_done(
+        label: &str,
+        addr: &str,
+        project: &Path,
+        fs: &JobFs,
+        mut res: ExecResult,
+        start: Instant,
+    ) -> DaemonMsg {
+        if let Some(first) = fs.denied.first() {
+            let why = format!("job used {first}, which is not exported (add --export to allow it)");
+            eprintln!("[corefarmd] fallback {label}: {why}");
+            return DaemonMsg::Fallback(why);
+        }
+        if let Err(why) = exports::validate_outputs(project, &res.outputs) {
+            eprintln!("[corefarmd] fallback {label}: {why}");
+            return DaemonMsg::Fallback(why);
+        }
+        res.outputs = exports::relevant_outputs(project, res.outputs);
+        eprintln!(
+            "[corefarmd] remote {addr} exec {label} {}ms (served {} KiB, {} KiB on the wire)",
+            start.elapsed().as_millis(),
+            fs.bytes_served / 1024,
+            fs.wire_bytes / 1024
+        );
+        DaemonMsg::ExecDone(res)
+    }
+
+    fn compile_remote(&self, i: usize, label: &str, job: CompileJob, cancel: &Cancel) -> DaemonMsg {
+        let start = Instant::now();
         let addr = self.sched.helper_addr(i);
-        match self.forward_compile(&addr, job) {
+        match self.forward_compile(&addr, job, cancel) {
             Ok(HelperReply::Done(res)) => {
                 eprintln!("[corefarmd] remote {addr} compile {label} {}ms", start.elapsed().as_millis());
                 DaemonMsg::Done(res)
@@ -414,11 +477,7 @@ impl Daemon {
                 DaemonMsg::Fallback(format!("{addr} rejected job: {why}"))
             }
             Ok(other) => DaemonMsg::Fallback(format!("{addr}: unexpected reply {other:?}")),
-            Err(e) => {
-                self.sched.mark_down(i);
-                eprintln!("[corefarmd] fallback {label}: {addr}: {e:#} (helper marked down)");
-                DaemonMsg::Fallback(format!("{addr}: {e:#}"))
-            }
+            Err(e) => self.remote_error(i, label, &addr, &e, cancel),
         }
     }
 
@@ -452,37 +511,261 @@ impl Daemon {
                 let ran = Ran { outcome: JobOutcome::Local, lane: Some(lane.lane), success, served_bytes: 0 };
                 self.report(&label, start, ran);
             }
-            Slot::Remote(i, mode) => {
-                let addr = self.sched.helper_addr(i);
-                let lane = LaneGuard::new(&self.lanes, &addr);
-                write_frame(&mut s, &DaemonMsg::RunRemote(mode))?;
-                let mut served = 0;
-                let reply = match (mode, read_frame(&mut s)) {
-                    (Mode::Compile, Ok(StubMsg::Compile(mut job))) => {
-                        // MSVC jobs: tell the helper which of its toolchains matched.
-                        if let Some(kind) = need.as_ref().and_then(|n| self.sched.helper_toolchain(i, n)) {
-                            job.compiler = kind.driver().to_owned();
-                        }
-                        self.compile_remote(i, &label, job, start)
-                    }
-                    (Mode::Exec, Ok(StubMsg::Exec(job))) => self.exec_remote(i, &label, job, start, &mut served),
-                    // Stub exited without sending a job, e.g. preprocessing failed.
-                    (_, Err(_)) => return Ok(()),
-                    (_, Ok(other)) => bail!("expected a {mode:?} job, got {other:?}"),
-                };
-                let (outcome, success) = match &reply {
-                    DaemonMsg::Fallback(why) => (JobOutcome::FallbackFrom { helper: addr, reason: why.clone() }, true),
-                    DaemonMsg::Done(r) => (JobOutcome::Remote { helper: addr, mode }, r.exit_code == 0),
-                    DaemonMsg::ExecDone(r) => (JobOutcome::Remote { helper: addr, mode }, r.exit_code == 0),
-                    _ => (JobOutcome::Remote { helper: addr, mode }, true),
-                };
-                let ran = Ran { outcome, lane: Some(lane.lane), success, served_bytes: served };
-                self.report(&label, start, ran);
-                write_frame(&mut s, &reply)?;
-            }
+            Slot::Remote(i, mode) => self.serve_remote(&mut s, i, mode, &label, need.as_ref(), start)?,
         }
         Ok(())
     }
+}
+
+impl Daemon {
+    /// Runs the stub's job on helper `i`, watching it (see `watch.rs`).
+    fn serve_remote(
+        &self,
+        s: &mut LocalStream,
+        i: usize,
+        mode: Mode,
+        label: &str,
+        need: Option<&ToolchainNeed>,
+        start: Instant,
+    ) -> Result<()> {
+        let addr = self.sched.helper_addr(i);
+        let lane = LaneGuard::new(&self.lanes, &addr);
+        write_frame(s, &DaemonMsg::RunRemote(mode))?;
+        let job = match (mode, read_frame(s)) {
+            (Mode::Compile, Ok(StubMsg::Compile(mut job))) => {
+                // MSVC jobs: tell the helper which of its toolchains matched.
+                if let Some(kind) = need.and_then(|n| self.sched.helper_toolchain(i, n)) {
+                    job.compiler = kind.driver().to_owned();
+                }
+                RemoteJob::Compile(job)
+            }
+            (Mode::Exec, Ok(StubMsg::Exec(job))) => RemoteJob::Exec(job),
+            // Stub exited without sending a job, e.g. preprocessing failed.
+            (_, Err(_)) => return Ok(()),
+            (_, Ok(other)) => bail!("expected a {mode:?} job, got {other:?}"),
+        };
+        let key = job.key();
+        // The MSVC driver handles failures itself and doesn't race.
+        let job_ctx = JobCtx { label, addr: &addr, mode, msvc: need.is_some() };
+        let may_speculate = self.policy.speculate && !job_ctx.msvc;
+        let ended = self.watch(s, i, label, &key, may_speculate, |cancel| self.run_remote(i, label, job, cancel));
+        let (outcome, success, served, reply) = self.conclude(ended, &job_ctx);
+        if let (JobOutcome::Remote { .. }, true) = (&outcome, success) {
+            self.history.record(&key, start.elapsed());
+        }
+        let ran = Ran { outcome, lane: Some(lane.lane), success, served_bytes: served };
+        self.report(label, start, ran);
+        if let Some(reply) = reply {
+            write_frame(s, &reply)?;
+        }
+        Ok(())
+    }
+
+    fn run_remote(&self, i: usize, label: &str, job: RemoteJob, cancel: &Cancel) -> (DaemonMsg, u64) {
+        match job {
+            RemoteJob::Compile(job) => (self.compile_remote(i, label, job, cancel), 0),
+            RemoteJob::Exec(job) => self.exec_remote(i, label, job, cancel),
+        }
+    }
+
+    /// Waits for `work` (the remote attempt), telling the stub to start the
+    /// job locally as well once it is late, and giving up after the timeout.
+    fn watch(
+        &self,
+        s: &LocalStream,
+        i: usize,
+        label: &str,
+        key: &str,
+        may_speculate: bool,
+        work: impl FnOnce(&Cancel) -> (DaemonMsg, u64) + Send,
+    ) -> Ended {
+        let cancel = Cancel::default();
+        let late = self.history.late_after(key, self.policy.straggler);
+        let start = Instant::now();
+        thread::scope(|sc| {
+            let (tx, rx) = mpsc::channel();
+            let c = &cancel;
+            sc.spawn(move || {
+                let _ = tx.send(work(c));
+            });
+            let mut race: Option<Speculation> = None;
+            loop {
+                match rx.recv_timeout(WATCH_TICK) {
+                    Ok((msg, served)) => return Ended::Reply { msg, served, speculating: race.is_some() },
+                    Err(mpsc::RecvTimeoutError::Disconnected) => {
+                        let msg = DaemonMsg::Fallback("remote attempt ended without a result".into());
+                        return Ended::Reply { msg, served: 0, speculating: race.is_some() };
+                    }
+                    Err(mpsc::RecvTimeoutError::Timeout) => {}
+                }
+                let watched = Watched { s, i, label, start, late, may_speculate };
+                if let Some(ended) = self.check(&watched, &cancel, &mut race) {
+                    return ended;
+                }
+            }
+        })
+    }
+
+    /// One look at a running remote job: did the local run win, is the
+    /// attempt over time, should a local run start?
+    fn check(&self, w: &Watched, cancel: &Cancel, race: &mut Option<Speculation>) -> Option<Ended> {
+        if let Some(exit_code) = race.as_ref().and_then(Speculation::local_finished) {
+            cancel.cancel();
+            let why = race.take().map(|r| r.why).unwrap_or_default();
+            return Some(Ended::LocalWon { exit_code, why });
+        }
+        let elapsed = w.start.elapsed();
+        if elapsed >= self.policy.timeout {
+            cancel.cancel();
+            let why = format!("no result after {} s (timeout)", elapsed.as_secs());
+            eprintln!("[corefarmd] fallback {}: {}: {why}", w.label, self.sched.helper_addr(w.i));
+            return Some(Ended::Reply { msg: DaemonMsg::Fallback(why), served: 0, speculating: race.is_some() });
+        }
+        if race.is_none() && w.may_speculate {
+            if let Some(why) = self.lateness(w.i, elapsed, w.late) {
+                *race = Speculation::start(w.s, w.label, why);
+            }
+        }
+        None
+    }
+
+    /// Why a running remote job should get a local twin, if it should.
+    fn lateness(&self, i: usize, elapsed: Duration, late: Duration) -> Option<String> {
+        if let Some(t) = self.sched.trouble(i) {
+            return Some(format!("helper {} {t}", self.sched.helper_addr(i)));
+        }
+        (elapsed >= late).then(|| {
+            format!(
+                "still running on {} after {} s (late after {} s)",
+                self.sched.helper_addr(i),
+                elapsed.as_secs(),
+                late.as_secs()
+            )
+        })
+    }
+
+    /// Outcome for the coordinator, success, bytes served and the reply for
+    /// the stub (none when its local run already won).
+    fn conclude(&self, ended: Ended, job: &JobCtx) -> (JobOutcome, bool, u64, Option<DaemonMsg>) {
+        let helper = job.addr.to_owned();
+        let (msg, served, speculating) = match ended {
+            Ended::LocalWon { exit_code, why } => {
+                let reason = format!("{why}; local run finished first");
+                eprintln!("[corefarmd] fallback {}: {reason}", job.label);
+                return (JobOutcome::FallbackFrom { helper, reason }, exit_code == Some(0), 0, None);
+            }
+            Ended::Reply { msg, served, speculating } => (msg, served, speculating),
+        };
+        let msg = self.retry_if_failed(msg, job, speculating);
+        let (outcome, success) = match &msg {
+            DaemonMsg::Fallback(why) => (JobOutcome::FallbackFrom { helper, reason: why.clone() }, true),
+            DaemonMsg::Done(r) => (JobOutcome::Remote { helper, mode: job.mode }, r.exit_code == 0),
+            DaemonMsg::ExecDone(r) => (JobOutcome::Remote { helper, mode: job.mode }, r.exit_code == 0),
+            _ => (JobOutcome::Remote { helper, mode: job.mode }, true),
+        };
+        (outcome, success, served, Some(msg))
+    }
+
+    /// A job that failed remotely runs once more locally (only that run's
+    /// output counts), unless switched off. While a local run is already
+    /// going, it is used in any case.
+    fn retry_if_failed(&self, msg: DaemonMsg, job: &JobCtx, speculating: bool) -> DaemonMsg {
+        let code = match &msg {
+            DaemonMsg::Done(r) => r.exit_code,
+            DaemonMsg::ExecDone(r) => r.exit_code,
+            _ => return msg,
+        };
+        if code == 0 || job.msvc || !(self.policy.retry_failed_locally || speculating) {
+            return msg;
+        }
+        eprintln!("[corefarmd] fallback {}: {} exited with {code}; {}", job.label, job.addr, watch::RETRY_REASON);
+        DaemonMsg::Fallback(watch::RETRY_REASON.into())
+    }
+}
+
+/// How often a running remote job is looked at.
+const WATCH_TICK: Duration = Duration::from_millis(200);
+
+/// A job the stub sent for a remote slot.
+enum RemoteJob {
+    Compile(CompileJob),
+    Exec(ExecJob),
+}
+
+impl RemoteJob {
+    fn key(&self) -> String {
+        match self {
+            RemoteJob::Compile(j) => watch::job_key(Mode::Compile, &j.compiler),
+            RemoteJob::Exec(j) => watch::job_key(Mode::Exec, j.argv.first().map_or("", String::as_str)),
+        }
+    }
+}
+
+/// What reports and logs about a remote job need.
+struct JobCtx<'a> {
+    label: &'a str,
+    addr: &'a str,
+    mode: Mode,
+    msvc: bool,
+}
+
+/// A remote job being watched.
+struct Watched<'a> {
+    s: &'a LocalStream,
+    i: usize,
+    label: &'a str,
+    start: Instant,
+    /// When it counts as late.
+    late: Duration,
+    may_speculate: bool,
+}
+
+/// How a watched remote job ended.
+enum Ended {
+    /// The answer for the stub.
+    Reply { msg: DaemonMsg, served: u64, speculating: bool },
+    /// The stub's local run finished first (`None`: the stub went away).
+    LocalWon { exit_code: Option<i32>, why: String },
+}
+
+/// The stub runs the job locally as well; this learns when that run ends.
+struct Speculation {
+    why: String,
+    local: mpsc::Receiver<Option<i32>>,
+}
+
+impl Speculation {
+    /// Tells the stub to start the job locally. `None` if the stub is gone.
+    fn start(s: &LocalStream, label: &str, why: String) -> Option<Speculation> {
+        let mut reader = s.try_clone().ok()?;
+        let mut w = s;
+        write_frame(&mut w, &DaemonMsg::Speculate(why.clone())).ok()?;
+        eprintln!("[corefarmd] speculate {label}: {why}; running it locally as well");
+        let (tx, rx) = mpsc::channel();
+        // Ends with the stub's connection at the latest.
+        thread::spawn(move || {
+            let code = match read_frame(&mut reader) {
+                Ok(StubMsg::LocalDone { exit_code }) => Some(exit_code),
+                _ => None,
+            };
+            let _ = tx.send(code);
+        });
+        Some(Speculation { why, local: rx })
+    }
+
+    /// `Some` once the local run ended (with its exit code, if the stub said).
+    fn local_finished(&self) -> Option<Option<i32>> {
+        self.local.try_recv().ok()
+    }
+}
+
+fn tcp(addr: &str, timeout: Duration) -> Result<TcpStream> {
+    let sa = addr.to_socket_addrs()?.next().with_context(|| format!("cannot resolve {addr}"))?;
+    let s = TcpStream::connect_timeout(&sa, CONNECT_TIMEOUT)?;
+    s.set_nodelay(true)?;
+    s.set_read_timeout(Some(timeout))?;
+    s.set_write_timeout(Some(timeout))?;
+    Ok(s)
 }
 
 /// Unix: removes a socket left over from a previous run, refusing to touch
@@ -605,7 +888,8 @@ fn run() -> Result<()> {
         hashes: HashCache::default(),
         exports: cfg.exports.clone(),
         tls,
-        timeout: cfg.timeout,
+        policy: cfg.policy.clone(),
+        history: History::default(),
         session: session_id(),
         allow_network: cfg.allow_network,
         lanes: Lanes::default(),

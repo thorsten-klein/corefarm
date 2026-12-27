@@ -259,7 +259,7 @@ incremental builds keep working.
 | `--helper ADDR[=SLOTS]` | slots: 4 | Helper address and slot count. Repeatable. |
 | `--export DIR` | | Let sandboxed jobs read `DIR` too. Repeatable. |
 | `--tls DIR` | | Mutual TLS with `DIR/ca.pem`, `DIR/initiator.pem`, `DIR/initiator.key` |
-| `--timeout SECS` | 600 | Max wait for a helper result before falling back |
+| `--timeout SECS` | 300 | Max time of one remote attempt before falling back (late jobs also run locally earlier, see `--straggler-secs`) |
 | `--coordinator ADDR` | | Get helpers from a coordinator (`host:port`) and report jobs to it. Several (comma-separated or repeated) are tried in order. |
 | `--pool NAME` | `default` | Use only the coordinator's helpers of this pool |
 | `--priority N` | 1 | Weight in the coordinator's fair share of helper slots |

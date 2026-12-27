@@ -20,14 +20,16 @@ def test_build_matches_local(compile_farm, project, reference_output):
     assert not compile_farm.daemon.lines("fallback")
 
 
-def test_compile_error_is_reported_not_retried(compile_farm, project):
+def test_compile_error_is_reported_after_local_retry(compile_farm, project):
     (project / "src" / "math.c").write_text("int broken( {\n")
     r = compile_farm.make(project, check=False)
     assert r.returncode != 0
     assert "math.c" in r.stderr
     assert "error" in r.stderr
-    # The helper's diagnostics reach the user; nothing falls back to a local rerun.
-    assert not compile_farm.daemon.lines("fallback")
+    # A remote failure runs once more locally; that run's diagnostics count.
+    falls = compile_farm.daemon.lines("fallback")
+    assert len(falls) == 1, compile_farm.logs()
+    assert "remote failed, local retry" in falls[0]
 
 
 def test_link_and_non_compile_steps_stay_local(compile_farm, project):

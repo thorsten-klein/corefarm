@@ -98,9 +98,13 @@ optional; a real file usually needs a handful.
    priority = 1
    exports = ["/home/me/sdk"]
    tls = "/home/me/.config/corefarm/tls"
-   timeout = 600
+   timeout = 300                               # cap for one remote attempt, seconds
    allow_network = false                       # ask helpers for network access
    remote_tools = ["protoc", "glslc"]          # default: none
+   stall_timeout = 10                          # no heartbeat for this long: helper stopped
+   speculate = true                            # also run late remote jobs locally
+   straggler_secs = 30                         # late after max(this, 4 x median)
+   retry_failed_locally = true                 # rerun remote failures locally
 
    [helper]
    listen = "0.0.0.0:7700"                     # default: 127.0.0.1:7700

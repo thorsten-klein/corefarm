@@ -49,10 +49,32 @@ Fallback messages
    ``.git`` marker (an empty directory is enough) in a common parent of
    sources and build directory, so both are in the same project.
 
-``argument <arg> points into a directory private to the sandbox``
-   An argument refers to ``/tmp`` or ``/dev/shm``, which are private to each
-   sandbox. Move the build directory out of ``/tmp``, or keep the whole project
-   under ``/tmp``.
+``<arg> is in a directory private to each machine, outside the project``
+   An argument refers to ``/tmp`` or ``/dev/shm`` outside the job's
+   :ref:`project <project-root>`. Those directories are private to each
+   sandbox, so a helper would not find such a source file (``cc1: fatal
+   error: ... No such file or directory``) and would drop such an output.
+   Typical case: a build directory under ``/tmp`` with the sources in another
+   ``/tmp`` directory. Move the build directory out of ``/tmp``, or put a
+   ``.git`` marker in a common parent of sources and build directory.
+
+``remote failed, local retry``
+   The job exited with an error on the helper and was run again locally;
+   the local result counts. If the local run succeeded, something differs on
+   the helper (toolchain, missing files); ``corefarmd``'s log shows the
+   helper's exit code. Real compile errors show up here too, once per failing
+   file.
+
+``... local run finished first``
+   The remote job was late (slow helper, or one the coordinator dropped), so
+   it was started locally as well and the local run won. Many of these for
+   one helper mean it is overloaded or its link is slow; see
+   :option:`corefarmd --straggler-secs`.
+
+``<helper>: no heartbeat for 10 s (helper stopped or unreachable)``
+   The helper stopped answering during a job (crashed, suspended, network
+   down). It is skipped for 30 seconds and its jobs run locally. Raise
+   :option:`corefarmd --stall-timeout` if a busy network causes false alarms.
 
 ``<helper> rejected job: ...``
    The helper can't run this job, for example compile mode without a matching
