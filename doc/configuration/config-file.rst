@@ -88,7 +88,9 @@ optional; a real file usually needs a handful.
    # socket = "/run/user/1000/corefarm.sock"   # see corefarmd --socket
    local_slots = 8                             # default: number of CPUs
    helpers = ["buildbox1:7700=16", "buildbox2:7700"]   # host:port[=slots], default slots 4
-   coordinator = "coord.example.com:7690"
+   coordinator = ["coord.example.com:7690", "coord2.example.com:7690"]   # or one string
+   pool = "default"
+   priority = 1
    exports = ["/home/me/sdk"]
    tls = "/home/me/.config/corefarm/tls"
    timeout = 600
@@ -102,6 +104,7 @@ optional; a real file usually needs a handful.
    timeout = 600
    no_sandbox = false
    coordinator = "coord.example.com:7690"
+   pool = "default"
    name = "build1"                             # default: host name
    advertise = "build1.example.com:7700"
    schedule = ["18:00-08:00"]                  # default: always
@@ -117,6 +120,13 @@ optional; a real file usually needs a handful.
    ui = "127.0.0.1:7680"
    tls = "/etc/corefarm/tls"
    state = "/var/lib/corefarm/coordinator.json"
+   users = "/etc/corefarm/users.toml"          # default: no login
+   history_jobs = 50000
+   scale_up = "/usr/local/bin/add-helpers"     # default: none
+   scale_down = "/usr/local/bin/remove-helper"
+   scale_up_after_secs = 60
+   scale_down_idle_mins = 15
+   scale_interval_secs = 120
 
 Reference
 ---------
@@ -143,8 +153,14 @@ Reference
      - list of strings
      - :option:`corefarmd --helper`, one ``host:port[=slots]`` per entry
    * - ``coordinator``
+     - string or list of strings
+     - :option:`corefarmd --coordinator`; a list is tried in order
+   * - ``pool``
      - string
-     - :option:`corefarmd --coordinator`
+     - :option:`corefarmd --pool`
+   * - ``priority``
+     - integer
+     - :option:`corefarmd --priority`
    * - ``exports``
      - list of paths
      - :option:`corefarmd --export`. Each directory must exist.
@@ -187,8 +203,11 @@ Reference
      - boolean
      - :option:`corefarm-helper --no-sandbox`
    * - ``coordinator``
+     - string or list of strings
+     - :option:`corefarm-helper --coordinator`; a list is tried in order
+   * - ``pool``
      - string
-     - :option:`corefarm-helper --coordinator`
+     - :option:`corefarm-helper --pool`
    * - ``name``
      - string
      - :option:`corefarm-helper --name`
@@ -245,6 +264,30 @@ Reference
    * - ``state``
      - path
      - :option:`corefarm-coordinator --state`
+   * - ``users``
+     - path
+     - :option:`corefarm-coordinator --users`
+   * - ``history_jobs``
+     - integer
+     - Jobs kept in the build history, in memory and per history file. Default:
+       50000. See :ref:`history`.
+   * - ``scale_up``
+     - string
+     - :option:`corefarm-coordinator --scale-up`
+   * - ``scale_down``
+     - string
+     - :option:`corefarm-coordinator --scale-down`
+   * - ``scale_up_after_secs``
+     - integer (seconds)
+     - How long demand must exceed the offered slots before ``scale_up``
+       runs. Default: 60.
+   * - ``scale_down_idle_mins``
+     - integer (minutes)
+     - How long a helper must be idle before ``scale_down`` runs for it.
+       Default: 15.
+   * - ``scale_interval_secs``
+     - integer (seconds)
+     - Least time between the starts of two scale commands. Default: 120.
 
 Examples
 --------

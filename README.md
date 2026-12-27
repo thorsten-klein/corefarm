@@ -243,7 +243,9 @@ incremental builds keep working.
 | `--export DIR` | | Let sandboxed jobs read `DIR` too. Repeatable. |
 | `--tls DIR` | | Mutual TLS with `DIR/ca.pem`, `DIR/initiator.pem`, `DIR/initiator.key` |
 | `--timeout SECS` | 600 | Max wait for a helper result before falling back |
-| `--coordinator ADDR` | | Get helpers from a coordinator (`host:port`) and report jobs to it |
+| `--coordinator ADDR` | | Get helpers from a coordinator (`host:port`) and report jobs to it. Several (comma-separated or repeated) are tried in order. |
+| `--pool NAME` | `default` | Use only the coordinator's helpers of this pool |
+| `--priority N` | 1 | Weight in the coordinator's fair share of helper slots |
 | `--config FILE` | | Config file to read instead of the default one |
 
 `corefarmd gen-certs DIR` creates a farm CA plus helper and initiator certificates.
@@ -262,7 +264,8 @@ and no helper is reachable, jobs run locally anyway instead of waiting.
 | `--tls DIR` | | Require mutual TLS with `DIR/ca.pem`, `DIR/helper.pem`, `DIR/helper.key` |
 | `--timeout SECS` | 600 | Max run time of one job |
 | `--no-sandbox` | | Accept only compile-mode jobs |
-| `--coordinator ADDR` | | Register with a coordinator (`host:port`) and follow its settings |
+| `--coordinator ADDR` | | Register with a coordinator (`host:port`) and follow its settings. Several are tried in order. |
+| `--pool NAME` | `default` | Pool this helper belongs to |
 | `--name NAME` | host name | Name shown in the coordinator |
 | `--advertise ADDR` | as seen by the coordinator | Address initiators should use to reach this helper |
 | `--schedule HH:MM-HH:MM` | always | Only take jobs in this daily window (local time). Repeatable; `18:00-08:00` wraps around midnight. |
@@ -332,12 +335,18 @@ corefarm-helper --listen 0.0.0.0:7700 --tls DIR --coordinator coord:7690 --sched
 corefarmd --tls DIR --coordinator coord:7690
 ```
 
-Helpers register themselves; initiators get the list of usable helpers every
-two seconds and report finished jobs. The web UI (`http://127.0.0.1:7680/`,
-loopback only by default; use an SSH tunnel) shows helpers, builds and recent
-jobs, and lets you enable or disable helpers, change their donated slots, cap
-the helper slots per initiator and keep busy or low-memory helpers out of the
-pool. The same actions are available as a JSON API:
+Helpers register themselves; initiators get the usable helpers of their pool
+every two seconds, share them fairly by priority with other initiators that
+build at the same time, and report finished jobs. The web UI
+(`http://127.0.0.1:7680/`, loopback only by default; use an SSH tunnel, or
+`--users FILE` for a login with admin and viewer roles) shows helpers,
+initiators, builds with a live per-slot timeline, farm utilization, time
+saved and an audit log, and lets you enable or disable helpers, change their
+donated slots and pools, set initiator priorities, cap the helper slots per
+initiator and keep busy or low-memory helpers out of the pool. Optional
+`scale_up`/`scale_down` commands add cloud helpers when builds queue up.
+History is kept on disk and exported as CSV. The same actions are available
+as a JSON API:
 
 ```sh
 curl -s http://127.0.0.1:7680/api/state

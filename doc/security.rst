@@ -158,11 +158,35 @@ Coordinator
 * Without ``--tls``, anyone who can reach the coordinator's port can register
   a helper, which initiators then send jobs to, or read the list of helpers.
   Use ``--tls`` on any network you don't fully trust.
-* The web UI and JSON API have **no login**. They listen on loopback
-  (``127.0.0.1:7680``) by default, and the coordinator warns when told to
-  listen elsewhere. Reach the UI through an SSH tunnel, or put it behind a
-  reverse proxy that authenticates users.
-* Changing requests (``POST``) must carry the header ``X-Corefarm: 1``.
+* Without ``--users``, the web UI and JSON API have **no login**. They
+  listen on loopback (``127.0.0.1:7680``) by default, and the coordinator
+  warns when told to listen elsewhere without ``--users``. Reach the UI
+  through an SSH tunnel, or put it behind a reverse proxy that authenticates
+  users.
+* With ``--users FILE``, every page and API call needs a login: users sign in
+  on ``/login`` and get a session cookie; scripts send an API token as
+  ``Authorization: Bearer <token>``. Users and tokens have the role
+  ``admin`` (may change settings) or ``viewer`` (read only). See
+  :ref:`coordinator-login`.
+
+  * Passwords are stored as salted PBKDF2-HMAC-SHA256 hashes (600,000
+    iterations) made by ``corefarm-coordinator hash-password``; plain-text
+    passwords in the file are refused.
+  * API tokens are random 256-bit values made by
+    ``corefarm-coordinator gen-token``; the file only holds their SHA-256.
+  * Session cookies are random 256-bit values, ``HttpOnly`` and
+    ``SameSite=Strict``, and expire after 12 hours or on sign-out. They are
+    kept in memory, so a restart signs everybody out.
+  * A failed sign-in is answered after a one-second delay, which slows down
+    password guessing; there is no lockout.
+  * The UI speaks plain HTTP. On a network you don't trust, put it behind a
+    reverse proxy with HTTPS, or the password and cookie can be read on the
+    way.
+
+* Every settings change (helpers, initiators, farm settings) and every
+  autoscale command is recorded in the audit log with who, what and when.
+* Changing requests (``POST``) from a browser session must carry the header
+  ``X-Corefarm: 1``.
   Browsers don't send custom headers to another site without the server's
   permission (a CORS preflight, which the coordinator never approves), so a
   malicious web page you visit can't change farm settings through your
@@ -170,6 +194,9 @@ Coordinator
   other pages.
 * The coordinator only hands out helper addresses and settings; jobs and
   files never pass through it.
+* The ``scale_up`` and ``scale_down`` commands run as the coordinator's user
+  with the coordinator's environment. Only the configuration file and the
+  command line set them, never the UI or API.
 
 Result cache
 ------------

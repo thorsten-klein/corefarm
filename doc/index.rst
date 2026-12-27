@@ -38,8 +38,9 @@ Cross-platform
 
 One place to steer the farm
    An optional :doc:`coordinator <configuration/corefarm-coordinator>` finds
-   helpers for you, shows builds in a web UI, and lets you change donated
-   cores, schedules and limits at runtime.
+   helpers for you, shares them fairly between builds, shows every build as a
+   live timeline in a web UI with login, and lets you change donated cores,
+   pools, priorities and limits at runtime.
 
 Result cache
    Identical compiles are answered from a local :doc:`cache <cache>` with
@@ -82,6 +83,7 @@ Result cache
    examples/team-farm
    examples/mixed-os
    examples/code-generators
+   examples/cloud-bursting
 
 .. toctree::
    :maxdepth: 1

@@ -52,14 +52,26 @@ Options
 
    Never run exec-mode jobs; accept compile-mode jobs only.
 
-.. option:: --coordinator ADDR
+.. option:: --coordinator ADDR[,ADDR...]
 
    Register with a :doc:`coordinator <corefarm-coordinator>` (``host:port``,
    usually port 7690), report the helper's state every 2 seconds and follow
    the settings made there (enabled, donated slots). Initiators using the
    coordinator then find this helper without a ``--helper`` entry. If the
-   coordinator is unreachable, the helper keeps serving jobs with its own
+   coordinator is unreachable, the helper keeps serving jobs with the last
    settings and retries every 5 seconds.
+
+   Several coordinators (comma-separated, or the option repeated) are tried
+   in order; the first that answers is used, and the first one is tried
+   again every 60 seconds while a later one is in use. See
+   :ref:`coordinator-failover`.
+
+.. option:: --pool NAME
+
+   The pool this helper belongs to. Default: ``default``. The coordinator
+   offers a helper only to initiators of the same pool, for example to keep
+   a group of large machines for one team. A pool set in the coordinator's UI
+   overrides it. See :ref:`pools`.
 
 .. option:: --name NAME
 

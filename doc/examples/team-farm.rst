@@ -45,7 +45,29 @@ On ``build1``, install the coordinator unit from
 .. code-block:: text
 
    ExecStart=/usr/local/bin/corefarm-coordinator --listen 0.0.0.0:7690 \
-       --tls /etc/corefarm/tls --state /var/lib/corefarm/coordinator.json
+       --tls /etc/corefarm/tls --state /var/lib/corefarm/coordinator.json \
+       --users /etc/corefarm/users.toml
+
+The users file gives the team leads admin rights and everybody else read
+access to the build monitor:
+
+.. code-block:: console
+
+   $ read -rs pw && echo "$pw" | corefarm-coordinator hash-password
+   pbkdf2-sha256$600000$1f0c...$9ab3...
+
+.. code-block:: toml
+
+   # /etc/corefarm/users.toml (readable by the coordinator's user only)
+   [[user]]
+   name = "lead"
+   role = "admin"
+   password = "pbkdf2-sha256$600000$1f0c...$9ab3..."
+
+   [[user]]
+   name = "team"
+   role = "viewer"
+   password = "pbkdf2-sha256$600000$a4e2...$07cd..."
 
 The web UI listens on ``127.0.0.1:7680`` on ``build1``. Admins reach it
 through an SSH tunnel:
@@ -54,6 +76,9 @@ through an SSH tunnel:
 
    $ ssh -L 7680:127.0.0.1:7680 build1
    $ xdg-open http://127.0.0.1:7680/
+
+To let the whole team open it directly, put it behind an HTTPS reverse
+proxy (the login protects it, HTTPS protects the password on the way).
 
 3. Helpers
 ----------
@@ -126,8 +151,17 @@ Or with no options at all, and the settings in
    tls = "/home/alice/.config/corefarm/tls"
 
 The daemon learns every helper from the coordinator, including helpers added
-later. To keep one developer's big build from taking the whole farm, set
+later. When several developers build at the same time, the coordinator
+shares the farm between them; the CI machine can get a bigger share with
+``--priority 4`` (or in the UI's Initiators table). To keep one developer's
+big build from taking the whole farm even when nobody else builds, set
 *Max remote jobs per initiator* in the UI's farm settings, for example to 64.
+See :ref:`fair-share`.
+
+If the release team should have the three build servers to themselves, put
+them and the release machines in their own pool: ``--pool release`` on those
+helpers and daemons (or set the pool in the UI). Everybody else then uses
+the workstations' donated cores. See :ref:`pools`.
 
 .. note::
 
@@ -169,15 +203,35 @@ In the web UI you can:
 * switch a helper off (maintenance, a colleague needs their machine),
 * change how many slots a helper donates, without touching the machine,
 * see which builds ran, how much ran remotely, from the cache or fell back,
-  and why.
+  and why; click a build for its timeline, with one lane per slot,
+* follow farm utilization and the estimated time saved, and export the
+  history as CSV for reports,
+* check the audit log for who changed what.
+
+``corefarm run`` also prints a summary when a build ends, so developers see
+how much of their build ran on the farm without opening the UI:
+
+.. code-block:: text
+
+   [corefarm] build finished in 2 min 05 s: 1890 jobs (1620 remote, 240 local, 22 cached, 8 fallback), cache hits 1 %
 
 Settings made there survive coordinator restarts. For scripts, the same
 actions are available through the :ref:`JSON API <coordinator-api>`:
 
 .. code-block:: console
 
-   $ curl -s -X POST -H 'X-Corefarm: 1' -d '{"enabled": false}' \
+   $ corefarm-coordinator gen-token maintenance admin     # once; add the [[token]] entry
+   $ curl -s -X POST -H "Authorization: Bearer $TOKEN" -d '{"enabled": false}' \
        http://127.0.0.1:7680/api/helpers/ws-bob
+
+A standby coordinator
+---------------------
+
+To keep discovery working while ``build1`` is down, run a second coordinator
+on ``build2`` and list both everywhere (``coordinator = ["build1:7690",
+"build2:7690"]``). Helpers and daemons use ``build1`` while it answers and
+move to ``build2`` when it doesn't. The two don't share settings or history;
+see :ref:`coordinator-failover`.
 
 Without a coordinator
 ---------------------
