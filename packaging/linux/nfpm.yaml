@@ -1,0 +1,67 @@
+# nfpm configuration for the corefarm .deb and .rpm packages.
+# Don't run nfpm directly: build-packages.sh stages the binaries under
+# target/package/bin, sets NFPM_VERSION and NFPM_ARCH, and runs nfpm from the
+# repository root (all paths below are relative to it).
+name: corefarm
+arch: ${NFPM_ARCH}
+platform: linux
+version: ${NFPM_VERSION}
+# Versions like 0.1.0~dev.1a2b3c4 sort before 0.1.0 in dpkg and rpm.
+version_schema: none
+release: "1"
+section: devel
+priority: optional
+maintainer: corefarm project <https://github.com/thorsten-klein/corefarm/issues>
+homepage: https://github.com/thorsten-klein/corefarm
+description: |-
+  Distributed builds on idle CPU cores.
+  corefarm spreads the compile jobs of make, Ninja and CMake builds across
+  helper machines on the network. Contains corefarm (wrapper), corefarmd
+  (initiator daemon), corefarm-helper and corefarm-coordinator, plus systemd
+  units that are installed but not enabled.
+
+contents:
+  - src: target/package/bin/corefarm
+    dst: /usr/bin/corefarm
+    file_info: { mode: 0755 }
+  - src: target/package/bin/corefarmd
+    dst: /usr/bin/corefarmd
+    file_info: { mode: 0755 }
+  - src: target/package/bin/corefarm-helper
+    dst: /usr/bin/corefarm-helper
+    file_info: { mode: 0755 }
+  - src: target/package/bin/corefarm-coordinator
+    dst: /usr/bin/corefarm-coordinator
+    file_info: { mode: 0755 }
+
+  - src: packaging/linux/systemd/corefarm-helper.service
+    dst: /usr/lib/systemd/system/corefarm-helper.service
+    file_info: { mode: 0644 }
+  - src: packaging/linux/systemd/corefarm-coordinator.service
+    dst: /usr/lib/systemd/system/corefarm-coordinator.service
+    file_info: { mode: 0644 }
+  - src: packaging/linux/systemd/corefarmd.service
+    dst: /usr/lib/systemd/user/corefarmd.service
+    file_info: { mode: 0644 }
+
+  # A conffile: local edits survive upgrades.
+  - src: packaging/linux/config.toml
+    dst: /etc/corefarm/config.toml
+    type: config|noreplace
+    file_info: { mode: 0644 }
+
+  - src: README.md
+    dst: /usr/share/doc/corefarm/README.md
+    file_info: { mode: 0644 }
+
+scripts:
+  postinstall: packaging/linux/scripts/postinstall.sh
+  preremove: packaging/linux/scripts/preremove.sh
+  postremove: packaging/linux/scripts/postremove.sh
+
+deb:
+  # useradd and getent; present on every Debian-based system anyway.
+  predepends: [passwd]
+rpm:
+  summary: Distributed builds on idle CPU cores
+  group: Development/Tools

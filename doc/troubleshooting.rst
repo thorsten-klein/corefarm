@@ -77,13 +77,53 @@ ones:
 ``refusing to sandbox jobs as root``
    Run the helper as a normal user.
 
+``network isolation unavailable: ...``
+   See :ref:`troubleshoot-netns`.
+
+.. _troubleshoot-netns:
+
+Network namespace problems
+--------------------------
+
+Exec jobs run in their own network namespace (see :ref:`network-isolation`).
+The helper checks at startup that it can create one and bring its loopback
+interface up. If that fails, the helper never runs a job unisolated:
+
+* without :option:`corefarm-helper --allow-network` it logs
+  ``exec jobs disabled: network isolation unavailable: <reason>`` and takes
+  compile-mode jobs only;
+* with it, it warns and runs only jobs whose initiator asked for the network;
+  the others are rejected with ``network isolation is not available on this
+  helper`` and run locally.
+
+Common reasons:
+
+``unshare(net): Operation not permitted``
+   A seccomp profile or security module forbids new network namespaces even
+   inside the user namespace. In containers, allow ``unshare``/``clone`` with
+   ``CLONE_NEWNET`` in the seccomp profile, or run the helper outside the
+   container.
+
+``bring up loopback: SIOCSIFFLAGS lo: ...``
+   The namespace was created but its loopback interface couldn't be
+   configured. Check the kernel log; this points at a restrictive security
+   module.
+
+A job fails or behaves differently remotely because it needs the network
+(downloads, license servers, a remote cache)? Either keep it local, or
+allow the network on the helpers that may be used for it and ask for it on
+the initiator, for that command only (:envvar:`COREFARM_ALLOW_NETWORK`) or
+for all jobs (:option:`corefarmd --allow-network`).
+
 Exec jobs are slow
 ------------------
 
 The first job on a fresh helper
-   It fetches the toolchain: typically 30–300 MB, depending on the compiler
-   and your locale (``/usr/lib/locale/locale-archive`` is large). Later jobs
-   use the helper's cache. A small ``--cache-size`` causes repeated fetches.
+   It fetches the toolchain: typically 20–150 MB, depending on the compiler.
+   Large files are fetched block by block, only as far as they are read (see
+   :ref:`block-transfer`), so the 200+ MB ``locale-archive`` costs a few
+   blocks. Later jobs use the helper's cache. A small ``--cache-size`` causes
+   repeated fetches. The helper's log line per job shows what was fetched.
 
 Find out what a job reads
    Start the helper with :envvar:`COREFARM_FS_TRACE`:
@@ -102,6 +142,35 @@ Find out what a job reads
 
    The same file shows up for the job that needs an unexported path, which
    helps find the cause of ``not exported`` fallbacks.
+
+MSVC compiles
+-------------
+
+``cl`` compiles always run locally
+   ``COREFARM_VERBOSE=1`` prints the reason, such as ``/ZI: edit and
+   continue needs the shared PDB`` or ``/Yu: uses a precompiled header``. See
+   :doc:`examples/visual-studio` for the options that keep a compile local
+   and how to change that (:envvar:`COREFARM_MSVC_ZI`,
+   :envvar:`COREFARM_MSVC_PCH`).
+
+Jobs run locally although helpers are idle
+   No helper has a fitting compiler. Check the ``corefarmd`` log: each helper
+   line lists its MSVC toolchains (``clang-cl 17.0.6``, ``cl 19.38.33135``).
+   A ``cl.exe`` helper needs exactly your version and architecture. With
+   :envvar:`COREFARM_MSVC_CLANG_CL` set to ``0``, and for ``/GL``, ``clang-cl``
+   helpers don't count.
+
+``corefarm: cannot find the real cl.exe in PATH``
+   The ``corefarm`` copy named ``cl.exe`` (for MSBuild) only finds itself.
+   Set :envvar:`COREFARM_CL` to the full path of the real ``cl.exe``.
+
+``remote compile of <file> failed; compiling locally``
+   The helper's compiler reported an error, so the source was compiled again
+   on your machine. If the local compile succeeds, the helper's compiler
+   disagrees with yours, typically ``clang-cl`` with an MSVC-only extension
+   or a warning turned into an error by ``/WX``. Such sources keep working,
+   just more slowly. Set :envvar:`COREFARM_MSVC_CLANG_CL` to ``0`` to avoid
+   ``clang-cl``.
 
 Results differ from local builds
 --------------------------------

@@ -1,0 +1,28 @@
+# corefarm coordinator: finds helpers, applies their settings, serves the web UI.
+# Installed by the corefarm packages and packaging/install.sh --coordinator.
+# Settings go into /etc/corefarm/config.toml ([coordinator] section).
+#
+#   sudo systemctl enable --now corefarm-coordinator
+[Unit]
+Description=corefarm coordinator
+Documentation=https://thorsten-klein.github.io/corefarm/configuration/services.html
+After=network-online.target
+Wants=network-online.target
+
+[Service]
+User=corefarm
+Group=corefarm
+StateDirectory=corefarm
+ExecStart=/usr/bin/corefarm-coordinator --config /etc/corefarm/config.toml --state /var/lib/corefarm/coordinator.json
+Restart=on-failure
+# Unlike the helper, the coordinator sandboxes nothing itself, so systemd
+# hardening is fine here.
+NoNewPrivileges=yes
+ProtectSystem=strict
+ProtectHome=yes
+PrivateTmp=yes
+PrivateDevices=yes
+ReadWritePaths=/var/lib/corefarm
+
+[Install]
+WantedBy=multi-user.target

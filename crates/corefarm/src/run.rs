@@ -10,9 +10,13 @@ use std::process::Command;
 pub const USAGE: &str = "\
 usage: corefarm <program> [args...]
        corefarm run [--intercept PROG,...] [--exec PROG,...] -- <command> [args...]
+       corefarm tasks FILE [-j N] [--keep-going]
        corefarm cache [stats|clear]
+       corefarm cache serve --listen ADDR --dir DIR [OPTIONS]
 
-Wrapper mode runs one program through corefarmd (CC=\"corefarm gcc\").
+Wrapper mode runs one program through corefarmd (CC=\"corefarm gcc\"). With cl or clang-cl,
+each source of a /c invocation becomes its own job; installed as cl.exe, corefarm acts as
+\"corefarm cl\".
 
 run (Linux) starts <command> with process interception:
   --intercept PROG,...  programs to route through corefarm (default: cc,c++,gcc,g++,clang,clang++
@@ -20,15 +24,30 @@ run (Linux) starts <command> with process interception:
   --exec PROG,...       non-compiler programs that may run remotely in the sandbox; they are
                         intercepted too. Only list deterministic tools that read files and write
                         files, nothing else (code generators, compilers for other languages).
+                        Adds to [daemon] remote_tools from the config file.
 
-cache shows or clears the local result cache.
+tasks runs the commands described in a TOML task file, in dependency order and in parallel,
+each through corefarmd (see corefarm tasks --help).
+
+cache shows or clears the local result cache; cache serve runs a shared cache server
+(see corefarm cache serve --help).
 
 Environment:
   COREFARM_SOCKET    corefarmd endpoint
   COREFARM_CACHE     1: reuse results of identical compiles (key: compiler, options, preprocessed source)
   COREFARM_CACHE_DIR, COREFARM_CACHE_SIZE (MB)
+  COREFARM_CACHE_REMOTE  shared cache server, http(s)://host:port
+  COREFARM_CACHE_TOKEN   bearer token for it; COREFARM_CACHE_REMOTE_READ_ONLY=1: never upload
+  COREFARM_CACHE_REMOTE_CA  CA certificate of an https server
   COREFARM_VERBOSE   explain local fallbacks
-  COREFARM_NO_EXEC   never use sandboxed remote execution";
+  COREFARM_NO_EXEC   never use sandboxed remote execution
+  COREFARM_MSVC_CLANG_CL=0  compile cl.exe jobs only on helpers with the same cl.exe
+  COREFARM_MSVC_PCH=expand  distribute /Yu sources without the precompiled header
+  COREFARM_MSVC_ZI=z7       distribute /ZI sources, compiled with /Z7
+  COREFARM_MSVC_JOBS        parallel jobs per cl invocation (default: 2 x CPUs)
+  COREFARM_CL, COREFARM_CLANG_CL  the real compiler when installed as cl.exe / clang-cl.exe
+
+  COREFARM_SUMMARY   0: no build summary at the end of corefarm run";
 
 const DEFAULT_COMPILERS: &[&str] = &["cc", "c++", "gcc", "g++", "clang", "clang++"];
 
@@ -93,6 +112,13 @@ fn run(args: &[std::ffi::OsString]) -> anyhow::Result<i32> {
         bail!("no command given\n{USAGE}");
     }
 
+    // The allow list from the config file: these tools may go to helpers,
+    // so they have to be intercepted. Everything else runs locally.
+    for t in corefarm_proto::config::Config::load().daemon.remote_tools {
+        if !exec.contains(&t) {
+            exec.push(t);
+        }
+    }
     let mut names = intercept.unwrap_or_else(default_intercepts);
     for e in &exec {
         if !names.contains(e) {
@@ -106,15 +132,23 @@ fn run(args: &[std::ffi::OsString]) -> anyhow::Result<i32> {
         Ok(existing) if !existing.is_empty() => format!("{}:{existing}", shim.display()),
         _ => shim.display().to_string(),
     };
-    let status = Command::new(&command[0])
-        .args(&command[1..])
+    let summary = crate::summary::SummaryFile::create();
+    let mut cmd = Command::new(&command[0]);
+    cmd.args(&command[1..])
         .env("LD_PRELOAD", preload)
         .env("COREFARM_STUB", stub)
         .env("COREFARM_INTERCEPT", names.join(":"))
         .env("COREFARM_EXEC", exec.join(":"))
-        .env_remove(crate::NESTED_ENV)
-        .status()
-        .with_context(|| format!("run {}", command[0]))?;
+        .env_remove(crate::NESTED_ENV);
+    match &summary {
+        Some(f) => cmd.env(crate::summary::FILE_ENV, f.path()),
+        None => cmd.env_remove(crate::summary::FILE_ENV),
+    };
+    let started = std::time::Instant::now();
+    let status = cmd.status().with_context(|| format!("run {}", command[0]))?;
+    if let Some(f) = summary {
+        eprintln!("{}", f.summary().render(started.elapsed()));
+    }
     Ok(corefarm_proto::exit_code(status))
 }
 

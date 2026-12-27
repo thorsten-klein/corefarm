@@ -1,19 +1,31 @@
 //! The coordinator's view of the farm: helpers and their settings,
-//! initiators, builds and recent jobs.
+//! initiators, builds, jobs, utilization and the audit log.
 
-use std::collections::{BTreeMap, VecDeque};
+use std::collections::{BTreeMap, BTreeSet, HashMap, VecDeque};
 use std::path::Path;
 use std::time::{Duration, Instant};
 
-use corefarm_proto::{HelperEntry, HelperInfo, HelperStatus, JobOutcome, JobRecord, Mode};
+use corefarm_proto::{Demand, HelperEntry, HelperInfo, HelperStatus, JobOutcome, JobRecord, JobReport, Mode};
 use serde::{Deserialize, Serialize};
+
+use crate::autoscale::{HelperIdle, PoolLoad};
+use crate::fairshare::{self, Claim};
+use crate::history::{self, Jsonl};
 
 /// A helper that hasn't reported for this long counts as offline.
 pub const OFFLINE_AFTER: Duration = Duration::from_secs(15);
 /// Jobs of one initiator more than this far apart belong to different builds.
-pub const BUILD_GAP_SECS: u64 = 30;
-const MAX_JOBS: usize = 500;
-const MAX_BUILDS: usize = 200;
+pub const BUILD_GAP_MS: u64 = 30_000;
+pub const DEFAULT_POOL: &str = "default";
+pub const DEFAULT_HISTORY_JOBS: usize = 50_000;
+const MAX_BUILDS: usize = 2_000;
+/// Utilization samples kept in memory: a day at one per 10 s.
+const UTIL_KEEP: usize = 8_640;
+/// On disk: a week.
+const UTIL_FILE_CAP: usize = 60_480;
+const AUDIT_KEEP: usize = 500;
+const AUDIT_FILE_CAP: usize = 10_000;
+const RECENT_JOBS: usize = 100;
 
 /// Per-helper settings made in the coordinator.
 #[derive(Serialize, Deserialize, Debug, Clone, PartialEq)]
@@ -22,12 +34,24 @@ pub struct HelperSettings {
     pub enabled: bool,
     /// Overrides the helper's own slot count.
     pub slots: Option<u32>,
+    /// Overrides the helper's own pool.
+    pub pool: Option<String>,
 }
 
 impl Default for HelperSettings {
     fn default() -> Self {
-        HelperSettings { enabled: true, slots: None }
+        HelperSettings { enabled: true, slots: None, pool: None }
     }
+}
+
+/// Per-initiator settings made in the coordinator.
+#[derive(Serialize, Deserialize, Debug, Clone, Default, PartialEq)]
+#[serde(default)]
+pub struct InitiatorSettings {
+    /// Overrides the initiator's own `--pool`.
+    pub pool: Option<String>,
+    /// Overrides the initiator's own `--priority`.
+    pub priority: Option<u32>,
 }
 
 /// Farm-wide settings.
@@ -50,6 +74,7 @@ pub struct Settings {
 pub struct Persisted {
     pub settings: Settings,
     pub helpers: BTreeMap<String, HelperSettings>,
+    pub initiators: BTreeMap<String, InitiatorSettings>,
 }
 
 struct Helper {
@@ -58,39 +83,157 @@ struct Helper {
     status: Option<HelperStatus>,
     last_seen: Instant,
     connected: bool,
+    /// Which connection is current; a stale connection's end must not mark
+    /// a reconnected helper offline.
+    conn: u64,
     jobs_done: u64,
+    /// The helper's own `--pool`.
+    pool: String,
+    idle_since: Option<Instant>,
 }
 
 struct Initiator {
     last_seen: Instant,
     connected: bool,
+    conn: u64,
     jobs: u64,
+    pool: String,
+    priority: u32,
+    local_slots: u32,
+    demand: Demand,
+}
+
+/// How an initiator registers.
+pub struct InitiatorHello {
+    pub pool: Option<String>,
+    pub priority: Option<u32>,
+    pub local_slots: u32,
 }
 
 #[derive(Serialize, Debug, Clone, PartialEq)]
 pub struct Build {
     pub id: u64,
     pub initiator: String,
+    /// Seconds since the Unix epoch.
     pub started: u64,
     pub last: u64,
+    pub started_ms: u64,
+    pub ended_ms: u64,
+    pub wall_ms: u64,
     pub local: u32,
     pub remote: u32,
     pub cached: u32,
     pub fallback: u32,
+    /// Jobs that ran but exited with an error.
+    pub failed: u32,
     /// Sum of job durations.
     pub job_millis: u64,
     pub served_bytes: u64,
+    /// The initiator's local slots, for the time saved estimate.
+    pub local_slots: u32,
+    /// See [`Build::saved_ms`].
+    pub saved_ms: u64,
 }
 
-#[derive(Serialize, Debug, Clone)]
+impl Build {
+    fn new(j: &JobView) -> Build {
+        Build {
+            id: j.build,
+            initiator: j.initiator.clone(),
+            started: j.started_ms / 1000,
+            last: j.started_ms / 1000,
+            started_ms: j.started_ms,
+            ended_ms: j.started_ms,
+            wall_ms: 0,
+            local: 0,
+            remote: 0,
+            cached: 0,
+            fallback: 0,
+            failed: 0,
+            job_millis: 0,
+            served_bytes: 0,
+            local_slots: j.initiator_slots,
+            saved_ms: 0,
+        }
+    }
+
+    /// Estimated time saved: how long the same jobs would have taken on the
+    /// initiator's local slots alone (their summed time divided by the slot
+    /// count, at least 1), minus the build's actual wall time. Cache hits
+    /// count as 0 ms, so their savings aren't included.
+    pub fn saved_ms(&self) -> u64 {
+        (self.job_millis / u64::from(self.local_slots.max(1))).saturating_sub(self.wall_ms)
+    }
+
+    fn add(&mut self, j: &JobView) {
+        self.started_ms = self.started_ms.min(j.started_ms);
+        self.ended_ms = self.ended_ms.max(j.started_ms + j.millis);
+        self.wall_ms = self.ended_ms - self.started_ms;
+        self.started = self.started_ms / 1000;
+        self.last = self.ended_ms / 1000;
+        self.job_millis += j.millis;
+        self.served_bytes += j.served_bytes;
+        match j.outcome.as_str() {
+            "local" => self.local += 1,
+            "remote" => self.remote += 1,
+            "cached" => self.cached += 1,
+            _ => self.fallback += 1,
+        }
+        self.failed += u32::from(!j.success);
+        self.saved_ms = self.saved_ms();
+    }
+}
+
+/// A finished job, as shown in the UI and kept in the history file.
+#[derive(Serialize, Deserialize, Debug, Clone, PartialEq)]
 pub struct JobView {
+    pub build: u64,
     pub initiator: String,
     pub label: String,
+    /// `local`, `remote`, `cached` or `fallback`.
     pub outcome: String,
+    /// Helper and mode, or why the job fell back.
     pub detail: String,
+    /// Helper name the job ran on (or tried, for fallbacks); empty: the initiator.
+    #[serde(default)]
+    pub host: String,
+    #[serde(default)]
+    pub lane: Option<u32>,
+    #[serde(default)]
+    pub started_ms: u64,
     pub millis: u64,
     pub served_bytes: u64,
+    /// Seconds since the Unix epoch.
     pub finished: u64,
+    #[serde(default = "yes")]
+    pub success: bool,
+    #[serde(default)]
+    pub initiator_slots: u32,
+}
+
+fn yes() -> bool {
+    true
+}
+
+#[derive(Serialize, Deserialize, Debug, Clone, Copy, PartialEq)]
+pub struct UtilSample {
+    /// Seconds since the Unix epoch.
+    pub t: u64,
+    /// Jobs running on online helpers.
+    pub busy: u32,
+    /// Slots offered to initiators.
+    pub offered: u32,
+    /// Remote jobs initiators could run (running plus waiting).
+    pub demand: u32,
+}
+
+#[derive(Serialize, Deserialize, Debug, Clone, PartialEq)]
+pub struct AuditEntry {
+    /// Seconds since the Unix epoch.
+    pub time: u64,
+    pub user: String,
+    pub action: String,
+    pub detail: String,
 }
 
 #[derive(Serialize, Debug)]
@@ -110,6 +253,9 @@ pub struct HelperView {
     pub status: String,
     pub settings: HelperSettings,
     pub jobs_done: u64,
+    /// Effective pool, and the helper's own `--pool`.
+    pub pool: String,
+    pub own_pool: String,
 }
 
 #[derive(Serialize, Debug)]
@@ -117,6 +263,15 @@ pub struct InitiatorView {
     pub name: String,
     pub online: bool,
     pub jobs: u64,
+    pub pool: String,
+    pub own_pool: String,
+    pub priority: u32,
+    pub own_priority: u32,
+    pub local_slots: u32,
+    pub demand: Demand,
+    /// Current remote job limit (fair share and cap); `None`: unlimited.
+    pub max_remote: Option<u32>,
+    pub settings: InitiatorSettings,
 }
 
 #[derive(Serialize, Debug)]
@@ -127,6 +282,7 @@ pub struct Totals {
     pub jobs: u64,
     pub cached: u64,
     pub remote: u64,
+    pub demand: u32,
 }
 
 #[derive(Serialize, Debug)]
@@ -136,33 +292,173 @@ pub struct Snapshot {
     pub settings: Settings,
     pub helpers: Vec<HelperView>,
     pub initiators: Vec<InitiatorView>,
+    pub pools: Vec<String>,
     pub builds: Vec<Build>,
     pub jobs: Vec<JobView>,
 }
 
-#[derive(Default)]
+#[derive(Serialize, Debug, Default, Clone, PartialEq)]
+pub struct Tally {
+    pub name: String,
+    pub builds: u64,
+    pub jobs: u64,
+    pub remote: u64,
+    pub local: u64,
+    pub cached: u64,
+    pub fallback: u64,
+    pub failed: u64,
+    pub job_millis: u64,
+    pub saved_ms: u64,
+}
+
+impl Tally {
+    fn add(&mut self, b: &Build) {
+        self.builds += 1;
+        self.jobs += u64::from(b.remote + b.local + b.cached + b.fallback);
+        self.remote += u64::from(b.remote);
+        self.local += u64::from(b.local);
+        self.cached += u64::from(b.cached);
+        self.fallback += u64::from(b.fallback);
+        self.failed += u64::from(b.failed);
+        self.job_millis += b.job_millis;
+        self.saved_ms += b.saved_ms;
+    }
+}
+
+#[derive(Serialize, Debug)]
+pub struct Reason {
+    pub reason: String,
+    pub count: u64,
+}
+
+#[derive(Serialize, Debug)]
+pub struct Stats {
+    /// Over the builds in the history.
+    pub totals: Tally,
+    pub initiators: Vec<Tally>,
+    pub utilization: Vec<UtilSample>,
+    pub fallback_reasons: Vec<Reason>,
+}
+
+/// History files; `None` in tests.
+struct Files {
+    jobs: Jsonl,
+    util: Jsonl,
+    audit: Jsonl,
+}
+
 pub struct State {
     pub persisted: Persisted,
     helpers: BTreeMap<String, Helper>,
     initiators: BTreeMap<String, Initiator>,
     builds: VecDeque<Build>,
     jobs: VecDeque<JobView>,
+    util: VecDeque<UtilSample>,
+    audit: VecDeque<AuditEntry>,
     next_build: u64,
+    next_conn: u64,
     totals_jobs: u64,
     totals_cached: u64,
     totals_remote: u64,
+    history_jobs: usize,
+    files: Option<Files>,
+}
+
+fn now_secs() -> u64 {
+    std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map(|d| d.as_secs()).unwrap_or(0)
+}
+
+fn mode_name(mode: Mode) -> &'static str {
+    match mode {
+        Mode::Exec => "exec",
+        Mode::Compile => "compile",
+    }
+}
+
+/// Protocol 3 job records, for `DaemonPoll`.
+pub fn from_record(r: JobRecord) -> JobReport {
+    JobReport {
+        label: r.label,
+        outcome: r.outcome,
+        started_ms: (r.finished * 1000).saturating_sub(r.millis),
+        millis: r.millis,
+        served_bytes: r.served_bytes,
+        lane: None,
+        success: true,
+    }
+}
+
+fn log_err(what: &str, r: anyhow::Result<()>) {
+    if let Err(e) = r {
+        eprintln!("[coordinator] cannot write {what}: {e:#}");
+    }
 }
 
 impl State {
     pub fn new(persisted: Persisted) -> State {
-        State { persisted, next_build: 1, ..State::default() }
+        State {
+            persisted,
+            helpers: BTreeMap::new(),
+            initiators: BTreeMap::new(),
+            builds: VecDeque::new(),
+            jobs: VecDeque::new(),
+            util: VecDeque::new(),
+            audit: VecDeque::new(),
+            next_build: 1,
+            next_conn: 1,
+            totals_jobs: 0,
+            totals_cached: 0,
+            totals_remote: 0,
+            history_jobs: DEFAULT_HISTORY_JOBS,
+            files: None,
+        }
     }
 
-    pub fn helper_connected(&mut self, name: &str, addr: String, info: HelperInfo) {
+    /// Loads the history kept next to `state_file` and keeps adding to it.
+    pub fn with_history(persisted: Persisted, state_file: &Path, history_jobs: usize) -> State {
+        let mut s = State::new(persisted);
+        s.history_jobs = history_jobs.max(1);
+        let [jobs, util, audit] = ["jobs", "util", "audit"].map(|w| history::sibling(state_file, w));
+        for j in Jsonl::load::<JobView>(&jobs, s.history_jobs) {
+            s.next_build = s.next_build.max(j.build + 1);
+            s.add_job(j);
+        }
+        s.util = Jsonl::load(&util, UTIL_KEEP).into();
+        s.audit = Jsonl::load(&audit, AUDIT_KEEP).into();
+        s.files = Some(Files {
+            jobs: Jsonl::open(jobs, s.history_jobs),
+            util: Jsonl::open(util, UTIL_FILE_CAP),
+            audit: Jsonl::open(audit, AUDIT_FILE_CAP),
+        });
+        s
+    }
+
+    fn conn_id(&mut self) -> u64 {
+        self.next_conn += 1;
+        self.next_conn
+    }
+
+    // -- helpers -----------------------------------------------------------
+
+    /// Returns the connection id to pass to [`State::helper_disconnected`].
+    pub fn helper_connected(&mut self, name: &str, addr: String, info: HelperInfo, pool: Option<String>) -> u64 {
         let now = Instant::now();
+        let conn = self.conn_id();
         let jobs_done = self.helpers.get(name).map(|h| h.jobs_done).unwrap_or(0);
-        self.helpers
-            .insert(name.to_owned(), Helper { addr, info, status: None, last_seen: now, connected: true, jobs_done });
+        let pool = pool.filter(|p| !p.is_empty()).unwrap_or_else(|| DEFAULT_POOL.into());
+        let h = Helper {
+            addr,
+            info,
+            status: None,
+            last_seen: now,
+            connected: true,
+            conn,
+            jobs_done,
+            pool,
+            idle_since: Some(now),
+        };
+        self.helpers.insert(name.to_owned(), h);
+        conn
     }
 
     /// The address of another online helper already registered as `name`.
@@ -171,8 +467,8 @@ impl State {
         (h.addr != addr && Self::online(h, Instant::now())).then(|| h.addr.clone())
     }
 
-    pub fn helper_disconnected(&mut self, name: &str) {
-        if let Some(h) = self.helpers.get_mut(name) {
+    pub fn helper_disconnected(&mut self, name: &str, conn: u64) {
+        if let Some(h) = self.helpers.get_mut(name).filter(|h| h.conn == conn) {
             h.connected = false;
         }
     }
@@ -180,8 +476,10 @@ impl State {
     /// Records a helper's status; returns the settings it should apply.
     pub fn helper_status(&mut self, name: &str, status: HelperStatus) -> HelperSettings {
         if let Some(h) = self.helpers.get_mut(name) {
+            let now = Instant::now();
+            h.idle_since = if status.running > 0 { None } else { h.idle_since.or(Some(now)) };
             h.status = Some(status);
-            h.last_seen = Instant::now();
+            h.last_seen = now;
         }
         self.helper_settings(name)
     }
@@ -200,6 +498,10 @@ impl State {
 
     pub fn has_helper(&self, name: &str) -> bool {
         self.helpers.contains_key(name) || self.persisted.helpers.contains_key(name)
+    }
+
+    fn helper_pool(&self, name: &str, h: &Helper) -> String {
+        self.persisted.helpers.get(name).and_then(|s| s.pool.clone()).unwrap_or_else(|| h.pool.clone())
     }
 
     fn online(h: &Helper, now: Instant) -> bool {
@@ -222,24 +524,21 @@ impl State {
             return Some("no slots".into());
         }
         let s = &self.persisted.settings;
-        if let Some(max) = s.max_load {
-            if st.load > max {
-                return Some(format!("busy (load {:.2} > {max})", st.load));
-            }
+        if let Some(max) = s.max_load.filter(|max| st.load > *max) {
+            return Some(format!("busy (load {:.2} > {max})", st.load));
         }
-        if let (Some(min), Some(free)) = (s.min_free_mem_mb, st.free_mem_mb) {
-            if free < min {
-                return Some(format!("low memory ({free} MB < {min} MB)"));
-            }
+        match (s.min_free_mem_mb, st.free_mem_mb) {
+            (Some(min), Some(free)) if free < min => Some(format!("low memory ({free} MB < {min} MB)")),
+            _ => None,
         }
-        None
     }
 
-    /// Helpers initiators may use right now.
-    pub fn offered(&self) -> Vec<HelperEntry> {
+    /// Helpers of `pool` (any pool: `None`) initiators may use right now.
+    pub fn offered(&self, pool: Option<&str>) -> Vec<HelperEntry> {
         let now = Instant::now();
         self.helpers
             .iter()
+            .filter(|(name, h)| pool.is_none_or(|p| self.helper_pool(name, h) == p))
             .filter(|(name, h)| self.exclusion(name, h, now).is_none())
             .map(|(name, h)| HelperEntry {
                 name: name.clone(),
@@ -250,188 +549,480 @@ impl State {
             .collect()
     }
 
-    pub fn initiator_connected(&mut self, name: &str) {
-        let e = self.initiators.entry(name.to_owned()).or_insert(Initiator {
+    fn offered_slots(&self, pool: &str) -> u32 {
+        self.offered(Some(pool)).iter().map(|h| h.slots).sum()
+    }
+
+    // -- initiators ----------------------------------------------------------
+
+    pub fn initiator_connected(&mut self, name: &str, hello: InitiatorHello) -> u64 {
+        let conn = self.conn_id();
+        let i = Initiator {
             last_seen: Instant::now(),
             connected: true,
-            jobs: 0,
-        });
-        e.connected = true;
-        e.last_seen = Instant::now();
+            conn,
+            jobs: self.initiators.get(name).map_or(0, |i| i.jobs),
+            pool: hello.pool.filter(|p| !p.is_empty()).unwrap_or_else(|| DEFAULT_POOL.into()),
+            priority: hello.priority.unwrap_or(1).max(1),
+            local_slots: hello.local_slots,
+            demand: Demand::default(),
+        };
+        self.initiators.insert(name.to_owned(), i);
+        conn
     }
 
-    pub fn initiator_disconnected(&mut self, name: &str) {
-        if let Some(i) = self.initiators.get_mut(name) {
+    pub fn initiator_disconnected(&mut self, name: &str, conn: u64) {
+        if let Some(i) = self.initiators.get_mut(name).filter(|i| i.conn == conn) {
             i.connected = false;
+            i.demand = Demand::default();
         }
     }
 
-    pub fn initiator_seen(&mut self, name: &str) {
+    pub fn initiator_seen(&mut self, name: &str, demand: Demand) {
         if let Some(i) = self.initiators.get_mut(name) {
             i.last_seen = Instant::now();
+            i.demand = demand;
         }
     }
 
+    pub fn initiator_settings(&self, name: &str) -> InitiatorSettings {
+        self.persisted.initiators.get(name).cloned().unwrap_or_default()
+    }
+
+    pub fn set_initiator_settings(&mut self, name: &str, settings: InitiatorSettings) {
+        if settings == InitiatorSettings::default() {
+            self.persisted.initiators.remove(name);
+        } else {
+            self.persisted.initiators.insert(name.to_owned(), settings);
+        }
+    }
+
+    pub fn has_initiator(&self, name: &str) -> bool {
+        self.initiators.contains_key(name) || self.persisted.initiators.contains_key(name)
+    }
+
+    fn initiator_online(i: &Initiator, now: Instant) -> bool {
+        i.connected && now.duration_since(i.last_seen) < OFFLINE_AFTER
+    }
+
+    /// Effective pool and priority.
+    fn initiator_policy(&self, name: &str) -> (String, u32) {
+        let s = self.persisted.initiators.get(name);
+        let own = self.initiators.get(name);
+        let pool = s.and_then(|s| s.pool.clone()).or_else(|| own.map(|i| i.pool.clone()));
+        let prio = s.and_then(|s| s.priority).or_else(|| own.map(|i| i.priority));
+        (pool.unwrap_or_else(|| DEFAULT_POOL.into()), prio.unwrap_or(1).max(1))
+    }
+
+    /// The helpers offered to one initiator: those of its pool.
+    pub fn offered_to(&self, initiator: &str) -> Vec<HelperEntry> {
+        self.offered(Some(&self.initiator_policy(initiator).0))
+    }
+
+    /// The initiator's limit on remote jobs: its fair share of its pool while
+    /// other initiators of the pool have work, bounded by the farm's
+    /// `max_remote_per_initiator`.
+    pub fn max_remote_for(&self, initiator: &str) -> Option<u32> {
+        let cap = self.persisted.settings.max_remote_per_initiator;
+        let (pool, prio) = self.initiator_policy(initiator);
+        let now = Instant::now();
+        let others: Vec<Claim> = self
+            .initiators
+            .iter()
+            .filter(|(n, i)| n.as_str() != initiator && Self::initiator_online(i, now) && i.demand.total() > 0)
+            .filter_map(|(n, i)| {
+                let (p, w) = self.initiator_policy(n);
+                (p == pool).then_some(Claim { weight: w, want: i.demand.total() })
+            })
+            .collect();
+        if others.is_empty() {
+            return cap;
+        }
+        let want = self.initiators.get(initiator).map_or(0, |i| i.demand.total()).max(1);
+        let claims: Vec<Claim> = std::iter::once(Claim { weight: prio, want }).chain(others).collect();
+        fairshare::shares(self.offered_slots(&pool), &claims, cap).first().copied()
+    }
+
+    // -- jobs and builds -------------------------------------------------------
+
     /// Adds finished jobs of one initiator to its current build.
-    pub fn record(&mut self, initiator: &str, reports: Vec<JobRecord>) {
+    pub fn record(&mut self, initiator: &str, reports: Vec<JobReport>) {
+        let slots = self.initiators.get(initiator).map_or(0, |i| i.local_slots);
         for r in reports {
-            self.totals_jobs += 1;
             if let Some(i) = self.initiators.get_mut(initiator) {
                 i.jobs += 1;
             }
-            let current = self
-                .builds
-                .iter_mut()
-                .rev()
-                .find(|b| b.initiator == initiator)
-                .filter(|b| r.finished.saturating_sub(b.last) <= BUILD_GAP_SECS);
-            let build = match current {
-                Some(b) => b,
-                None => {
-                    let started = r.finished.saturating_sub(r.millis / 1000);
-                    self.builds.push_back(Build {
-                        id: self.next_build,
-                        initiator: initiator.to_owned(),
-                        started,
-                        last: started,
-                        local: 0,
-                        remote: 0,
-                        cached: 0,
-                        fallback: 0,
-                        job_millis: 0,
-                        served_bytes: 0,
-                    });
-                    self.next_build += 1;
-                    if self.builds.len() > MAX_BUILDS {
-                        self.builds.pop_front();
-                    }
-                    self.builds.back_mut().expect("just pushed")
-                }
-            };
-            build.last = build.last.max(r.finished);
-            build.job_millis += r.millis;
-            build.served_bytes += r.served_bytes;
-            let (outcome, detail) = match &r.outcome {
-                JobOutcome::Local => {
-                    build.local += 1;
-                    ("local", String::new())
-                }
-                JobOutcome::Cached => {
-                    build.cached += 1;
-                    self.totals_cached += 1;
-                    ("cached", String::new())
-                }
-                JobOutcome::Fallback(why) => {
-                    build.fallback += 1;
-                    ("fallback", why.clone())
-                }
-                JobOutcome::Remote { helper, mode } => {
-                    build.remote += 1;
-                    self.totals_remote += 1;
-                    let name = match self.helpers.iter_mut().find(|(_, h)| h.addr == *helper) {
-                        Some((name, h)) => {
-                            h.jobs_done += 1;
-                            name.clone()
-                        }
-                        None => helper.clone(),
-                    };
-                    let mode = match mode {
-                        Mode::Exec => "exec",
-                        Mode::Compile => "compile",
-                    };
-                    ("remote", format!("{name} ({mode})"))
-                }
-            };
-            self.jobs.push_back(JobView {
-                initiator: initiator.to_owned(),
-                label: r.label,
-                outcome: outcome.into(),
-                detail,
-                millis: r.millis,
-                served_bytes: r.served_bytes,
-                finished: r.finished,
-            });
-            if self.jobs.len() > MAX_JOBS {
-                self.jobs.pop_front();
+            let job = self.job_view(initiator, slots, r);
+            if let Some(f) = &mut self.files {
+                log_err("job history", f.jobs.append(&job));
             }
+            self.add_job(job);
+        }
+    }
+
+    /// The build a job starting at `started_ms` belongs to: the initiator's
+    /// latest, unless the job starts long after it ended.
+    fn build_for(&mut self, initiator: &str, started_ms: u64) -> u64 {
+        let current = self
+            .builds
+            .iter()
+            .rev()
+            .find(|b| b.initiator == initiator)
+            .filter(|b| started_ms <= b.ended_ms + BUILD_GAP_MS);
+        match current {
+            Some(b) => b.id,
+            None => {
+                self.next_build += 1;
+                self.next_build - 1
+            }
+        }
+    }
+
+    fn helper_name(&mut self, addr: &str, count: bool) -> String {
+        match self.helpers.iter_mut().find(|(_, h)| h.addr == addr) {
+            Some((name, h)) => {
+                h.jobs_done += u64::from(count);
+                name.clone()
+            }
+            None => addr.to_owned(),
+        }
+    }
+
+    fn job_view(&mut self, initiator: &str, slots: u32, r: JobReport) -> JobView {
+        let (outcome, detail, host) = match &r.outcome {
+            JobOutcome::Local => ("local", String::new(), String::new()),
+            JobOutcome::Cached => ("cached", String::new(), String::new()),
+            JobOutcome::Fallback(why) => ("fallback", why.clone(), String::new()),
+            JobOutcome::FallbackFrom { helper, reason } => {
+                ("fallback", reason.clone(), self.helper_name(helper, false))
+            }
+            JobOutcome::Remote { helper, mode } => {
+                let name = self.helper_name(helper, true);
+                ("remote", format!("{name} ({})", mode_name(*mode)), name)
+            }
+        };
+        JobView {
+            build: self.build_for(initiator, r.started_ms),
+            initiator: initiator.to_owned(),
+            outcome: outcome.into(),
+            detail,
+            host,
+            lane: r.lane,
+            started_ms: r.started_ms,
+            millis: r.millis,
+            served_bytes: r.served_bytes,
+            finished: r.finished(),
+            success: r.success,
+            initiator_slots: slots,
+            label: r.label,
+        }
+    }
+
+    /// Adds a job to the in-memory history and its build's totals.
+    fn add_job(&mut self, j: JobView) {
+        self.totals_jobs += 1;
+        self.totals_cached += u64::from(j.outcome == "cached");
+        self.totals_remote += u64::from(j.outcome == "remote");
+        match self.builds.iter_mut().rev().find(|b| b.id == j.build) {
+            Some(b) => b.add(&j),
+            None => {
+                let mut b = Build::new(&j);
+                b.add(&j);
+                self.builds.push_back(b);
+                if self.builds.len() > MAX_BUILDS {
+                    self.builds.pop_front();
+                }
+            }
+        }
+        self.jobs.push_back(j);
+        if self.jobs.len() > self.history_jobs {
+            self.jobs.pop_front();
+        }
+    }
+
+    /// One build and its jobs (those still in the history), oldest first.
+    pub fn build(&self, id: u64) -> Option<(Build, Vec<JobView>)> {
+        let b = self.builds.iter().find(|b| b.id == id)?.clone();
+        let jobs = self.jobs.iter().filter(|j| j.build == id).cloned().collect();
+        Some((b, jobs))
+    }
+
+    // -- analytics ---------------------------------------------------------
+
+    pub fn sample_utilization(&mut self) -> UtilSample {
+        let now = Instant::now();
+        let busy = self.helpers.values().filter(|h| Self::online(h, now)).filter_map(|h| h.status.as_ref());
+        let sample = UtilSample {
+            t: now_secs(),
+            busy: busy.map(|s| s.running).sum(),
+            offered: self.offered(None).iter().map(|h| h.slots).sum(),
+            demand: self.demand_total(now),
+        };
+        self.util.push_back(sample);
+        if self.util.len() > UTIL_KEEP {
+            self.util.pop_front();
+        }
+        if let Some(f) = &mut self.files {
+            log_err("utilization history", f.util.append(&sample));
+        }
+        sample
+    }
+
+    fn demand_total(&self, now: Instant) -> u32 {
+        self.initiators.values().filter(|i| Self::initiator_online(i, now)).map(|i| i.demand.total()).sum()
+    }
+
+    fn fallback_reasons(&self) -> Vec<Reason> {
+        let mut reasons: HashMap<&str, u64> = HashMap::new();
+        for j in self.jobs.iter().filter(|j| j.outcome == "fallback") {
+            *reasons.entry(&j.detail).or_default() += 1;
+        }
+        let mut out: Vec<Reason> =
+            reasons.into_iter().map(|(r, n)| Reason { reason: r.to_owned(), count: n }).collect();
+        out.sort_by(|a, b| b.count.cmp(&a.count).then_with(|| a.reason.cmp(&b.reason)));
+        out.truncate(10);
+        out
+    }
+
+    pub fn stats(&self, max_points: usize) -> Stats {
+        let mut totals = Tally { name: "all".into(), ..Tally::default() };
+        let mut per: BTreeMap<&str, Tally> = BTreeMap::new();
+        for b in &self.builds {
+            totals.add(b);
+            per.entry(&b.initiator).or_insert_with(|| Tally { name: b.initiator.clone(), ..Tally::default() }).add(b);
+        }
+        let samples: Vec<UtilSample> = self.util.iter().copied().collect();
+        Stats {
+            totals,
+            initiators: per.into_values().collect(),
+            utilization: history::downsample(&samples, max_points, average),
+            fallback_reasons: self.fallback_reasons(),
+        }
+    }
+
+    pub fn builds_csv(&self) -> String {
+        const HEAD: [&str; 13] = [
+            "id",
+            "initiator",
+            "started",
+            "wall_ms",
+            "jobs",
+            "remote",
+            "local",
+            "cached",
+            "fallback",
+            "failed",
+            "job_ms",
+            "saved_ms",
+            "served_bytes",
+        ];
+        let mut out = history::csv_row(&HEAD.map(String::from));
+        for b in &self.builds {
+            out += &history::csv_row(&[
+                b.id.to_string(),
+                b.initiator.clone(),
+                b.started.to_string(),
+                b.wall_ms.to_string(),
+                (b.remote + b.local + b.cached + b.fallback).to_string(),
+                b.remote.to_string(),
+                b.local.to_string(),
+                b.cached.to_string(),
+                b.fallback.to_string(),
+                b.failed.to_string(),
+                b.job_millis.to_string(),
+                b.saved_ms.to_string(),
+                b.served_bytes.to_string(),
+            ]);
+        }
+        out
+    }
+
+    pub fn jobs_csv(&self) -> String {
+        const HEAD: [&str; 11] = [
+            "build",
+            "initiator",
+            "label",
+            "outcome",
+            "host",
+            "lane",
+            "started_ms",
+            "millis",
+            "success",
+            "served_bytes",
+            "detail",
+        ];
+        let mut out = history::csv_row(&HEAD.map(String::from));
+        for j in &self.jobs {
+            out += &history::csv_row(&[
+                j.build.to_string(),
+                j.initiator.clone(),
+                j.label.clone(),
+                j.outcome.clone(),
+                j.host.clone(),
+                j.lane.map(|l| l.to_string()).unwrap_or_default(),
+                j.started_ms.to_string(),
+                j.millis.to_string(),
+                j.success.to_string(),
+                j.served_bytes.to_string(),
+                j.detail.clone(),
+            ]);
+        }
+        out
+    }
+
+    // -- audit -------------------------------------------------------------
+
+    pub fn audit(&mut self, user: &str, action: &str, detail: String) {
+        let e = AuditEntry { time: now_secs(), user: user.to_owned(), action: action.to_owned(), detail };
+        if let Some(f) = &mut self.files {
+            log_err("audit log", f.audit.append(&e));
+        }
+        self.audit.push_back(e);
+        if self.audit.len() > AUDIT_KEEP {
+            self.audit.pop_front();
+        }
+    }
+
+    /// Newest first.
+    pub fn audit_log(&self) -> Vec<AuditEntry> {
+        self.audit.iter().rev().cloned().collect()
+    }
+
+    // -- autoscaling --------------------------------------------------------
+
+    pub fn pool_loads(&self) -> Vec<PoolLoad> {
+        let now = Instant::now();
+        let mut demand: BTreeMap<String, u32> = BTreeMap::new();
+        for (name, i) in self.initiators.iter().filter(|(_, i)| Self::initiator_online(i, now)) {
+            *demand.entry(self.initiator_policy(name).0).or_default() += i.demand.total();
+        }
+        demand.into_iter().map(|(pool, demand)| PoolLoad { offered: self.offered_slots(&pool), pool, demand }).collect()
+    }
+
+    pub fn idle_helpers(&self) -> Vec<HelperIdle> {
+        let now = Instant::now();
+        self.helpers
+            .iter()
+            .filter(|(_, h)| Self::online(h, now))
+            .map(|(name, h)| HelperIdle {
+                name: name.clone(),
+                addr: h.addr.clone(),
+                pool: self.helper_pool(name, h),
+                idle_since: h.idle_since,
+            })
+            .collect()
+    }
+
+    // -- snapshot ------------------------------------------------------------
+
+    fn helper_view(&self, name: &str, h: &Helper, now: Instant) -> HelperView {
+        let excl = self.exclusion(name, h, now);
+        let st = h.status.as_ref();
+        HelperView {
+            name: name.to_owned(),
+            addr: h.addr.clone(),
+            online: Self::online(h, now),
+            platform: format!("{}/{}", h.info.platform.os, h.info.platform.arch),
+            sandbox: h.info.sandbox,
+            own_slots: h.info.slots,
+            slots: st.map(|s| s.slots).unwrap_or(0),
+            running: st.map(|s| s.running).unwrap_or(0),
+            load: st.map(|s| s.load).unwrap_or(0.0),
+            free_mem_mb: st.and_then(|s| s.free_mem_mb),
+            accepting: st.is_some_and(|s| s.accepting),
+            offered: excl.is_none(),
+            status: excl.unwrap_or_else(|| "available".into()),
+            settings: self.helper_settings(name),
+            jobs_done: h.jobs_done,
+            pool: self.helper_pool(name, h),
+            own_pool: h.pool.clone(),
+        }
+    }
+
+    /// Settings stored for a helper that hasn't connected since the start.
+    fn absent_helper_view(name: &str, s: &HelperSettings) -> HelperView {
+        HelperView {
+            name: name.to_owned(),
+            addr: String::new(),
+            online: false,
+            platform: String::new(),
+            sandbox: false,
+            own_slots: 0,
+            slots: 0,
+            running: 0,
+            load: 0.0,
+            free_mem_mb: None,
+            accepting: false,
+            offered: false,
+            status: "never seen since start".into(),
+            settings: s.clone(),
+            jobs_done: 0,
+            pool: s.pool.clone().unwrap_or_else(|| DEFAULT_POOL.into()),
+            own_pool: String::new(),
+        }
+    }
+
+    fn initiator_view(&self, name: &str, now: Instant) -> InitiatorView {
+        let i = self.initiators.get(name);
+        let (pool, priority) = self.initiator_policy(name);
+        let online = i.is_some_and(|i| Self::initiator_online(i, now));
+        InitiatorView {
+            name: name.to_owned(),
+            online,
+            jobs: i.map_or(0, |i| i.jobs),
+            pool,
+            own_pool: i.map(|i| i.pool.clone()).unwrap_or_default(),
+            priority,
+            own_priority: i.map_or(1, |i| i.priority),
+            local_slots: i.map_or(0, |i| i.local_slots),
+            demand: i.filter(|_| online).map(|i| i.demand).unwrap_or_default(),
+            max_remote: if online { self.max_remote_for(name) } else { None },
+            settings: self.initiator_settings(name),
         }
     }
 
     pub fn snapshot(&self) -> Snapshot {
         let now = Instant::now();
-        let mut helpers: Vec<HelperView> = self
-            .helpers
-            .iter()
-            .map(|(name, h)| {
-                let excl = self.exclusion(name, h, now);
-                let st = h.status.as_ref();
-                HelperView {
-                    name: name.clone(),
-                    addr: h.addr.clone(),
-                    online: Self::online(h, now),
-                    platform: format!("{}/{}", h.info.platform.os, h.info.platform.arch),
-                    sandbox: h.info.sandbox,
-                    own_slots: h.info.slots,
-                    slots: st.map(|s| s.slots).unwrap_or(0),
-                    running: st.map(|s| s.running).unwrap_or(0),
-                    load: st.map(|s| s.load).unwrap_or(0.0),
-                    free_mem_mb: st.and_then(|s| s.free_mem_mb),
-                    accepting: st.is_some_and(|s| s.accepting),
-                    offered: excl.is_none(),
-                    status: excl.unwrap_or_else(|| "available".into()),
-                    settings: self.helper_settings(name),
-                    jobs_done: h.jobs_done,
-                }
-            })
-            .collect();
-        // Settings for helpers that aren't connected now.
-        for (name, s) in &self.persisted.helpers {
-            if !self.helpers.contains_key(name) {
-                helpers.push(HelperView {
-                    name: name.clone(),
-                    addr: String::new(),
-                    online: false,
-                    platform: String::new(),
-                    sandbox: false,
-                    own_slots: 0,
-                    slots: 0,
-                    running: 0,
-                    load: 0.0,
-                    free_mem_mb: None,
-                    accepting: false,
-                    offered: false,
-                    status: "never seen since start".into(),
-                    settings: s.clone(),
-                    jobs_done: 0,
-                });
-            }
+        let mut helpers: Vec<HelperView> = self.helpers.iter().map(|(n, h)| self.helper_view(n, h, now)).collect();
+        for (name, s) in self.persisted.helpers.iter().filter(|(n, _)| !self.helpers.contains_key(*n)) {
+            helpers.push(Self::absent_helper_view(name, s));
         }
-        let offered: Vec<&HelperView> = helpers.iter().filter(|h| h.offered).collect();
+        let names: BTreeSet<&String> = self.initiators.keys().chain(self.persisted.initiators.keys()).collect();
+        let initiators: Vec<InitiatorView> = names.into_iter().map(|n| self.initiator_view(n, now)).collect();
+        let pools: BTreeSet<String> = std::iter::once(DEFAULT_POOL.to_owned())
+            .chain(helpers.iter().map(|h| h.pool.clone()))
+            .chain(initiators.iter().map(|i| i.pool.clone()))
+            .collect();
         let totals = Totals {
             helpers_online: helpers.iter().filter(|h| h.online).count(),
-            slots_offered: offered.iter().map(|h| h.slots).sum(),
+            slots_offered: helpers.iter().filter(|h| h.offered).map(|h| h.slots).sum(),
             running: helpers.iter().map(|h| h.running).sum(),
             jobs: self.totals_jobs,
             cached: self.totals_cached,
             remote: self.totals_remote,
+            demand: self.demand_total(now),
         };
         Snapshot {
             version: env!("CARGO_PKG_VERSION"),
             totals,
             settings: self.persisted.settings.clone(),
             helpers,
-            initiators: self
-                .initiators
-                .iter()
-                .map(|(name, i)| InitiatorView {
-                    name: name.clone(),
-                    online: i.connected && now.duration_since(i.last_seen) < OFFLINE_AFTER,
-                    jobs: i.jobs,
-                })
-                .collect(),
-            builds: self.builds.iter().rev().cloned().collect(),
-            jobs: self.jobs.iter().rev().take(100).cloned().collect(),
+            initiators,
+            pools: pools.into_iter().collect(),
+            builds: self.builds.iter().rev().take(200).cloned().collect(),
+            jobs: self.jobs.iter().rev().take(RECENT_JOBS).cloned().collect(),
         }
+    }
+}
+
+fn average(chunk: &[UtilSample]) -> UtilSample {
+    let n = chunk.len().max(1) as u64;
+    let avg = |f: fn(&UtilSample) -> u32| (chunk.iter().map(|s| u64::from(f(s))).sum::<u64>() / n) as u32;
+    UtilSample {
+        t: chunk.last().map_or(0, |s| s.t),
+        busy: avg(|s| s.busy),
+        offered: avg(|s| s.offered),
+        demand: avg(|s| s.demand),
     }
 }
 
@@ -459,53 +1050,64 @@ mod tests {
     use corefarm_proto::Platform;
 
     fn info() -> HelperInfo {
-        HelperInfo { version: 3, platform: Platform::current(), sandbox: true, slots: 8 }
+        HelperInfo { version: 4, platform: Platform::current(), sandbox: true, slots: 8, toolchains: Vec::new() }
     }
 
     fn status(slots: u32, load: f64) -> HelperStatus {
         HelperStatus { running: 0, slots, load, free_mem_mb: Some(4096), accepting: true, paused_reason: None }
     }
 
+    fn hello(pool: Option<&str>, priority: Option<u32>) -> InitiatorHello {
+        InitiatorHello { pool: pool.map(String::from), priority, local_slots: 2 }
+    }
+
     #[test]
     fn helpers_are_offered_when_healthy() {
         let mut s = State::new(Persisted::default());
-        s.helper_connected("a", "10.0.0.1:7700".into(), info());
-        assert!(s.offered().is_empty(), "no status yet");
+        let conn = s.helper_connected("a", "10.0.0.1:7700".into(), info(), None);
+        assert!(s.offered(None).is_empty(), "no status yet");
         s.helper_status("a", status(8, 0.1));
-        let o = s.offered();
+        let o = s.offered(None);
         assert_eq!(o.len(), 1);
         assert_eq!((o[0].addr.as_str(), o[0].slots), ("10.0.0.1:7700", 8));
 
         s.persisted.settings.max_load = Some(0.5);
         s.helper_status("a", status(8, 0.9));
-        assert!(s.offered().is_empty());
+        assert!(s.offered(None).is_empty());
         assert!(s.snapshot().helpers[0].status.contains("busy"));
 
         s.persisted.settings.max_load = None;
         s.persisted.settings.min_free_mem_mb = Some(8192);
-        assert!(s.offered().is_empty());
+        assert!(s.offered(None).is_empty());
         s.persisted.settings.min_free_mem_mb = None;
-        assert_eq!(s.offered().len(), 1);
+        assert_eq!(s.offered(None).len(), 1);
 
-        s.helper_disconnected("a");
-        assert!(s.offered().is_empty());
+        // The end of an older connection doesn't take the new one offline.
+        let newer = s.helper_connected("a", "10.0.0.1:7700".into(), info(), None);
+        s.helper_status("a", status(8, 0.1));
+        s.helper_disconnected("a", conn);
+        assert_eq!(s.offered(None).len(), 1);
+        s.helper_disconnected("a", newer);
+        assert!(s.offered(None).is_empty());
     }
 
     #[test]
     fn helper_settings_are_returned_and_persisted() {
         let mut s = State::new(Persisted::default());
-        s.helper_connected("a", "x:1".into(), info());
+        s.helper_connected("a", "x:1".into(), info(), None);
         assert_eq!(s.helper_status("a", status(8, 0.0)), HelperSettings::default());
-        s.set_helper_settings("a", HelperSettings { enabled: false, slots: Some(2) });
-        assert_eq!(s.helper_status("a", status(2, 0.0)), HelperSettings { enabled: false, slots: Some(2) });
-        assert!(s.offered().is_empty());
+        let off = HelperSettings { enabled: false, slots: Some(2), pool: None };
+        s.set_helper_settings("a", off.clone());
+        assert_eq!(s.helper_status("a", status(2, 0.0)), off);
+        assert!(s.offered(None).is_empty());
         // Back to defaults: nothing left to persist.
         s.set_helper_settings("a", HelperSettings::default());
         assert!(s.persisted.helpers.is_empty());
 
         let dir = std::env::temp_dir().join(format!("corefarm-coord-{}", std::process::id()));
         let path = dir.join("state.json");
-        s.set_helper_settings("b", HelperSettings { enabled: true, slots: Some(1) });
+        s.set_helper_settings("b", HelperSettings { enabled: true, slots: Some(1), pool: Some("gpu".into()) });
+        s.set_initiator_settings("me@box", InitiatorSettings { pool: None, priority: Some(3) });
         s.persisted.settings.max_remote_per_initiator = Some(64);
         save_persisted(&path, &s.persisted).unwrap();
         assert_eq!(load_persisted(&path).unwrap(), s.persisted);
@@ -513,31 +1115,168 @@ mod tests {
         let _ = std::fs::remove_dir_all(&dir);
     }
 
-    fn job(outcome: JobOutcome, finished: u64) -> JobRecord {
-        JobRecord { label: "a.c".into(), outcome, millis: 500, served_bytes: 10, finished }
+    fn job(outcome: JobOutcome, started_ms: u64) -> JobReport {
+        JobReport {
+            label: "a.c".into(),
+            outcome,
+            started_ms,
+            millis: 500,
+            served_bytes: 10,
+            lane: Some(0),
+            success: true,
+        }
     }
 
     #[test]
     fn jobs_group_into_builds() {
         let mut s = State::new(Persisted::default());
-        s.helper_connected("h", "10.0.0.1:7700".into(), info());
-        s.initiator_connected("me@box");
+        s.helper_connected("h", "10.0.0.1:7700".into(), info(), None);
+        s.initiator_connected("me@box", hello(None, None));
         let remote = JobOutcome::Remote { helper: "10.0.0.1:7700".into(), mode: Mode::Exec };
+        let failed = JobReport { success: false, ..job(JobOutcome::Local, 1_000_100) };
         s.record(
             "me@box",
-            vec![job(JobOutcome::Local, 1000), job(remote.clone(), 1005), job(JobOutcome::Cached, 1010)],
+            vec![job(JobOutcome::Local, 1_000_000), job(remote, 1_005_000), job(JobOutcome::Cached, 1_010_000), failed],
         );
-        s.record("me@box", vec![job(JobOutcome::Fallback("x".into()), 1100)]);
+        let from = JobOutcome::FallbackFrom { helper: "10.0.0.1:7700".into(), reason: "x".into() };
+        s.record("me@box", vec![job(from, 1_100_000)]);
         let snap = s.snapshot();
         assert_eq!(snap.builds.len(), 2);
         let first = &snap.builds[1];
-        assert_eq!((first.local, first.remote, first.cached, first.fallback), (1, 1, 1, 0));
+        assert_eq!((first.local, first.remote, first.cached, first.fallback, first.failed), (2, 1, 1, 0, 1));
+        assert_eq!((first.started_ms, first.ended_ms, first.wall_ms), (1_000_000, 1_010_500, 10_500));
         assert_eq!(snap.builds[0].fallback, 1);
-        assert_eq!(snap.totals.jobs, 4);
+        assert_eq!(snap.totals.jobs, 5);
         assert_eq!(snap.totals.cached, 1);
         assert_eq!(snap.helpers[0].jobs_done, 1);
         assert_eq!(snap.jobs[0].outcome, "fallback");
+        assert_eq!(snap.jobs[0].host, "h", "fallback attempts sit on the helper's lane");
         assert_eq!(snap.jobs.iter().find(|j| j.outcome == "remote").unwrap().detail, "h (exec)");
-        assert_eq!(snap.initiators[0].jobs, 4);
+        assert_eq!(snap.initiators[0].jobs, 5);
+        let (b, jobs) = s.build(first.id).unwrap();
+        assert_eq!((b.id, jobs.len()), (first.id, 4));
+        assert!(s.build(99).is_none());
+        // Protocol 3 reports still convert.
+        let legacy =
+            JobRecord { label: "x".into(), outcome: JobOutcome::Local, millis: 100, served_bytes: 0, finished: 1_101 };
+        assert_eq!(from_record(legacy).started_ms, 1_100_900);
+    }
+
+    #[test]
+    fn saved_time_estimate() {
+        let j = JobView {
+            build: 1,
+            initiator: "i".into(),
+            label: "a".into(),
+            outcome: "remote".into(),
+            detail: String::new(),
+            host: String::new(),
+            lane: None,
+            started_ms: 0,
+            millis: 10_000,
+            served_bytes: 0,
+            finished: 0,
+            success: true,
+            initiator_slots: 4,
+        };
+        let mut b = Build::new(&j);
+        b.add(&j);
+        b.job_millis = 80_000;
+        // 80 s of jobs on 4 local slots: 20 s; it took 10 s.
+        assert_eq!(b.saved_ms(), 10_000);
+        b.local_slots = 0;
+        assert_eq!(b.saved_ms(), 70_000, "no local slots compares with one");
+        b.local_slots = 16;
+        assert_eq!(b.saved_ms(), 0, "never negative");
+    }
+
+    #[test]
+    fn history_survives_a_restart_and_stays_bounded() {
+        let dir = std::env::temp_dir().join(format!("corefarm-hist-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        let state_file = dir.join("coordinator.json");
+        let mut s = State::with_history(Persisted::default(), &state_file, 3);
+        s.initiator_connected("me@box", hello(None, None));
+        s.record("me@box", (0..5).map(|i| job(JobOutcome::Local, 1_000_000 + i * 1000)).collect());
+        s.record("me@box", vec![job(JobOutcome::Local, 9_000_000)]);
+        s.audit("ann", "settings", "max_load=0.5".into());
+        s.sample_utilization();
+        let last_build = s.snapshot().builds[0].id;
+        drop(s);
+
+        let mut s = State::with_history(Persisted::default(), &state_file, 3);
+        let snap = s.snapshot();
+        assert_eq!(snap.jobs.len(), 3, "capped");
+        assert_eq!(snap.builds[0].id, last_build, "build ids survive");
+        assert_eq!(s.audit_log()[0].user, "ann");
+        assert_eq!(s.stats(10).utilization.len(), 1);
+        s.initiator_connected("me@box", hello(None, None));
+        s.record("me@box", vec![job(JobOutcome::Local, 99_000_000)]);
+        assert_eq!(s.snapshot().builds[0].id, last_build + 1, "new ids continue after the loaded ones");
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn stats_and_csv() {
+        let mut s = State::new(Persisted::default());
+        s.initiator_connected("a", hello(None, None));
+        s.initiator_connected("b", hello(None, None));
+        s.record("a", vec![job(JobOutcome::Local, 1_000_000), job(JobOutcome::Fallback("why, oh".into()), 1_000_100)]);
+        s.record("b", vec![job(JobOutcome::Cached, 1_000_000)]);
+        let st = s.stats(100);
+        assert_eq!(st.totals.jobs, 3);
+        assert_eq!(st.initiators.len(), 2);
+        assert_eq!(st.initiators[0].fallback, 1);
+        assert_eq!(st.fallback_reasons[0].reason, "why, oh");
+        let csv = s.jobs_csv();
+        assert!(csv.starts_with("build,initiator,label,outcome,host,lane,"));
+        assert!(csv.contains("\"why, oh\""));
+        assert_eq!(s.builds_csv().lines().count(), 3);
+    }
+
+    #[test]
+    fn pools_filter_offered_helpers() {
+        let mut s = State::new(Persisted::default());
+        s.helper_connected("cpu", "10.0.0.1:1".into(), info(), None);
+        s.helper_connected("gpu", "10.0.0.2:1".into(), info(), Some("gpu".into()));
+        s.helper_status("cpu", status(4, 0.0));
+        s.helper_status("gpu", status(4, 0.0));
+        s.initiator_connected("me", hello(None, None));
+        s.initiator_connected("ml", hello(Some("gpu"), None));
+        let names = |v: Vec<HelperEntry>| v.into_iter().map(|h| h.name).collect::<Vec<_>>();
+        assert_eq!(names(s.offered_to("me")), ["cpu"]);
+        assert_eq!(names(s.offered_to("ml")), ["gpu"]);
+        // Moved in the UI.
+        s.set_helper_settings("cpu", HelperSettings { pool: Some("gpu".into()), ..HelperSettings::default() });
+        assert!(s.offered_to("me").is_empty());
+        assert_eq!(s.offered_to("ml").len(), 2);
+        s.set_initiator_settings("me", InitiatorSettings { pool: Some("gpu".into()), priority: None });
+        assert_eq!(s.offered_to("me").len(), 2);
+        assert_eq!(s.snapshot().pools, ["default", "gpu"]);
+    }
+
+    #[test]
+    fn fair_share_between_active_initiators() {
+        let mut s = State::new(Persisted::default());
+        s.helper_connected("h", "10.0.0.1:1".into(), info(), None);
+        s.helper_status("h", status(12, 0.0));
+        s.initiator_connected("a", hello(None, Some(3)));
+        s.initiator_connected("b", hello(None, None));
+        // Alone: no limit beyond the cap.
+        s.initiator_seen("a", Demand { remote: 0, waiting: 50 });
+        assert_eq!(s.max_remote_for("a"), None);
+        s.persisted.settings.max_remote_per_initiator = Some(10);
+        assert_eq!(s.max_remote_for("a"), Some(10));
+        s.persisted.settings.max_remote_per_initiator = None;
+        // Both busy: split 3:1.
+        s.initiator_seen("b", Demand { remote: 0, waiting: 50 });
+        assert_eq!((s.max_remote_for("a"), s.max_remote_for("b")), (Some(9), Some(3)));
+        // Priority changed in the UI.
+        s.set_initiator_settings("b", InitiatorSettings { pool: None, priority: Some(3) });
+        assert_eq!((s.max_remote_for("a"), s.max_remote_for("b")), (Some(6), Some(6)));
+        // Other pools don't count.
+        s.set_initiator_settings("b", InitiatorSettings { pool: Some("other".into()), priority: None });
+        assert_eq!(s.max_remote_for("a"), None);
+        assert_eq!(s.pool_loads().len(), 2);
     }
 }

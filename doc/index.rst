@@ -34,20 +34,28 @@ No toolchain on helpers (Linux)
 
 Cross-platform
    Linux, macOS and Windows binaries all speak the same protocol. Any helper
-   with clang can compile for any initiator's target.
+   with clang can compile for any initiator's target, MSVC included
+   (:doc:`examples/visual-studio`).
 
 One place to steer the farm
    An optional :doc:`coordinator <configuration/corefarm-coordinator>` finds
-   helpers for you, shows builds in a web UI, and lets you change donated
-   cores, schedules and limits at runtime.
+   helpers for you, shares them fairly between builds, shows every build as a
+   live timeline in a web UI with login, and lets you change donated cores,
+   pools, priorities and limits at runtime.
 
 Result cache
    Identical compiles are answered from a local :doc:`cache <cache>` with
-   ccache-style keys.
+   ccache-style keys, optionally backed by a shared cache server that CI
+   fills for the whole team.
+
+More than compiles
+   Code generators and other tools run on helpers too, and :doc:`task files
+   <tasks>` distribute work without a build system, such as shader
+   compilation or test shards.
 
 .. note::
 
-   corefarm is a preview (milestone M4). Exec mode, interception and the
+   corefarm is a preview (milestone M8). Exec mode, interception and the
    sandbox are Linux only; macOS and Windows use compile mode. See
    :doc:`roadmap`.
 
@@ -59,6 +67,7 @@ Result cache
    concepts
    installation
    cache
+   tasks
    security
 
 .. toctree::
@@ -81,7 +90,10 @@ Result cache
    examples/build-systems
    examples/team-farm
    examples/mixed-os
+   examples/visual-studio
    examples/code-generators
+   examples/ci
+   examples/cloud-bursting
 
 .. toctree::
    :maxdepth: 1

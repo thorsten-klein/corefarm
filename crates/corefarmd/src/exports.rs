@@ -16,8 +16,9 @@ use std::io::Read;
 #[cfg(unix)]
 use std::os::unix::fs::{MetadataExt, PermissionsExt};
 use std::path::{Component, Path, PathBuf};
-use std::sync::Mutex;
+use std::sync::{Arc, Mutex};
 
+use corefarm_proto::chunk::{BlockRange, BlockRef, CHUNK_THRESHOLD, Chunker, MAX_BLOCK};
 use corefarm_proto::{Blob, Digest, FileKind, FsReply, FsRequest, Meta, Output, digest};
 
 pub const ENOENT: i32 = 2;
@@ -112,28 +113,63 @@ impl Exports {
 /// Identity of a file version: device, inode, size, mtime and ctime (ns).
 type FileKey = (u64, u64, u64, i64, i64);
 
+/// What hashing a file version found: its content hash and, for files of at
+/// least [`CHUNK_THRESHOLD`] bytes, its block list.
+#[derive(Clone)]
+pub struct FileInfo {
+    pub hash: Digest,
+    pub blocks: Option<Arc<Vec<BlockRef>>>,
+}
+
+impl FileInfo {
+    /// Block list as served: small files are a single block, whose hash is
+    /// the file's own, so they share content store entries with whole reads.
+    pub fn block_list(&self, size: u64) -> Vec<BlockRef> {
+        match &self.blocks {
+            Some(b) => b.as_ref().clone(),
+            None if size == 0 => Vec::new(),
+            None => vec![BlockRef { len: size as u32, hash: self.hash }],
+        }
+    }
+}
+
 /// Content hashes keyed by file identity, so unchanged files are hashed once
 /// per `corefarmd` lifetime.
 #[derive(Default)]
 pub struct HashCache {
-    map: Mutex<HashMap<FileKey, Digest>>,
+    map: Mutex<HashMap<FileKey, FileInfo>>,
 }
 
 impl HashCache {
     fn get_or_compute(&self, path: &Path, m: &fs::Metadata) -> Option<Digest> {
+        self.info(path, m).map(|i| i.hash)
+    }
+
+    /// Reads the file once, in pieces, for both the hash and the block list.
+    pub fn info(&self, path: &Path, m: &fs::Metadata) -> Option<FileInfo> {
         let key = file_key(m);
-        if let Some(d) = self.map.lock().unwrap().get(&key) {
-            return Some(*d);
+        if let Some(i) = self.map.lock().unwrap().get(&key) {
+            return Some(i.clone());
         }
-        let mut data = Vec::with_capacity(m.len() as usize);
-        fs::File::open(path).ok()?.read_to_end(&mut data).ok()?;
-        let d = digest(&data);
+        let mut f = fs::File::open(path).ok()?;
+        let mut chunker = Chunker::new();
+        let mut buf = vec![0u8; 1 << 20];
+        loop {
+            match f.read(&mut buf) {
+                Ok(0) => break,
+                Ok(n) => chunker.update(&buf[..n]),
+                Err(e) if e.kind() == std::io::ErrorKind::Interrupted => {}
+                Err(_) => return None,
+            }
+        }
+        let (hash, blocks) = chunker.finish();
+        let info = FileInfo { hash, blocks: (m.len() >= CHUNK_THRESHOLD).then(|| Arc::new(blocks)) };
         let mut map = self.map.lock().unwrap();
         if map.len() > 1_000_000 {
             map.clear();
         }
-        map.insert(key, d);
-        Some(d)
+        map.insert(key, info.clone());
+        Some(info)
     }
 }
 
@@ -195,12 +231,19 @@ pub struct JobFs<'a> {
     pub hashes: &'a HashCache,
     /// Existing, unexported paths the job tried to use.
     pub denied: Vec<String>,
+    /// File content served, before compression.
     pub bytes_served: u64,
+    /// The same after compression: what actually crossed the network.
+    pub wire_bytes: u64,
 }
+
+/// Most blocks one `ReadBlocks` may ask for, so a reply stays far below the
+/// frame limit.
+const MAX_BLOCKS_PER_READ: usize = 16;
 
 impl<'a> JobFs<'a> {
     pub fn new(exports: Exports, hashes: &'a HashCache) -> Self {
-        JobFs { exports, hashes, denied: Vec::new(), bytes_served: 0 }
+        JobFs { exports, hashes, denied: Vec::new(), bytes_served: 0, wire_bytes: 0 }
     }
 
     fn deny(&mut self, path: &Path) -> i32 {
@@ -219,7 +262,62 @@ impl<'a> JobFs<'a> {
             FsRequest::Stat(p) => FsReply::Stat(self.stat(&p)),
             FsRequest::ReadDir(p) => FsReply::ReadDir(self.read_dir(&p)),
             FsRequest::Read { path, hash } => FsReply::Read(self.read(&path, hash)),
+            FsRequest::Blocks { path, hash } => FsReply::Blocks(self.blocks(&path, hash)),
+            FsRequest::ReadBlocks { path, blocks } => FsReply::ReadBlocks(self.read_blocks(&path, &blocks)),
         }
+    }
+
+    /// Metadata of an exported regular file, or why it can't be served.
+    fn exported_file(&mut self, p: &str) -> Result<(PathBuf, fs::Metadata), i32> {
+        let path = normalize(p).ok_or(EINVAL)?;
+        if self.exports.classify(&path) != Access::Allowed {
+            return Err(self.deny(&path));
+        }
+        let m = fs::symlink_metadata(&path).map_err(|e| errno(&e))?;
+        if !m.is_file() {
+            return Err(EINVAL);
+        }
+        Ok((path, m))
+    }
+
+    fn pack(&mut self, data: &[u8]) -> Blob {
+        let blob = Blob::pack(data);
+        self.bytes_served += data.len() as u64;
+        self.wire_bytes += blob.data.len() as u64;
+        blob
+    }
+
+    fn blocks(&mut self, p: &str, hash: Digest) -> Result<Vec<BlockRef>, i32> {
+        let (path, m) = self.exported_file(p)?;
+        let info = self.hashes.info(&path, &m).ok_or(EIO)?;
+        if info.hash != hash {
+            return Err(ESTALE);
+        }
+        Ok(info.block_list(m.len()))
+    }
+
+    /// Reads just the requested blocks. Each is checked against its hash, so
+    /// the helper assembles exactly the file version it was told about, even
+    /// without rereading the whole file here.
+    fn read_blocks(&mut self, p: &str, blocks: &[BlockRange]) -> Result<Vec<Blob>, i32> {
+        if blocks.len() > MAX_BLOCKS_PER_READ || blocks.iter().any(|b| u64::from(b.len) > MAX_BLOCK) {
+            return Err(EINVAL);
+        }
+        let (path, _) = self.exported_file(p)?;
+        let f = fs::File::open(&path).map_err(|e| errno(&e))?;
+        let mut out = Vec::with_capacity(blocks.len());
+        for b in blocks {
+            let mut data = vec![0u8; b.len as usize];
+            read_exact_at(&f, &mut data, b.offset).map_err(|e| match e.kind() {
+                std::io::ErrorKind::UnexpectedEof => ESTALE,
+                _ => errno(&e),
+            })?;
+            if digest(&data) != b.hash {
+                return Err(ESTALE);
+            }
+            out.push(self.pack(&data));
+        }
+        Ok(out)
     }
 
     fn stat(&mut self, p: &str) -> Result<Meta, i32> {
@@ -264,23 +362,29 @@ impl<'a> JobFs<'a> {
     }
 
     fn read(&mut self, p: &str, hash: Option<Digest>) -> Result<Blob, i32> {
-        let path = normalize(p).ok_or(EINVAL)?;
-        if self.exports.classify(&path) != Access::Allowed {
-            return Err(self.deny(&path));
-        }
-        let m = fs::symlink_metadata(&path).map_err(|e| errno(&e))?;
-        if !m.is_file() {
-            return Err(EINVAL);
-        }
+        let (path, _) = self.exported_file(p)?;
         let data = fs::read(&path).map_err(|e| errno(&e))?;
         if let Some(h) = hash {
             if digest(&data) != h {
                 return Err(ESTALE);
             }
         }
-        self.bytes_served += data.len() as u64;
-        Ok(Blob::pack(&data))
+        Ok(self.pack(&data))
     }
+}
+
+#[cfg(unix)]
+fn read_exact_at(f: &fs::File, buf: &mut [u8], offset: u64) -> std::io::Result<()> {
+    std::os::unix::fs::FileExt::read_exact_at(f, buf, offset)
+}
+
+// Exec mode is Linux-only; this keeps the daemon building elsewhere.
+#[cfg(not(unix))]
+fn read_exact_at(f: &fs::File, buf: &mut [u8], offset: u64) -> std::io::Result<()> {
+    use std::io::{Seek, SeekFrom};
+    let mut f = f;
+    f.seek(SeekFrom::Start(offset))?;
+    f.read_exact(buf)
 }
 
 /// Directories the sandbox keeps private to the job: whatever it writes there
@@ -450,6 +554,60 @@ mod tests {
         assert!(matches!(j.serve(FsRequest::ReadDir(secret.display().to_string())), FsReply::ReadDir(Err(EACCES))));
         assert_eq!(j.denied.len(), 3);
         assert!(matches!(j.serve(FsRequest::Stat("/x/../etc/passwd".into())), FsReply::Stat(Err(EINVAL))));
+        let _ = fs::remove_dir_all(&base);
+    }
+
+    #[test]
+    fn serves_large_files_block_by_block() {
+        let base = std::env::temp_dir().join(format!("corefarm-blocks-{}", std::process::id()));
+        fs::create_dir_all(&base).unwrap();
+        let big = base.join("big");
+        let mut x = 7u64;
+        let data: Vec<u8> = (0..(6u64 << 20))
+            .map(|_| {
+                x ^= x << 13;
+                x ^= x >> 7;
+                x ^= x << 17;
+                x as u8
+            })
+            .collect();
+        fs::write(&big, &data).unwrap();
+        fs::write(base.join("small"), b"tiny").unwrap();
+        let hashes = HashCache::default();
+        let mut j = JobFs::new(Exports::new([base.clone()]), &hashes);
+        let p = big.display().to_string();
+
+        let FsReply::Blocks(Ok(blocks)) = j.serve(FsRequest::Blocks { path: p.clone(), hash: digest(&data) }) else {
+            panic!()
+        };
+        assert!(blocks.len() > 1);
+        assert_eq!(blocks.iter().map(|b| u64::from(b.len)).sum::<u64>(), data.len() as u64);
+        assert!(matches!(j.serve(FsRequest::Blocks { path: p.clone(), hash: [0; 32] }), FsReply::Blocks(Err(ESTALE))));
+
+        // Fetch only the second block: only its bytes count as served.
+        let off = u64::from(blocks[0].len);
+        let want = BlockRange { offset: off, len: blocks[1].len, hash: blocks[1].hash };
+        let FsReply::ReadBlocks(Ok(got)) = j.serve(FsRequest::ReadBlocks { path: p.clone(), blocks: vec![want] })
+        else {
+            panic!()
+        };
+        let end = (off + u64::from(blocks[1].len)) as usize;
+        assert_eq!(got[0].clone().unpack().unwrap(), &data[off as usize..end]);
+        assert_eq!(j.bytes_served, u64::from(blocks[1].len));
+
+        // A block whose content changed is stale.
+        let wrong = BlockRange { hash: blocks[0].hash, ..want };
+        assert!(matches!(
+            j.serve(FsRequest::ReadBlocks { path: p.clone(), blocks: vec![wrong] }),
+            FsReply::ReadBlocks(Err(ESTALE))
+        ));
+
+        // Small files are a single block with the file's own hash.
+        let small = base.join("small").display().to_string();
+        let FsReply::Blocks(Ok(one)) = j.serve(FsRequest::Blocks { path: small, hash: digest(b"tiny") }) else {
+            panic!()
+        };
+        assert_eq!(one, vec![BlockRef { len: 4, hash: digest(b"tiny") }]);
         let _ = fs::remove_dir_all(&base);
     }
 }

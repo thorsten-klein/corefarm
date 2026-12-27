@@ -1,13 +1,16 @@
 //! Runtime control of what a helper offers: slot count, schedule windows,
-//! auto-yield under local load, and settings pushed by a coordinator.
+//! auto-yield under local load, a local pause (`corefarm-helper pause`), and
+//! settings pushed by a coordinator.
 
+use std::collections::BTreeMap;
 use std::net::{TcpStream, ToSocketAddrs};
-use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use std::sync::{Arc, Condvar, Mutex};
 use std::thread;
-use std::time::Duration;
+use std::time::{Duration, Instant};
 
 use anyhow::{Context, Result, bail};
+use corefarm_proto::failover::{self, RECHECK_PRIMARY};
 use corefarm_proto::{
     Conn, CoordReply, CoordRequest, HelperInfo, HelperStatus, PROTOCOL_VERSION, read_frame, write_frame,
 };
@@ -189,12 +192,73 @@ struct Remote {
     slots: Option<u32>,
 }
 
+/// A pause requested on this machine. `until: None` lasts until `resume`.
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub struct LocalPause {
+    pub until: Option<Instant>,
+}
+
+impl LocalPause {
+    /// Why the helper is paused at `now`, or `None` once the pause is over.
+    pub fn reason(&self, now: Instant) -> Option<String> {
+        match self.until {
+            None => Some("local pause until resumed".into()),
+            Some(until) if until > now => Some(format!("local pause ({} left)", format_duration(until - now))),
+            Some(_) => None,
+        }
+    }
+}
+
+/// `1h05m`, `12m30s`, `45s`: short enough for a status line.
+pub fn format_duration(d: Duration) -> String {
+    // Round up: "for 0s" while still paused would be confusing.
+    let secs = d.as_secs() + u64::from(d.subsec_nanos() > 0);
+    let (h, m, s) = (secs / 3600, secs / 60 % 60, secs % 60);
+    match (h, m) {
+        (0, 0) => format!("{s}s"),
+        (0, _) => format!("{m}m{s:02}s"),
+        _ => format!("{h}h{m:02}m"),
+    }
+}
+
+/// One job running on this helper, for `corefarm-helper status`.
+#[derive(Debug, Clone, PartialEq)]
+pub struct JobInfo {
+    pub peer: String,
+    pub label: String,
+    pub started: Instant,
+}
+
+/// Removes a job from the list of running jobs when dropped.
+pub struct JobGuard<'a> {
+    control: &'a Control,
+    id: u64,
+}
+
+impl Drop for JobGuard<'_> {
+    fn drop(&mut self) {
+        self.control.jobs.lock().unwrap().remove(&self.id);
+    }
+}
+
+/// State of the connection to the coordinator, for `corefarm-helper status`.
+#[derive(Debug, Clone, PartialEq)]
+pub struct LinkState {
+    pub addr: String,
+    pub connected: bool,
+    pub error: Option<String>,
+}
+
 pub struct Control {
     pub slots: Slots,
     policy: Policy,
     remote: Mutex<Remote>,
     accepting: AtomicBool,
     reason: Mutex<Option<String>>,
+    local_pause: Mutex<Option<LocalPause>>,
+    jobs: Mutex<BTreeMap<u64, JobInfo>>,
+    next_job: AtomicU64,
+    link: Mutex<Option<LinkState>>,
 }
 
 /// Decides whether to take jobs, given the policy and current readings.
@@ -222,7 +286,60 @@ impl Control {
             remote: Mutex::new(Remote { enabled: true, slots: None }),
             accepting: AtomicBool::new(true),
             reason: Mutex::new(None),
+            local_pause: Mutex::new(None),
+            jobs: Mutex::new(BTreeMap::new()),
+            next_job: AtomicU64::new(0),
+            link: Mutex::new(None),
         })
+    }
+
+    /// Stops taking new jobs, for `duration` or until [`Control::resume`].
+    /// Running jobs finish. Takes effect immediately.
+    pub fn pause(&self, duration: Option<Duration>) {
+        *self.local_pause.lock().unwrap() = Some(LocalPause { until: duration.map(|d| Instant::now() + d) });
+        self.tick();
+    }
+
+    /// Ends a local pause. Other reasons to pause (schedule, load,
+    /// coordinator) still apply.
+    pub fn resume(&self) {
+        *self.local_pause.lock().unwrap() = None;
+        self.tick();
+    }
+
+    pub fn local_pause(&self) -> Option<LocalPause> {
+        *self.local_pause.lock().unwrap()
+    }
+
+    /// The local pause's reason, clearing the pause once it has expired.
+    fn local_pause_reason(&self, now: Instant) -> Option<String> {
+        let mut pause = self.local_pause.lock().unwrap();
+        let reason = pause.as_ref().and_then(|p| p.reason(now));
+        if reason.is_none() && pause.take().is_some() {
+            eprintln!("[corefarm-helper] local pause ended");
+        }
+        reason
+    }
+
+    /// Registers a running job until the guard is dropped.
+    pub fn track(&self, peer: &str, label: &str) -> JobGuard<'_> {
+        let id = self.next_job.fetch_add(1, Ordering::Relaxed);
+        let info = JobInfo { peer: peer.to_owned(), label: label.to_owned(), started: Instant::now() };
+        self.jobs.lock().unwrap().insert(id, info);
+        JobGuard { control: self, id }
+    }
+
+    /// Running jobs, oldest first.
+    pub fn jobs(&self) -> Vec<JobInfo> {
+        self.jobs.lock().unwrap().values().cloned().collect()
+    }
+
+    pub fn link(&self) -> Option<LinkState> {
+        self.link.lock().unwrap().clone()
+    }
+
+    fn set_link(&self, addr: &str, connected: bool, error: Option<String>) {
+        *self.link.lock().unwrap() = Some(LinkState { addr: addr.to_owned(), connected, error });
     }
 
     /// `Err(reason)` while the helper doesn't take new jobs.
@@ -246,7 +363,11 @@ impl Control {
             self.slots.set_total(slots);
         }
         let load = load_per_cpu().map(|l| (l - self.own_load()).max(0.0));
-        let verdict = decide(&self.policy, remote.enabled && slots > 0, local_minute(), load);
+        // A local pause wins: the person at this machine asked for it.
+        let verdict = match self.local_pause_reason(Instant::now()) {
+            Some(why) => Err(why),
+            None => decide(&self.policy, remote.enabled && slots > 0, local_minute(), load),
+        };
         let was = self.accepting.swap(verdict.is_ok(), Ordering::Relaxed);
         let reason = verdict.err();
         if was != reason.is_none() {
@@ -292,7 +413,9 @@ pub fn spawn_monitor(control: Arc<Control>) {
 
 /// How to reach and register with the coordinator.
 pub struct CoordinatorLink {
-    pub addr: String,
+    /// Tried in order; see [`failover`].
+    pub addrs: Vec<String>,
+    pub pool: Option<String>,
     pub name: String,
     pub port: u16,
     pub advertise: Option<String>,
@@ -300,17 +423,21 @@ pub struct CoordinatorLink {
     pub tls: Option<Arc<rustls::ClientConfig>>,
 }
 
-/// Keeps a connection to the coordinator, reporting status every [`TICK`]
-/// and applying the settings it sends back. Reconnects on errors.
+/// Keeps a connection to the first coordinator that answers, reporting
+/// status every [`TICK`] and applying the settings it sends back.
+/// Reconnects on errors; while none answers, the last settings stay.
 pub fn spawn_coordinator(control: Arc<Control>, link: CoordinatorLink) {
+    control.set_link(&link.addrs.join(","), false, None);
     thread::spawn(move || {
         let mut logged = false;
         loop {
             match session(&control, &link, &mut logged) {
-                Ok(()) => {}
+                // Back from a standby: try the first coordinator right away.
+                Ok(()) => continue,
                 Err(e) => {
+                    control.set_link(&link.addrs.join(","), false, Some(format!("{e:#}")));
                     if !logged {
-                        eprintln!("[corefarm-helper] coordinator {}: {e:#}", link.addr);
+                        eprintln!("[corefarm-helper] coordinator: {e:#}");
                         logged = true;
                     }
                     control.tick();
@@ -332,26 +459,38 @@ fn connect(addr: &str, tls: &Option<Arc<rustls::ClientConfig>>) -> Result<Box<dy
     })
 }
 
-fn session(control: &Control, link: &CoordinatorLink, logged: &mut bool) -> Result<()> {
-    let mut c = connect(&link.addr, &link.tls)?;
+fn register(addr: &str, link: &CoordinatorLink) -> Result<Box<dyn Conn>> {
+    let mut c = connect(addr, &link.tls)?;
     write_frame(
         &mut c,
-        &CoordRequest::HelperHello {
+        &CoordRequest::HelperRegister {
             version: PROTOCOL_VERSION,
             name: link.name.clone(),
             port: link.port,
             advertise: link.advertise.clone(),
             info: link.info.clone(),
+            pool: link.pool.clone(),
         },
     )?;
     match read_frame(&mut c)? {
-        CoordReply::Welcome => {}
+        CoordReply::Welcome => Ok(c),
         CoordReply::Rejected(why) => bail!("rejected: {why}"),
         other => bail!("unexpected reply {other:?}"),
     }
-    eprintln!("[corefarm-helper] registered with coordinator {} as {}", link.addr, link.name);
+}
+
+/// Returns `Ok` after [`RECHECK_PRIMARY`] on a standby coordinator.
+fn session(control: &Control, link: &CoordinatorLink, logged: &mut bool) -> Result<()> {
+    let (idx, mut c) = failover::first_reachable(&link.addrs, |a| register(a, link))?;
+    let standby = if idx > 0 { " (standby)" } else { "" };
+    eprintln!("[corefarm-helper] registered with coordinator {}{standby} as {}", link.addrs[idx], link.name);
+    control.set_link(&link.addrs[idx], true, None);
     *logged = false;
+    let since = Instant::now();
     loop {
+        if idx > 0 && since.elapsed() >= RECHECK_PRIMARY {
+            return Ok(());
+        }
         write_frame(&mut c, &CoordRequest::HelperStatus(control.tick()))?;
         match read_frame(&mut c)? {
             CoordReply::HelperSettings { enabled, slots } => {
@@ -429,5 +568,57 @@ mod tests {
         assert!(c.check().unwrap_err().contains("disabled"));
         c.apply(true, Some(0));
         assert!(!c.tick().accepting, "zero slots means paused");
+    }
+
+    #[test]
+    fn local_pause_expires() {
+        let now = Instant::now();
+        assert_eq!(LocalPause { until: None }.reason(now).unwrap(), "local pause until resumed");
+        let p = LocalPause { until: Some(now + Duration::from_secs(7200)) };
+        assert_eq!(p.reason(now).unwrap(), "local pause (2h00m left)");
+        assert_eq!(p.reason(now + Duration::from_secs(7199)).unwrap(), "local pause (1s left)");
+        assert!(p.reason(now + Duration::from_secs(7200)).is_none());
+    }
+
+    #[test]
+    fn durations_format() {
+        assert_eq!(format_duration(Duration::from_secs(45)), "45s");
+        assert_eq!(format_duration(Duration::from_millis(500)), "1s");
+        assert_eq!(format_duration(Duration::from_secs(750)), "12m30s");
+        assert_eq!(format_duration(Duration::from_secs(3900)), "1h05m");
+    }
+
+    #[test]
+    fn pause_and_resume() {
+        let c = Control::new(Policy { slots: 2, ..Policy::default() });
+        c.pause(None);
+        assert!(c.check().unwrap_err().contains("local pause"));
+        assert!(!c.tick().accepting);
+        c.resume();
+        assert!(c.check().is_ok());
+        // A timed pause ends by itself at the next tick after it expires.
+        c.pause(Some(Duration::from_millis(100)));
+        assert!(c.check().is_err());
+        thread::sleep(Duration::from_millis(150));
+        assert!(c.tick().accepting);
+        assert!(c.local_pause().is_none());
+        // Resuming doesn't override the coordinator.
+        c.apply(false, None);
+        c.pause(None);
+        c.resume();
+        assert!(c.check().unwrap_err().contains("disabled"));
+    }
+
+    #[test]
+    fn tracks_jobs() {
+        let c = Control::new(Policy { slots: 2, ..Policy::default() });
+        let a = c.track("1.2.3.4:5", "compile a.c");
+        {
+            let _b = c.track("1.2.3.4:6", "exec b.c");
+            assert_eq!(c.jobs().iter().map(|j| j.label.as_str()).collect::<Vec<_>>(), ["compile a.c", "exec b.c"]);
+        }
+        assert_eq!(c.jobs().len(), 1);
+        drop(a);
+        assert!(c.jobs().is_empty());
     }
 }

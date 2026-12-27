@@ -28,19 +28,36 @@ pub struct Response {
     pub status: u16,
     pub content_type: &'static str,
     pub body: Vec<u8>,
+    /// Extra headers (`Set-Cookie`, `Location`, ...).
+    pub headers: Vec<(&'static str, String)>,
 }
 
 impl Response {
+    pub fn new(status: u16, content_type: &'static str, body: Vec<u8>) -> Response {
+        Response { status, content_type, body, headers: Vec::new() }
+    }
+
     pub fn json(value: &impl serde::Serialize) -> Response {
-        Response {
-            status: 200,
-            content_type: "application/json",
-            body: serde_json::to_vec(value).unwrap_or_else(|_| b"null".to_vec()),
-        }
+        Response::new(200, "application/json", serde_json::to_vec(value).unwrap_or_else(|_| b"null".to_vec()))
     }
 
     pub fn html(body: &'static str) -> Response {
-        Response { status: 200, content_type: "text/html; charset=utf-8", body: body.as_bytes().to_vec() }
+        Response::new(200, "text/html; charset=utf-8", body.as_bytes().to_vec())
+    }
+
+    /// A CSV download named `filename`.
+    pub fn csv(body: String, filename: &str) -> Response {
+        Response::new(200, "text/csv; charset=utf-8", body.into_bytes())
+            .with_header("Content-Disposition", format!("attachment; filename=\"{filename}\""))
+    }
+
+    pub fn redirect(location: &str) -> Response {
+        Response::new(302, "text/plain", Vec::new()).with_header("Location", location.to_owned())
+    }
+
+    pub fn with_header(mut self, name: &'static str, value: String) -> Response {
+        self.headers.push((name, value));
+        self
     }
 
     pub fn error(status: u16, msg: impl Into<String>) -> Response {
@@ -48,7 +65,7 @@ impl Response {
     }
 
     fn json_status(status: u16, value: &serde_json::Value) -> Response {
-        Response { status, content_type: "application/json", body: value.to_string().into_bytes() }
+        Response::new(status, "application/json", value.to_string().into_bytes())
     }
 }
 
@@ -90,7 +107,9 @@ pub fn read_request(r: &mut impl Read) -> Result<Request> {
 fn reason(status: u16) -> &'static str {
     match status {
         200 => "OK",
+        302 => "Found",
         400 => "Bad Request",
+        401 => "Unauthorized",
         403 => "Forbidden",
         404 => "Not Found",
         405 => "Method Not Allowed",
@@ -104,12 +123,19 @@ pub fn write_response(w: &mut impl Write, resp: &Response) -> Result<()> {
         "HTTP/1.1 {} {}\r\nContent-Type: {}\r\nContent-Length: {}\r\nCache-Control: no-store\r\n\
          X-Content-Type-Options: nosniff\r\nX-Frame-Options: DENY\r\n\
          Content-Security-Policy: default-src 'self'; style-src 'self' 'unsafe-inline'; script-src 'self' 'unsafe-inline'\r\n\
-         Connection: close\r\n\r\n",
+         Connection: close\r\n",
         resp.status,
         reason(resp.status),
         resp.content_type,
         resp.body.len()
     )?;
+    for (k, v) in &resp.headers {
+        // Header values are built by this program; refuse to split headers anyway.
+        if !v.contains(['\r', '\n']) {
+            write!(w, "{k}: {v}\r\n")?;
+        }
+    }
+    w.write_all(b"\r\n")?;
     w.write_all(&resp.body)?;
     w.flush()?;
     Ok(())
@@ -150,5 +176,14 @@ mod tests {
         assert!(text.starts_with("HTTP/1.1 200 OK\r\n"));
         assert!(text.contains("Content-Length: 11\r\n"));
         assert!(text.ends_with("{\"ok\":true}"));
+
+        let mut out = Vec::new();
+        write_response(&mut out, &Response::redirect("/login").with_header("Set-Cookie", "a=b\r\nX: y".into()))
+            .unwrap();
+        let text = String::from_utf8(out).unwrap();
+        assert!(text.starts_with("HTTP/1.1 302 Found\r\n"));
+        assert!(text.contains("\r\nLocation: /login\r\n"));
+        assert!(!text.contains("X: y"), "no header injection");
+        assert!(text.ends_with("\r\n\r\n"));
     }
 }

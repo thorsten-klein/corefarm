@@ -3,20 +3,30 @@ corefarm-coordinator
 
 .. program:: corefarm-coordinator
 
-The coordinator. Optional; run one per farm. It gives you one place to see
-and steer the farm:
+The coordinator. Optional; run one per farm (or a standby next to it, see
+:ref:`coordinator-failover`). It gives you one place to see and steer the
+farm:
 
 * **Helper discovery.** Helpers register with the coordinator
   (:option:`corefarm-helper --coordinator`), and initiators get the list of
   usable helpers from it (:option:`corefarmd --coordinator`) instead of a
   static ``--helper`` list. Helpers that join, leave or pause are picked up
   within seconds.
-* **Runtime control.** Enable or disable helpers and change how many slots
-  they donate, without restarting anything.
+* **Runtime control.** Enable or disable helpers, change how many slots
+  they donate and which pool they belong to, without restarting anything.
+* **Pools and fair share.** Helpers and initiators belong to pools; an
+  initiator only gets helpers of its own pool. Initiators that build at the
+  same time share their pool's slots by priority.
 * **Farm-wide limits.** Cap the helper slots one initiator may use, and keep
   busy or low-memory helpers out of the pool.
-* **Build monitor.** Initiators report every finished job; the web UI shows
-  builds, recent jobs and where they ran.
+* **Build monitor.** Initiators report every finished job. The web UI shows
+  builds with a live timeline of every slot, recent jobs, farm utilization
+  over time, time saved and the most common fallback reasons. History is
+  kept on disk and can be exported as CSV.
+* **Login and audit log.** Optional users with admin and viewer roles, API
+  tokens for scripts, and a record of every change.
+* **Autoscaling hooks.** Run your own commands to add helpers when demand
+  exceeds the farm, and to remove idle ones.
 
 Jobs never pass through the coordinator: initiators still connect to helpers
 directly. If the coordinator is down, initiators keep using the helpers they
@@ -25,6 +35,9 @@ already know, and helpers keep serving jobs.
 .. code-block:: text
 
    corefarm-coordinator [OPTIONS]
+   corefarm-coordinator service install | uninstall | start | stop     (Windows)
+   corefarm-coordinator hash-password
+   corefarm-coordinator gen-token NAME [admin|viewer]
 
 Options
 -------
@@ -37,9 +50,16 @@ Options
 .. option:: --ui ADDR
 
    Address of the web UI and its JSON API. Default: ``127.0.0.1:7680``
-   (loopback only). The UI has no login: anyone who can reach it can change
-   settings. Keep it on loopback and use an SSH tunnel, or put it behind a
-   reverse proxy with authentication. See :ref:`coordinator-security`.
+   (loopback only). Without :option:`--users`, the UI has no login: anyone
+   who can reach it can change settings. Keep it on loopback and use an SSH
+   tunnel, put it behind a reverse proxy with authentication, or use
+   :option:`--users`. See :ref:`coordinator-security`.
+
+.. option:: --users FILE
+
+   Require a login for the UI and the API. ``FILE`` lists users and API
+   tokens; see :ref:`coordinator-login`. The coordinator refuses to start if
+   the file is missing or invalid.
 
 .. option:: --tls DIR
 
@@ -54,13 +74,33 @@ Options
    Where settings made in the UI are kept, so they survive restarts. Default:
    ``$XDG_STATE_HOME/corefarm/coordinator.json``, else
    ``~/.local/state/corefarm/coordinator.json`` (Windows:
-   ``%LOCALAPPDATA%\corefarm\coordinator.json``). See :ref:`state-file`.
+   ``%LOCALAPPDATA%\corefarm\coordinator.json``). The build history,
+   utilization samples and the audit log are kept next to it. See
+   :ref:`state-file` and :ref:`history`.
+
+.. option:: --scale-up CMD
+
+   Run ``CMD`` when the demand of a pool exceeds its offered slots. See
+   :ref:`autoscale`.
+
+.. option:: --scale-down CMD
+
+   Run ``CMD`` for a helper that has been idle. See :ref:`autoscale`.
 
 .. option:: --config FILE
 
    Read the ``[coordinator]`` section of this file instead of the default
    configuration file. Options on the command line override it. See
    :doc:`config-file`.
+
+.. option:: --service
+
+   Run under the Windows service manager; set by ``service install``. The
+   ``service`` subcommands work as for the helper (see
+   :ref:`helper-windows-service`): the service is called
+   ``corefarm-coordinator`` and logs to
+   ``C:\ProgramData\corefarm\log\corefarm-coordinator.log``. On Linux,
+   use the systemd unit (:doc:`services`).
 
 .. option:: -h, --help
 
@@ -70,22 +110,32 @@ Options
 
    Show the version.
 
+``hash-password``
+   Reads a password (one line) from stdin and prints its hash for the users
+   file. ``read -rs pw && echo "$pw" | corefarm-coordinator hash-password``
+   keeps it off the screen and out of the shell history.
+
+``gen-token NAME [admin|viewer]``
+   Prints a new random API token and the ``[[token]]`` entry to add to the
+   users file. The role defaults to ``viewer``. Only the token's hash is in
+   the entry: keep the token itself where the script can read it.
+
 Startup
 -------
 
 .. code-block:: text
 
-   [coordinator] listening on 0.0.0.0:7690 (tls: yes), web UI on http://127.0.0.1:7680/ (state: /var/lib/corefarm/coordinator.json)
+   [coordinator] listening on 0.0.0.0:7690 (tls: yes), web UI on http://127.0.0.1:7680/ (state: /var/lib/corefarm/coordinator.json, login: yes)
 
 It warns when :option:`--listen` isn't on loopback and TLS is off, and when
-the UI isn't on loopback. Then it logs helpers and initiators as they come
-and go, and every change made in the UI:
+the UI isn't on loopback and there is no login. Then it logs helpers and
+initiators as they come and go, and every change made in the UI:
 
 .. code-block:: text
 
-   [coordinator] helper build1 at 10.0.0.11:7700: linux/x86_64, sandbox: yes, slots: 32
-   [coordinator] initiator alice@ws-alice connected from 10.0.0.21
-   [coordinator] helper ws-bob: disabled, slots: own setting
+   [coordinator] helper build1 at 10.0.0.11:7700: linux/x86_64, sandbox: yes, slots: 32, pool: default
+   [coordinator] initiator alice@ws-alice connected from 10.0.0.21 (pool: default, priority: 1)
+   [coordinator] helper ws-bob: disabled, slots: own setting, pool: own setting (by alice)
 
 Connecting helpers and initiators
 ---------------------------------
@@ -96,17 +146,21 @@ Connecting helpers and initiators
    $ corefarmd --coordinator coord:7690
 
 * **Helpers** register under a name (:option:`corefarm-helper --name`,
-  default: the host name) and report their state every 2 seconds: slots,
-  running jobs, load and free memory, and whether they currently take jobs.
-  Names must be unique in a farm, because the coordinator keeps settings by
-  name. A helper that registers under a name an online helper at another
-  address already uses is rejected.
+  default: the host name) and a pool (:option:`corefarm-helper --pool`), and
+  report their state every 2 seconds: slots, running jobs, load and free
+  memory, and whether they currently take jobs. Names must be unique in a
+  farm, because the coordinator keeps settings by name. A helper that
+  registers under a name an online helper at another address already uses is
+  rejected.
 * **The helper's address** is the IP address the coordinator sees the
   connection come from, plus the helper's listen port. If initiators must
   use another address (NAT, several network interfaces), set
   :option:`corefarm-helper --advertise`.
-* **Initiators** register as ``user@host``, poll the list of usable helpers
-  every 2 seconds and send their finished jobs along.
+* **Initiators** register as ``user@host`` with their pool, priority and
+  number of local slots. Every 2 seconds they send their finished jobs and
+  their *demand* (jobs running on helpers plus jobs waiting for a slot or
+  running locally only because no helper could take them), and get back the
+  usable helpers of their pool and their current remote job limit.
 * A helper that hasn't reported for 15 seconds counts as offline.
   Disconnected helpers and initiators reconnect every 5 seconds.
 * With :option:`--tls`, helpers and initiators must use ``--tls`` too, and
@@ -116,6 +170,7 @@ Connecting helpers and initiators
 
 An initiator can combine the coordinator with static ``--helper`` entries.
 If both list the same address, the static entry (and its slot count) wins.
+Static helpers don't belong to a pool.
 
 Web UI
 ------
@@ -128,32 +183,64 @@ your own machine:
    $ ssh -L 7680:127.0.0.1:7680 coord
    $ xdg-open http://127.0.0.1:7680/
 
-The page refreshes every 2 seconds and has five sections.
+The page refreshes every 2 seconds (statistics every 10 seconds). With
+:option:`--users`, it first asks you to sign in; viewers see everything but
+can't change anything.
+
+Tiles
+   Helpers online, offered slots, running jobs, current demand, jobs
+   reported, jobs run on helpers, cache hit rate and the estimated time saved
+   over the history.
 
 Helpers
    Every helper with its address, platform, sandbox support, status, busy
-   slots, load per CPU, free memory and jobs done. Two controls per helper:
+   slots, load per CPU, free memory and jobs done. Three controls per helper:
 
    * **Donated slots** overrides the helper's own ``--slots``. Leave it empty
      to use the helper's own setting. The helper applies a new value within
      seconds; running jobs above a lower limit finish normally.
+   * **Pool** moves the helper to another pool. Empty: the helper's own
+     ``--pool``.
    * **Enabled** switches the helper off and on. A disabled helper finishes
      its running jobs and takes no new ones.
+
+Initiators
+   Connected and known initiators: local slots, demand (running on helpers
+   + waiting), current remote job limit, pool and priority (both can be
+   overridden here; empty means the initiator's own setting), and totals
+   from the history: jobs, builds and time saved.
 
 Farm settings
    Limits for the whole farm; see :ref:`farm-settings`.
 
 Builds
-   Jobs of one initiator, grouped into builds: a pause of more than 30
-   seconds between jobs starts a new build. Shows how many jobs ran remotely,
-   locally, from the :doc:`result cache <../cache>` and as fallbacks, the sum
-   of job times and the file content served to helpers.
+   Jobs of one initiator, grouped into builds: a job that starts more than
+   30 seconds after the previous one ended starts a new build. Shows wall
+   time, how many jobs ran remotely, locally, from the
+   :doc:`result cache <../cache>`, as fallbacks and how many failed, the sum
+   of job times, the estimated time saved and the file content served to
+   helpers. Links to the CSV exports. Click a build to see its timeline.
+
+Build timeline
+   One lane per slot that ran a job of the selected build: the initiator's
+   local slots first, then each helper's slots, then cache hits. Bars are
+   colored by outcome (remote, local, cached, fallback, failed); hover over
+   a bar for the job, where it ran, its duration and the fallback reason.
+   The newest build is selected at first, and a build that is still running
+   updates live.
+
+Farm utilization
+   Slots offered, jobs running on helpers and demand over the last day,
+   sampled every 10 seconds, with the average use of offered slots.
+
+Top fallback reasons
+   The most common reasons jobs fell back to local runs, over the history.
+
+Audit log
+   Who changed what, and when; see :ref:`audit-log`.
 
 Recent jobs
    The latest jobs of all initiators: where each ran, or why it fell back.
-
-Initiators
-   Connected and recently seen daemons, with their job counts.
 
 The status column tells why a helper isn't used:
 
@@ -164,7 +251,7 @@ The status column tells why a helper isn't used:
    * - Status
      - Meaning
    * - ``available``
-     - Offered to initiators.
+     - Offered to initiators of its pool.
    * - ``offline``
      - Not connected, or no report for 15 seconds.
    * - ``starting``
@@ -185,10 +272,6 @@ The status column tells why a helper isn't used:
      - Settings are stored for this name, but the helper hasn't connected
        since the coordinator started.
 
-Builds and jobs are kept in memory only (the latest 200 builds and 500
-jobs); they start empty after a restart. Settings are kept in the
-:ref:`state file <state-file>`.
-
 .. _farm-settings:
 
 Farm settings
@@ -206,8 +289,8 @@ All three are off (no limit) by default.
    * - Max remote jobs per initiator
      - ``max_remote_per_initiator``
      - Most jobs one ``corefarmd`` runs on helpers at once, counting static
-       helpers too. Keeps one large build from taking the whole farm. Local
-       slots are not limited.
+       helpers too. An upper bound on top of the :ref:`fair share
+       <fair-share>`. Local slots are not limited.
    * - Max load per CPU on helpers
      - ``max_load``
      - Helpers whose one-minute load average per CPU, not counting their own
@@ -222,21 +305,271 @@ These settings only decide which helpers the coordinator *offers*. A helper
 can enforce its own limits regardless of the coordinator with
 :option:`corefarm-helper --schedule` and :option:`corefarm-helper --max-load`.
 
+.. _pools:
+
+Pools
+-----
+
+Every helper and every initiator belongs to one pool, ``default`` unless
+set otherwise. The coordinator offers an initiator only the helpers of its
+own pool. Use pools to keep machines apart, for example big build servers
+for the release team, or helpers of one site for initiators of that site:
+
+.. code-block:: console
+
+   $ corefarm-helper --coordinator coord:7690 --pool release
+   $ corefarmd --coordinator coord:7690 --pool release
+
+The pool of a helper or initiator can also be changed in the UI (or the
+API) at runtime; that overrides its own setting and is kept in the state
+file. Pool names use letters, digits, ``.``, ``_`` and ``-``.
+
+.. _fair-share:
+
+Fair share and priorities
+-------------------------
+
+While only one initiator of a pool has work, it may use all of the pool's
+slots (up to *max remote jobs per initiator*). When several have work at
+the same time, the coordinator shares the pool's offered slots between them
+in proportion to their priorities (:option:`corefarmd --priority`, default
+1, or set in the UI):
+
+* An initiator that wants fewer slots than its share gets what it wants;
+  the rest is shared among the others the same way (weighted max-min
+  fairness).
+* Slots that nobody needs right now are added to every initiator's limit, so
+  a build that is just starting can use idle helpers immediately instead of
+  waiting for its next report.
+* *Max remote jobs per initiator* bounds every limit.
+* The limit only stops new jobs from going to helpers: when a second build
+  starts, the first one gives up slots as its jobs finish, never by
+  cancelling them.
+
+For example, with 12 offered slots, initiator A with priority 3 and B with
+priority 1, both with more jobs than that: A may run 9 jobs on helpers and
+B 3. If B only has 2 jobs, A gets 10. The UI shows each initiator's current
+limit; limits are recomputed every 2 seconds from the reported demand.
+
+.. _history:
+
+History and statistics
+----------------------
+
+Every reported job is appended to ``coordinator-jobs.jsonl`` next to the
+:ref:`state file <state-file>` (for ``--state /var/lib/corefarm/x.json``:
+``/var/lib/corefarm/x-jobs.jsonl``), so builds, timelines and statistics
+survive a restart. Utilization samples go to ``coordinator-util.jsonl`` and
+the audit log to ``coordinator-audit.jsonl``.
+
+Each file is bounded: when it holds its maximum number of lines, it is
+renamed to ``<name>.1`` (replacing an older one) and a new file starts.
+
+.. list-table::
+   :header-rows: 1
+   :widths: 28 22 50
+
+   * - File
+     - Lines per file
+     - Kept in memory
+   * - ``*-jobs.jsonl``
+     - ``history_jobs`` (50000)
+     - the last ``history_jobs`` jobs, and up to 2000 builds
+   * - ``*-util.jsonl``
+     - 60480 (a week of samples)
+     - the last day
+   * - ``*-audit.jsonl``
+     - 10000
+     - the last 500 changes
+
+A torn last line (after a crash) is skipped when reading back.
+
+**Estimated time saved** for a build is how long its jobs would have taken
+on the initiator's local slots alone, minus how long the build actually
+took:
+
+.. code-block:: text
+
+   saved = max(0, sum of job durations / local slots - wall time)
+
+where *local slots* is the initiator's ``--local-slots`` (at least 1) and
+*wall time* runs from the first job's start to the last job's end. It is an
+estimate: it assumes the local slots would have been kept busy, counts
+cache hits as 0 seconds (so it leaves out what the cache saved) and counts a
+fallback with the time of its failed remote attempt. Per initiator and in
+total, it is the sum over the builds in the history.
+
+**Utilization** is sampled every 10 seconds: jobs running on helpers, slots
+offered, and demand. *Average use of offered slots* in the UI is the mean of
+running / offered over the samples shown.
+
+.. _coordinator-login:
+
+Login and roles
+---------------
+
+Without :option:`--users` everybody who can reach the UI is an admin. With
+it, the UI and the API require a login. The users file is TOML:
+
+.. code-block:: toml
+
+   [[user]]
+   name = "alice"
+   role = "admin"        # may change settings
+   password = "pbkdf2-sha256$600000$9c1e...$4f2a..."
+
+   [[user]]
+   name = "bob"
+   role = "viewer"       # read only
+   password = "pbkdf2-sha256$600000$77d0...$e019..."
+
+   [[token]]
+   name = "grafana"
+   role = "viewer"
+   sha256 = "5d3f..."
+
+* Create password hashes with ``corefarm-coordinator hash-password`` and
+  token entries with ``corefarm-coordinator gen-token NAME ROLE``.
+  Plain-text passwords are refused.
+* People sign in on ``/login``. The session lasts 12 hours, or until they
+  sign out; sessions are kept in memory and end when the coordinator
+  restarts.
+* Scripts send a token: ``curl -H "Authorization: Bearer $TOKEN" ...``.
+  Requests with a token don't need the ``X-Corefarm`` header.
+* Unauthenticated API requests get ``401``; a viewer's ``POST`` gets
+  ``403``.
+* The file is read at startup; restart the coordinator after changing it.
+
+.. _audit-log:
+
+Audit log
+---------
+
+Every change made through the UI or the API (helper, initiator and farm
+settings) is recorded with time, user and the change as sent. Autoscale
+commands are recorded too (user ``autoscale``), with their result. Without
+a login, the user is ``anonymous``. The log is shown in the UI, available as
+``GET /api/audit`` and kept in ``coordinator-audit.jsonl``.
+
+.. _autoscale:
+
+Autoscaling hooks
+-----------------
+
+The coordinator can run your commands to grow and shrink the farm, for
+example to start cloud VMs that run ``corefarm-helper --coordinator ...``
+when builds queue up, and stop them when they are idle. corefarm doesn't
+talk to any cloud itself; the commands do. See :doc:`../examples/cloud-bursting`.
+
+.. code-block:: toml
+
+   [coordinator]
+   scale_up = "/usr/local/bin/corefarm-scale-up"
+   scale_down = "/usr/local/bin/corefarm-scale-down"
+   scale_up_after_secs = 60      # demand above offered for this long
+   scale_down_idle_mins = 15     # helper idle for this long
+   scale_interval_secs = 120     # least time between two commands
+
+``scale_up``
+   Runs when the demand of a pool (the sum of its initiators' running and
+   waiting remote jobs) has stayed above the pool's offered slots for
+   ``scale_up_after_secs``. Environment: ``COREFARM_ACTION=scale_up``,
+   ``COREFARM_POOL``, ``COREFARM_WANTED_SLOTS`` (demand minus offered),
+   ``COREFARM_DEMAND`` and ``COREFARM_OFFERED``. If demand stays high, it
+   runs again after another full ``scale_up_after_secs``.
+
+``scale_down``
+   Runs for an online helper that has run no job for
+   ``scale_down_idle_mins``, unless its pool is short of slots. Environment:
+   ``COREFARM_ACTION=scale_down``, ``COREFARM_HELPER`` (name),
+   ``COREFARM_HELPER_ADDR`` and ``COREFARM_POOL``. It runs once per idle
+   period. It is offered *every* idle helper, including machines you didn't
+   start through ``scale_up``: the command decides (for example by a name
+   prefix or a cloud tag) which ones to stop.
+
+Both run through ``sh -c`` (Windows: ``cmd /C``) as the coordinator's user,
+with stdin closed. At most one command runs at a time, and two commands
+start at least ``scale_interval_secs`` apart. A command should return
+promptly (start the VM, don't wait for it to boot); while it runs, no other
+scale command starts. Each run and its result (``ok`` or the exit status
+and the first lines of stderr) are logged and recorded in the audit log.
+
+.. _coordinator-failover:
+
+Several coordinators (failover)
+-------------------------------
+
+Helpers and initiators accept a list of coordinators:
+
+.. code-block:: console
+
+   $ corefarm-helper --coordinator coord1:7690,coord2:7690
+   $ corefarmd --coordinator coord1:7690 --coordinator coord2:7690
+
+or ``coordinator = ["coord1:7690", "coord2:7690"]`` in the configuration
+file. They connect to the first coordinator that answers, in the order
+given. When it goes away, they move on to the next one within about 5
+seconds. While on a later coordinator, they try the first one again every
+60 seconds and go back to it when it answers. While no coordinator answers,
+helpers keep serving with their last settings and initiators keep the last
+helper list.
+
+The coordinators **don't share any state**. Each has its own state file,
+history and audit log, and a standby only knows the settings made on it.
+To keep them alike, make settings that matter (disabled helpers, pools,
+priorities, limits) on both, or copy the state file while both are stopped.
+Builds reported to the standby only appear in its history. As long as every
+helper and initiator lists the coordinators in the same order and can reach
+the first one, they all end up on the same coordinator; a helper that can't
+reach the first coordinator while initiators can is invisible to them until
+the first coordinator is back.
+
 .. _coordinator-api:
 
 JSON API
 --------
 
 The UI uses a small JSON API on the same address, which you can use for
-scripts and monitoring. Every ``POST`` must carry the header
-``X-Corefarm: 1``; requests without it are refused with ``403``. Errors come
-back as ``{"error": "..."}`` with status ``400`` (bad request body), ``403``,
-``404`` (unknown path or helper) or ``405`` (wrong method).
+scripts and monitoring. With :option:`--users`, every request needs a
+session cookie or ``Authorization: Bearer <token>``. Every ``POST`` with a
+cookie (or without a login) must carry the header ``X-Corefarm: 1``;
+requests without it are refused with ``403``. Errors come back as
+``{"error": "..."}`` with status ``400`` (bad request body), ``401`` (not
+signed in), ``403`` (header missing, or not an admin), ``404`` (unknown
+path, helper, initiator or build) or ``405`` (wrong method).
+
+.. list-table::
+   :header-rows: 1
+   :widths: 38 62
+
+   * - Request
+     - Answer
+   * - ``GET /api/state``
+     - Everything the UI shows (see below)
+   * - ``GET /api/builds/{id}``
+     - One build and its jobs, for the timeline
+   * - ``GET /api/stats``
+     - Totals, per-initiator totals, utilization, top fallback reasons
+   * - ``GET /api/builds.csv``
+     - All builds in the history, as CSV
+   * - ``GET /api/jobs.csv``
+     - All jobs in the history, as CSV
+   * - ``GET /api/audit``
+     - The audit log, newest first
+   * - ``GET /api/me``
+     - ``{"user": ..., "role": ..., "login": true|false}``
+   * - ``POST /api/helpers/{name}``
+     - Change a helper's settings
+   * - ``POST /api/initiators/{name}``
+     - Change an initiator's pool or priority
+   * - ``POST /api/settings``
+     - Change the farm settings
+   * - ``POST /api/login``, ``POST /api/logout``
+     - Sign in (``{"user": ..., "password": ...}``, sets the session
+       cookie) and out
 
 ``GET /api/state``
 ~~~~~~~~~~~~~~~~~~
-
-Everything the UI shows:
 
 .. code-block:: console
 
@@ -247,12 +580,14 @@ Everything the UI shows:
      "running": 12,
      "jobs": 4812,
      "cached": 1204,
-     "remote": 3101
+     "remote": 3101,
+     "demand": 30
    }
 
 Top-level keys: ``version``, ``totals``, ``settings`` (the farm settings),
-``helpers``, ``initiators``, ``builds`` (newest first) and ``jobs`` (the
-latest 100, newest first). Each helper looks like this:
+``helpers``, ``initiators``, ``pools``, ``builds`` (the latest 200, newest
+first) and ``jobs`` (the latest 100, newest first). Each helper looks like
+this:
 
 .. code-block:: json
 
@@ -270,37 +605,104 @@ latest 100, newest first). Each helper looks like this:
      "accepting": true,
      "offered": true,
      "status": "available",
-     "settings": { "enabled": true, "slots": null },
-     "jobs_done": 1730
+     "settings": { "enabled": true, "slots": null, "pool": null },
+     "jobs_done": 1730,
+     "pool": "default",
+     "own_pool": "default"
    }
 
 ``own_slots`` is the helper's ``--slots``, ``slots`` what it currently
-donates. Timestamps in ``builds`` and ``jobs`` are seconds since the Unix
-epoch.
+donates; ``own_pool`` is its ``--pool``, ``pool`` the effective one. Each
+initiator has ``name``, ``online``, ``jobs``, ``pool``, ``own_pool``,
+``priority``, ``own_priority``, ``local_slots``, ``demand`` (``remote`` and
+``waiting``), ``max_remote`` (its current limit, ``null`` for none) and
+``settings``. Builds have ``started`` and ``last`` in seconds since the Unix
+epoch, ``started_ms``, ``ended_ms`` and ``wall_ms`` in milliseconds, the
+outcome counts, ``failed``, ``job_millis``, ``saved_ms`` and
+``served_bytes``.
+
+``GET /api/builds/{id}``
+~~~~~~~~~~~~~~~~~~~~~~~~
+
+.. code-block:: console
+
+   $ curl -s http://127.0.0.1:7680/api/builds/42 | jq '.jobs[0]'
+   {
+     "build": 42,
+     "initiator": "alice@ws-alice",
+     "label": "src/parser.c",
+     "outcome": "remote",
+     "detail": "build1 (exec)",
+     "host": "build1",
+     "lane": 3,
+     "started_ms": 1767001234567,
+     "millis": 1830,
+     "served_bytes": 48211,
+     "finished": 1767001236,
+     "success": true,
+     "initiator_slots": 8
+   }
+
+``outcome`` is ``local``, ``remote``, ``cached`` or ``fallback``. ``host``
+is the helper a job ran on (or tried, for fallbacks), empty for the
+initiator; ``lane`` is the slot number on that machine (``null`` for cache
+hits). Jobs that have dropped out of the history aren't listed.
+
+``GET /api/stats``
+~~~~~~~~~~~~~~~~~~
+
+``totals`` and ``initiators`` (each: ``name``, ``builds``, ``jobs``,
+``remote``, ``local``, ``cached``, ``fallback``, ``failed``, ``job_millis``,
+``saved_ms``) over the builds in the history; ``utilization``: up to 360
+points ``{"t", "busy", "offered", "demand"}`` (averaged when there are more
+samples); ``fallback_reasons``: the ten most common ``{"reason", "count"}``.
+
+CSV exports
+~~~~~~~~~~~
+
+``builds.csv`` columns: ``id, initiator, started, wall_ms, jobs, remote,
+local, cached, fallback, failed, job_ms, saved_ms, served_bytes``.
+``jobs.csv`` columns: ``build, initiator, label, outcome, host, lane,
+started_ms, millis, success, served_bytes, detail``. Fields that start with
+``=``, ``+``, ``-`` or ``@`` get a leading ``'`` so spreadsheets don't run
+them as formulas.
+
+.. code-block:: console
+
+   $ curl -s -H "Authorization: Bearer $TOKEN" -o jobs.csv http://coord:7680/api/jobs.csv
 
 ``POST /api/helpers/{name}``
 ~~~~~~~~~~~~~~~~~~~~~~~~~~~~
 
-Changes one helper's settings. Both keys are optional; keys you leave out
-keep their value. ``"slots": null`` removes the override, so the helper uses
-its own ``--slots`` again. Unknown keys are refused. The answer is the
-helper's new settings.
+Changes one helper's settings. All keys are optional; keys you leave out
+keep their value. ``"slots": null`` and ``"pool": null`` remove the
+override, so the helper uses its own setting again. Unknown keys are
+refused. The answer is the helper's new settings.
 
 .. code-block:: console
 
    $ curl -s -X POST -H 'X-Corefarm: 1' -d '{"enabled": false}' \
        http://127.0.0.1:7680/api/helpers/ws-bob
-   {"enabled":false,"slots":null}
-   $ curl -s -X POST -H 'X-Corefarm: 1' -d '{"enabled": true, "slots": 2}' \
+   {"enabled":false,"slots":null,"pool":null}
+   $ curl -s -X POST -H 'X-Corefarm: 1' -d '{"enabled": true, "slots": 2, "pool": "release"}' \
        http://127.0.0.1:7680/api/helpers/ws-bob
-   {"enabled":true,"slots":2}
-   $ curl -s -X POST -H 'X-Corefarm: 1' -d '{"slots": null}' \
-       http://127.0.0.1:7680/api/helpers/ws-bob
-   {"enabled":true,"slots":null}
+   {"enabled":true,"slots":2,"pool":"release"}
 
 The name is the helper's registered name (URL-encode special characters).
 Helpers that are currently connected, or have stored settings, can be
 changed.
+
+``POST /api/initiators/{name}``
+~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~
+
+Overrides an initiator's pool and priority (1 to 1000). ``null`` returns to
+the initiator's own setting.
+
+.. code-block:: console
+
+   $ curl -s -X POST -H 'X-Corefarm: 1' -d '{"priority": 3}' \
+       http://127.0.0.1:7680/api/initiators/alice%40ws-alice
+   {"pool":null,"priority":3}
 
 ``POST /api/settings``
 ~~~~~~~~~~~~~~~~~~~~~~
@@ -316,8 +718,6 @@ The answer is the new settings. Older state files that use the key
        -d '{"max_remote_per_initiator": 32, "max_load": 0.5, "min_free_mem_mb": 2048}' \
        http://127.0.0.1:7680/api/settings
    {"max_remote_per_initiator":32,"max_load":0.5,"min_free_mem_mb":2048}
-   $ curl -s -X POST -H 'X-Corefarm: 1' -d '{"max_load": null}' http://127.0.0.1:7680/api/settings
-   {"max_remote_per_initiator":32,"max_load":null,"min_free_mem_mb":2048}
 
 .. _state-file:
 
@@ -326,7 +726,8 @@ State file
 
 Settings made in the UI or through the API are written to the
 :option:`--state` file right away (atomically, through a temporary file next
-to it). The directory is created if needed. Builds and jobs are not stored.
+to it). The directory is created if needed. Builds and jobs are kept in the
+:ref:`history files <history>` next to it.
 
 .. code-block:: json
 
@@ -337,14 +738,17 @@ to it). The directory is created if needed. Builds and jobs are not stored.
        "min_free_mem_mb": null
      },
      "helpers": {
-       "ws-bob": { "enabled": false, "slots": null },
-       "build3": { "enabled": true, "slots": 8 }
+       "ws-bob": { "enabled": false, "slots": null, "pool": null },
+       "build3": { "enabled": true, "slots": 8, "pool": "release" }
+     },
+     "initiators": {
+       "alice@ws-alice": { "pool": null, "priority": 3 }
      }
    }
 
-Helpers with default settings (enabled, own slots) are not listed. You can
-edit the file while the coordinator is stopped; it refuses to start if the
-file isn't valid JSON.
+Helpers and initiators with default settings are not listed. You can edit
+the file while the coordinator is stopped; it refuses to start if the file
+isn't valid JSON.
 
 .. _coordinator-security:
 
@@ -354,10 +758,13 @@ Security
 * :option:`--listen` without :option:`--tls` lets anyone who can reach the
   port register a helper (and so receive jobs from initiators) or read the
   list of helpers. Use TLS on any network you don't fully trust.
-* The UI and API have no login and listen on loopback by default. ``POST``
-  requests need the ``X-Corefarm: 1`` header: browsers can't send a custom
-  header to another site without the server's permission, which this server
-  never gives, so a malicious web page can't change your settings through
-  your browser.
+* Without :option:`--users`, the UI and API have no login and listen on
+  loopback by default. With it, see :ref:`coordinator-login`; the UI is
+  plain HTTP, so use an HTTPS reverse proxy on networks you don't trust.
+* ``POST`` requests from browsers need the ``X-Corefarm: 1`` header:
+  browsers can't send a custom header to another site without the server's
+  permission, which this server never gives, so a malicious web page can't
+  change your settings through your browser. Session cookies are
+  ``SameSite=Strict`` as well.
 
 See :doc:`../security`.

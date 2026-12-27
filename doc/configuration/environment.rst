@@ -16,8 +16,17 @@ Environment variables
 .. envvar:: COREFARM_EXEC
 
    Used by ``corefarm``. Extra programs (by name, separated by ``:`` or
-   ``,``) that may run remotely in the sandbox. ``corefarm run --exec`` sets
-   it. Example: ``COREFARM_EXEC=protoc:flatc``.
+   ``,``) that may run remotely in the sandbox, in addition to
+   ``[daemon] remote_tools``. ``corefarm run --exec`` and ``corefarm tasks``
+   set it. Example: ``COREFARM_EXEC=protoc:flatc``.
+
+.. envvar:: COREFARM_ALLOW_NETWORK
+
+   Used by ``corefarm``. When set to anything but empty or ``0``, exec-mode
+   jobs started with it ask for network access in the sandbox, for example
+   ``COREFARM_ALLOW_NETWORK=1 corefarm run --exec npm -- make``. Only helpers
+   started with :option:`corefarm-helper --allow-network` grant it. See
+   :ref:`network-isolation`.
 
 .. envvar:: COREFARM_NO_EXEC
 
@@ -39,6 +48,67 @@ Environment variables
 .. envvar:: COREFARM_CACHE_SIZE
 
    Used by ``corefarm``. Size limit of the result cache in MB. Default: 5120.
+
+.. envvar:: COREFARM_CACHE_REMOTE
+
+   Used by ``corefarm``. The :ref:`shared cache server <shared-cache>`:
+   ``http://host:port`` or ``https://host:port``, optionally with a path
+   prefix. Overrides ``[cache] remote``. Setting it enables the result cache
+   unless :envvar:`COREFARM_CACHE` is ``0``.
+
+.. envvar:: COREFARM_CACHE_TOKEN
+
+   Used by ``corefarm``. Bearer token for the shared cache server. Overrides
+   ``[cache] remote_token``.
+
+.. envvar:: COREFARM_CACHE_REMOTE_READ_ONLY
+
+   Used by ``corefarm``. When set to anything but ``0`` or empty, results
+   are downloaded from the shared cache but never uploaded. Overrides
+   ``[cache] remote_read_only``.
+
+.. envvar:: COREFARM_CACHE_REMOTE_CA
+
+   Used by ``corefarm``. CA certificate that signed an ``https`` shared
+   cache server's certificate. Overrides ``[cache] remote_ca``. Default:
+   ``ca.pem`` in the ``[daemon] tls`` directory.
+
+.. envvar:: COREFARM_MSVC_CLANG_CL
+
+   Used by ``corefarm``. Set to ``0`` to compile ``cl.exe`` jobs only on
+   helpers with exactly the same ``cl.exe``, never with ``clang-cl``.
+   Default: ``clang-cl`` may stand in. See :doc:`../examples/visual-studio`.
+
+.. envvar:: COREFARM_MSVC_PCH
+
+   Used by ``corefarm``. ``expand``: distribute sources that use a
+   precompiled header (``/Yu``) by compiling them without it. Default: such
+   sources compile locally.
+
+.. envvar:: COREFARM_MSVC_ZI
+
+   Used by ``corefarm``. ``z7``: compile ``/ZI`` (edit and continue) sources
+   with ``/Z7`` and distribute them. Default: such sources compile locally.
+
+.. envvar:: COREFARM_MSVC_JOBS
+
+   Used by ``corefarm``. How many sources of one ``cl`` invocation are
+   compiled at once. Default: twice the number of CPUs.
+
+.. envvar:: COREFARM_CL
+
+   Used by ``corefarm`` when it runs as ``cl.exe``. The real ``cl.exe``.
+   Default: the first ``cl.exe`` in ``PATH`` other than the running binary.
+
+.. envvar:: COREFARM_CLANG_CL
+
+   Used by ``corefarm`` when it runs as ``clang-cl.exe``. The real
+   ``clang-cl``. Default: as for :envvar:`COREFARM_CL`.
+
+.. envvar:: COREFARM_SUMMARY
+
+   Used by ``corefarm run``. Set to ``0`` to skip the build summary printed
+   when the command ends.
 
 .. envvar:: COREFARM_CONFIG
 
@@ -65,5 +135,32 @@ These are set by corefarm itself. Don't set them by hand.
 ``COREFARM_STUB``, ``COREFARM_INTERCEPT``
    Tell the interception library which binary to redirect to and which
    programs to intercept.
+
+``COREFARM_LABEL``
+   Set by ``corefarm tasks``: the task id, used as the job's name in the
+   ``corefarmd`` log and the coordinator.
+
+``COREFARM_SUMMARY_FILE``
+   Where the wrappers of one ``corefarm run`` record their jobs for the
+   build summary.
+
+Autoscale commands
+------------------
+
+The coordinator's ``scale_up`` and ``scale_down`` commands get these; see
+:ref:`autoscale`.
+
+``COREFARM_ACTION``
+   ``scale_up`` or ``scale_down``.
+
+``COREFARM_POOL``
+   The pool that needs slots, or the idle helper's pool.
+
+``COREFARM_WANTED_SLOTS``, ``COREFARM_DEMAND``, ``COREFARM_OFFERED`` (``scale_up``)
+   How many more slots the pool needs (demand minus offered), the jobs its
+   initiators could run on helpers, and the slots it offers now.
+
+``COREFARM_HELPER``, ``COREFARM_HELPER_ADDR`` (``scale_down``)
+   Name and address of the idle helper.
 
 None of the ``COREFARM_*`` variables are passed to sandboxed jobs.

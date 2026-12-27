@@ -8,6 +8,9 @@
 //!   - otherwise, if both sides use clang: add `--target=<triple>`. The source
 //!     is already preprocessed, so no target headers or SDK are needed;
 //!   - otherwise reject, and the initiator compiles locally.
+//!
+//!   MSVC jobs (`cl` / `clang-cl`) use `clang-cl --target=...` or a `cl.exe`
+//!   of the initiator's version instead (see `msvc.rs`).
 //! - **Exec** (Linux, same OS/arch as the initiator): runs the initiator's own
 //!   command with the initiator's own binaries in a sandbox whose root file
 //!   system is the initiator's tree, served over the network (see `sandbox.rs`,
@@ -21,6 +24,9 @@
 #[cfg_attr(not(target_os = "linux"), allow(dead_code, unused_imports))]
 mod cas;
 mod control;
+mod endpoint;
+mod local;
+mod msvc;
 #[cfg_attr(not(target_os = "linux"), allow(dead_code, unused_imports))]
 mod proxy;
 #[cfg(target_os = "linux")]
@@ -50,6 +56,8 @@ use crate::proxy::MetaCache;
 
 const USAGE: &str = "\
 usage: corefarm-helper [OPTIONS]
+       corefarm-helper status | pause [--for DURATION] | resume   (see corefarm-helper status --help)
+       corefarm-helper service install | uninstall | start | stop   (Windows)
 
   --listen ADDR       TCP address to listen on (default: 127.0.0.1:7700)
   --slots N           concurrent jobs (default: number of CPUs)
@@ -58,14 +66,23 @@ usage: corefarm-helper [OPTIONS]
   --tls DIR           require mutual TLS; uses DIR/ca.pem, DIR/helper.pem, DIR/helper.key
   --timeout SECS      max run time of one job (default: 600)
   --no-sandbox        never run Exec jobs (only preprocessed compiles)
-  --coordinator ADDR  register with a coordinator (host:port) and follow its settings
+  --allow-network     let Exec jobs use the network when their initiator asks for it
+                      (default: each job gets its own network namespace with only loopback)
+  --coordinator ADDR  register with a coordinator (host:port) and follow its settings;
+                      several (comma-separated or repeated) are tried in order
+  --pool NAME         pool this helper belongs to (default: default)
   --name NAME         name shown in the coordinator (default: host name)
   --advertise ADDR    address initiators should use (default: as seen by the coordinator)
   --schedule HH:MM-HH:MM
                       only take jobs in this daily window (local time); repeatable
   --max-load X        pause while the machine's load per CPU (not counting own jobs) exceeds X
+  --control PATH      local control endpoint for status/pause/resume
+                      (default: control.sock, on Windows control.addr, in --workdir)
+  --clang-cl PATH     clang-cl for MSVC jobs, or \"none\" (default: search PATH)
+  --cl PATH           cl.exe for MSVC jobs, or \"none\" (default: search PATH on Windows)
   --config FILE       config file (default: $COREFARM_CONFIG, ~/.config/corefarm/config.toml,
-                      /etc/corefarm/config.toml); options override it";
+                      /etc/corefarm/config.toml); options override it
+  --service           run as a Windows service (set by `service install`)";
 
 struct Config {
     listen: String,
@@ -75,11 +92,16 @@ struct Config {
     tls: Option<PathBuf>,
     timeout: Duration,
     no_sandbox: bool,
-    coordinator: Option<String>,
+    coordinators: Vec<String>,
+    pool: Option<String>,
     name: String,
     advertise: Option<String>,
     schedule: Vec<control::Window>,
     max_load: Option<f64>,
+    allow_network: bool,
+    control: PathBuf,
+    clang_cl: Option<String>,
+    cl: Option<String>,
 }
 
 /// Defaults, overridden by the config file's `[helper]` section, overridden
@@ -95,13 +117,19 @@ fn parse_args(args: Vec<String>) -> Result<Config> {
         tls: file.tls,
         timeout: Duration::from_secs(file.timeout.unwrap_or(600)),
         no_sandbox: file.no_sandbox.unwrap_or(false),
-        coordinator: file.coordinator,
+        coordinators: corefarm_proto::failover::parse_list(&file.coordinator),
+        pool: file.pool,
         name: file.name.unwrap_or_else(control::host_name),
         advertise: file.advertise,
         schedule,
         max_load: file.max_load,
+        allow_network: file.allow_network.unwrap_or(false),
+        control: PathBuf::new(),
+        clang_cl: file.clang_cl,
+        cl: file.cl,
     };
-    let mut cli_schedule = Vec::new();
+    let mut control = None;
+    let (mut cli_schedule, mut cli_coords) = (Vec::new(), Vec::new());
     let mut it = args.into_iter();
     while let Some(a) = it.next() {
         let mut value = || it.next().with_context(|| format!("{a} needs a value"));
@@ -109,7 +137,8 @@ fn parse_args(args: Vec<String>) -> Result<Config> {
             "--config" => {
                 value()?;
             }
-            "--coordinator" => cfg.coordinator = Some(value()?),
+            "--coordinator" => cli_coords.push(value()?),
+            "--pool" => cfg.pool = Some(value()?),
             "--name" => cfg.name = value()?,
             "--advertise" => cfg.advertise = Some(value()?),
             "--schedule" => cli_schedule.push(control::Window::parse(&value()?)?),
@@ -121,6 +150,10 @@ fn parse_args(args: Vec<String>) -> Result<Config> {
             "--tls" => cfg.tls = Some(value()?.into()),
             "--timeout" => cfg.timeout = Duration::from_secs(value()?.parse().context("--timeout")?),
             "--no-sandbox" => cfg.no_sandbox = true,
+            "--allow-network" => cfg.allow_network = true,
+            "--control" => control = Some(PathBuf::from(value()?)),
+            "--clang-cl" => cfg.clang_cl = Some(value()?),
+            "--cl" => cfg.cl = Some(value()?),
             "-h" | "--help" => {
                 println!("{USAGE}");
                 exit(0);
@@ -137,6 +170,10 @@ fn parse_args(args: Vec<String>) -> Result<Config> {
     }
     if !cli_schedule.is_empty() {
         cfg.schedule = cli_schedule;
+    }
+    cfg.control = control.unwrap_or_else(|| endpoint::default_path(&cfg.workdir));
+    if !cli_coords.is_empty() {
+        cfg.coordinators = corefarm_proto::failover::parse_list(&cli_coords);
     }
     Ok(cfg)
 }
@@ -165,11 +202,17 @@ struct Shared {
     control: Arc<control::Control>,
     workdir: PathBuf,
     compilers: Mutex<HashMap<String, Option<CompilerInfo>>>,
+    msvc: msvc::Tools,
     sandbox: bool,
+    /// Whether jobs can get their own network namespace (see `sandbox.rs`).
+    netns: bool,
+    allow_network: bool,
     cas: Cas,
     meta: MetaCache,
     timeout: Duration,
     tls: Option<Arc<rustls::ServerConfig>>,
+    /// File transfer of all exec jobs since start, for the log.
+    transfer: Mutex<proxy::Transfer>,
 }
 
 impl Shared {
@@ -274,17 +317,23 @@ fn execute(workdir: &Path, job: &CompileJob, target_args: &[String]) -> Result<C
 }
 
 fn handle_compile(sh: &Shared, peer: &str, version: u32, job: CompileJob) -> HelperReply {
+    let is_msvc = corefarm_proto::msvc::is_msvc_driver(&job.compiler);
+    let check = |job: &CompileJob| {
+        if is_msvc { sh.msvc.check(job) } else { validate(job).and_then(|()| sh.target_args(job).map(|_| ())) }
+    };
     let reply = if version != PROTOCOL_VERSION {
         HelperReply::Rejected(format!("protocol version {version} not supported (helper speaks {PROTOCOL_VERSION})"))
     } else if let Err(why) = sh.control.check() {
         HelperReply::Rejected(format!("{PAUSED_PREFIX}{why}"))
-    } else if let Err(why) = validate(&job).and_then(|()| sh.target_args(&job).map(|_| ())) {
+    } else if let Err(why) = check(&job) {
         HelperReply::Rejected(why)
     } else {
         let target_args = sh.target_args(&job).unwrap_or_default();
         let _slot = sh.control.slots.acquire();
+        let _job = sh.control.track(peer, &format!("compile {}", job.source));
         let start = Instant::now();
-        match execute(&sh.workdir, &job, &target_args) {
+        let res = if is_msvc { sh.msvc.execute(&sh.workdir, &job) } else { execute(&sh.workdir, &job, &target_args) };
+        match res {
             Ok(res) => {
                 eprintln!(
                     "[corefarm-helper] {peer} compile {} exit={} {}ms",
@@ -317,15 +366,30 @@ fn handle_exec(sh: &Shared, peer: &str, conn: &mut dyn Conn, version: u32, job: 
     if let Err(why) = sh.control.check() {
         return reject(conn, format!("{PAUSED_PREFIX}{why}"));
     }
+    let network = proxy::network_allowed(sh.allow_network, job.allow_network);
+    if !network && !sh.netns {
+        // Fail closed: never run a job that should be isolated without isolation.
+        return reject(conn, "network isolation is not available on this helper".into());
+    }
     #[cfg(target_os = "linux")]
     {
         let _slot = sh.control.slots.acquire();
+        let _job = sh.control.track(peer, &format!("exec {}", job.label));
         let start = Instant::now();
         let label = job.label.clone();
-        match proxy::run_exec(conn, &sh.cas, &sh.meta, &sh.workdir, job, sh.timeout) {
+        let job = corefarm_proto::ExecJob { allow_network: network, ..job };
+        let mut stats = proxy::Transfer::default();
+        let r = proxy::run_exec(conn, &sh.cas, &sh.meta, &sh.workdir, job, sh.timeout, &mut stats);
+        let total = {
+            let mut t = sh.transfer.lock().unwrap();
+            t.add(&stats);
+            t.summary()
+        };
+        match r {
             Ok(summary) => eprintln!("[corefarm-helper] {peer} exec {summary} {}ms", start.elapsed().as_millis()),
             Err(e) => eprintln!("[corefarm-helper] {peer} exec {label} failed: {e:#}"),
         }
+        eprintln!("[corefarm-helper] total since start: {total}");
         Ok(())
     }
     #[cfg(not(target_os = "linux"))]
@@ -354,6 +418,7 @@ fn handle_conn(sh: &Shared, s: TcpStream) -> Result<()> {
                 platform: Platform::current(),
                 sandbox: sh.sandbox,
                 slots: sh.control.slots.total() as u32,
+                toolchains: sh.msvc.advertised(),
             };
             write_frame(&mut conn, &HelperReply::Hello(info))
         }
@@ -365,8 +430,18 @@ fn handle_conn(sh: &Shared, s: TcpStream) -> Result<()> {
     }
 }
 
+/// What the sandbox can do on this machine.
+#[derive(Debug, PartialEq, Eq)]
+struct SandboxSupport {
+    /// Jobs can get their own network namespace.
+    netns: bool,
+}
+
+/// Exit code of `sandbox-probe` when everything but the network namespace works.
+const PROBE_NO_NETNS: i32 = 2;
+
 /// Whether this machine can run `Exec` jobs, with the reason if not.
-fn detect_sandbox(cfg: &Config) -> Result<(), String> {
+fn detect_sandbox(cfg: &Config) -> Result<SandboxSupport, String> {
     if cfg.no_sandbox {
         return Err("disabled by --no-sandbox".into());
     }
@@ -381,15 +456,32 @@ fn detect_sandbox(cfg: &Config) -> Result<(), String> {
     fs::create_dir_all(&dir).map_err(|e| e.to_string())?;
     let out = Command::new("/proc/self/exe").arg("sandbox-probe").arg(&dir).stdin(Stdio::null()).output();
     let _ = fs::remove_dir_all(&dir);
-    match out {
-        Ok(o) if o.status.success() => Ok(()),
-        Ok(o) => Err(String::from_utf8_lossy(&o.stderr).trim().to_owned()),
-        Err(e) => Err(e.to_string()),
+    let o = out.map_err(|e| e.to_string())?;
+    let why = String::from_utf8_lossy(&o.stderr).trim().to_owned();
+    match o.status.code() {
+        Some(0) => Ok(SandboxSupport { netns: true }),
+        Some(PROBE_NO_NETNS) => sandbox_without_netns(cfg, &why),
+        _ => Err(why),
     }
 }
 
-fn run() -> Result<()> {
-    let mut args = std::env::args().skip(1).peekable();
+/// Without network namespaces, only jobs allowed on the network could run.
+/// If this helper never allows that, no exec job could, so exec mode is off
+/// (initiators then send compile jobs instead of getting a refusal per job).
+fn sandbox_without_netns(cfg: &Config, why: &str) -> Result<SandboxSupport, String> {
+    if cfg.allow_network {
+        eprintln!(
+            "[corefarm-helper] WARNING: network isolation unavailable ({why}); only exec jobs whose \
+             initiator asks for network access will run"
+        );
+        Ok(SandboxSupport { netns: false })
+    } else {
+        Err(format!("network isolation unavailable: {why}"))
+    }
+}
+
+fn run(args: Vec<String>) -> Result<()> {
+    let mut args = args.into_iter().peekable();
     match args.peek().map(String::as_str) {
         #[cfg(target_os = "linux")]
         Some("sandbox") => {
@@ -401,6 +493,11 @@ fn run() -> Result<()> {
             let dir = args.nth(1).context("sandbox-probe needs a directory")?;
             sandbox::probe(Path::new(&dir));
         }
+        Some(cmd @ ("status" | "pause" | "resume")) => {
+            let cmd = cmd.to_owned();
+            let rest = args.skip(1).collect();
+            return local::client(&cmd, rest, |rest| parse_args(rest).map(|c| c.control));
+        }
         _ => {}
     }
     let cfg = parse_args(args.collect())?;
@@ -409,20 +506,23 @@ fn run() -> Result<()> {
         Some(dir) => Some(corefarm_proto::tls::server_config(&corefarm_proto::tls::TlsFiles::in_dir(dir, "helper"))?),
         None => None,
     };
-    let sandbox = match detect_sandbox(&cfg) {
-        Ok(()) => true,
+    let (sandbox, netns) = match detect_sandbox(&cfg) {
+        Ok(s) => (true, s.netns),
         Err(why) => {
             eprintln!("[corefarm-helper] exec jobs disabled: {why}");
-            false
+            (false, false)
         }
     };
     let cas = Cas::open(cfg.workdir.join("cas"), cfg.cache_mb * 1024 * 1024)?;
+    let msvc = msvc::detect(cfg.clang_cl.as_deref(), cfg.cl.as_deref());
+    eprintln!("[corefarm-helper] MSVC toolchains: {}", msvc.describe());
     let listener = TcpListener::bind(&cfg.listen).with_context(|| format!("bind {}", cfg.listen))?;
     let local = listener.local_addr()?;
     eprintln!(
-        "[corefarm-helper] listening on {local} (slots: {}, sandbox: {}, tls: {})",
+        "[corefarm-helper] listening on {local} (slots: {}, sandbox: {}, network: {}, tls: {})",
         cfg.slots,
         if sandbox { "yes" } else { "no" },
+        if cfg.allow_network { "on request" } else { "isolated" },
         if tls.is_some() { "yes" } else { "no" },
     );
     if !local.ip().is_loopback() && tls.is_none() {
@@ -437,42 +537,53 @@ fn run() -> Result<()> {
         schedule: cfg.schedule.clone(),
         max_load: cfg.max_load,
     });
-    match &cfg.coordinator {
-        Some(addr) => {
-            let tls = match &cfg.tls {
-                Some(dir) => {
-                    Some(corefarm_proto::tls::client_config(&corefarm_proto::tls::TlsFiles::in_dir(dir, "helper"))?)
-                }
-                None => None,
-            };
-            control::spawn_coordinator(
-                Arc::clone(&control),
-                control::CoordinatorLink {
-                    addr: addr.clone(),
-                    name: cfg.name.clone(),
-                    port: local.port(),
-                    advertise: cfg.advertise.clone(),
-                    info: HelperInfo {
-                        version: PROTOCOL_VERSION,
-                        platform: Platform::current(),
-                        sandbox,
-                        slots: cfg.slots as u32,
-                    },
-                    tls,
+    if cfg.coordinators.is_empty() {
+        control::spawn_monitor(Arc::clone(&control));
+    } else {
+        let tls = match &cfg.tls {
+            Some(dir) => {
+                Some(corefarm_proto::tls::client_config(&corefarm_proto::tls::TlsFiles::in_dir(dir, "helper"))?)
+            }
+            None => None,
+        };
+        control::spawn_coordinator(
+            Arc::clone(&control),
+            control::CoordinatorLink {
+                addrs: cfg.coordinators.clone(),
+                pool: cfg.pool.clone(),
+                name: cfg.name.clone(),
+                port: local.port(),
+                advertise: cfg.advertise.clone(),
+                info: HelperInfo {
+                    version: PROTOCOL_VERSION,
+                    platform: Platform::current(),
+                    sandbox,
+                    slots: cfg.slots as u32,
+                    toolchains: msvc.advertised(),
                 },
-            );
-        }
-        None => control::spawn_monitor(Arc::clone(&control)),
+                tls,
+            },
+        );
+    }
+    // Not fatal: the helper is useful without local status and pause.
+    let info = local::Info { name: cfg.name.clone(), listen: local.to_string(), sandbox };
+    match local::serve(Arc::clone(&control), info, &cfg.control) {
+        Ok(()) => eprintln!("[corefarm-helper] control endpoint: {}", cfg.control.display()),
+        Err(e) => eprintln!("[corefarm-helper] no control endpoint (status/pause/resume unavailable): {e:#}"),
     }
     let shared = Arc::new(Shared {
         control: Arc::clone(&control),
         workdir: cfg.workdir,
         compilers: Mutex::new(HashMap::new()),
+        msvc,
         sandbox,
+        netns,
+        allow_network: cfg.allow_network,
         cas,
         meta: MetaCache::new(Duration::from_secs(600), 500_000),
         timeout: cfg.timeout,
         tls,
+        transfer: Mutex::default(),
     });
     for conn in listener.incoming() {
         let s = match conn {
@@ -492,8 +603,14 @@ fn run() -> Result<()> {
     Ok(())
 }
 
+const SERVICE: corefarm_proto::service::Service = corefarm_proto::service::Service {
+    name: "corefarm-helper",
+    display_name: "corefarm helper",
+    description: "Runs compile jobs for corefarm builds on this machine's idle cores.",
+};
+
 fn main() {
-    if let Err(e) = run() {
+    if let Err(e) = corefarm_proto::service::main(&SERVICE, std::env::args().skip(1).collect(), run) {
         eprintln!("corefarm-helper: {e:#}");
         exit(1);
     }
@@ -547,11 +664,15 @@ mod tests {
             control: control::Control::new(control::Policy { slots: 1, ..Default::default() }),
             workdir: workdir.clone(),
             compilers: Mutex::new(HashMap::new()),
+            msvc: msvc::Tools::default(),
             sandbox: false,
+            netns: false,
+            allow_network: false,
             cas: Cas::open(workdir.join("cas"), 1 << 30).unwrap(),
             meta: MetaCache::new(Duration::from_secs(1), 10),
             timeout: Duration::from_secs(60),
             tls: None,
+            transfer: Mutex::default(),
         };
         if shared.compiler_info("clang").is_none() {
             eprintln!("clang not found, skipping");

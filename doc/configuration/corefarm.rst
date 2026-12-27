@@ -2,8 +2,9 @@ corefarm
 ========
 
 The client. It has two forms: a **wrapper** around one program, and ``run``,
-which intercepts programs in a whole build. ``corefarm cache`` inspects the
-result cache.
+which intercepts programs in a whole build. ``corefarm tasks`` runs the
+commands of a task file, ``corefarm cache`` inspects the result cache, and
+``corefarm cache serve`` runs a shared cache server.
 
 Wrapper
 -------
@@ -26,7 +27,11 @@ What can be distributed:
 
 * compiles (``-c`` or ``-S``) with gcc, clang and their versioned or
   cross-prefixed names (``gcc-13``, ``x86_64-linux-gnu-gcc``, ``clang++-18``),
-* programs listed in :envvar:`COREFARM_EXEC` (exec mode only).
+* compiles (``/c``) with MSVC's ``cl`` and LLVM's ``clang-cl``, one job per
+  source file (see :ref:`msvc-drivers`),
+* programs listed in ``[daemon] remote_tools`` or :envvar:`COREFARM_EXEC`
+  (exec mode only), unless their stdin is a pipe or a file: remote jobs get
+  no stdin, so such invocations run locally.
 
 Everything else, such as linking, runs locally without asking the daemon.
 If ``corefarmd`` isn't running, everything runs locally.
@@ -34,6 +39,33 @@ If ``corefarmd`` isn't running, everything runs locally.
 With the :doc:`result cache <../cache>` enabled, compiles are looked up in
 the cache first; a hit writes the stored object file and doesn't ask the
 daemon for a slot.
+
+.. _msvc-drivers:
+
+MSVC drivers
+------------
+
+.. code-block:: text
+
+   corefarm cl [cl options...]
+   corefarm clang-cl [cl options...]
+
+When ``<program>`` is ``cl``, ``cl.exe`` or ``clang-cl`` (any path, any
+case), ``corefarm`` reads the command line the way ``cl.exe`` does,
+including response files (``@file``). An invocation with ``/c`` and several
+sources becomes one job per source, run in parallel like ``/MP`` (up to
+:envvar:`COREFARM_MSVC_JOBS` at once). Each job preprocesses locally with
+your compiler and options, then compiles on a helper that has ``clang-cl``
+or exactly your ``cl.exe``. Debug info is compiled with ``/Z7`` instead of
+``/Zi``. Invocations that can't be distributed run unchanged. See
+:doc:`../examples/visual-studio` for the details and for MSBuild and CMake.
+
+Installed as the compiler
+   When the ``corefarm`` binary is started under the name ``cl.exe`` or
+   ``clang-cl.exe`` (a copy or hard link, for MSBuild's ``CLToolPath``), it
+   behaves like ``corefarm cl``. It runs the real compiler from
+   :envvar:`COREFARM_CL` (:envvar:`COREFARM_CLANG_CL`), or else the first
+   file of that name in ``PATH`` that isn't itself.
 
 ``run`` (Linux)
 ---------------
@@ -65,7 +97,8 @@ The library is embedded in the ``corefarm`` binary and extracted to
    Non-compiler programs that may run remotely in the sandbox (exec mode).
    They are intercepted too. Only list deterministic tools that read files
    and write files inside the project, and do nothing else: code generators,
-   compilers for other languages, asset converters. See
+   compilers for other languages, asset converters. Adds to
+   ``[daemon] remote_tools`` (see :ref:`remote-tools`). See
    :doc:`../examples/code-generators`.
 
 Examples:
@@ -78,12 +111,66 @@ Examples:
    $ corefarm run --intercept g++,clang++ -- make -j64        # only C++ compiles
    $ corefarm run --exec protoc,flatc -- make -j64            # plus code generators
 
+When the command ends, ``run`` prints a short summary on stderr:
+
+.. code-block:: text
+
+   [corefarm] build finished in 41.3 s: 812 jobs (640 remote, 120 local, 40 cached, 12 fallback), cache hits 5 %; 37 other commands ran locally
+   [corefarm] top fallback reasons: 9x job used /opt/sdk/include/x.h, which is not exported (add --export to allow it); 3x 10.0.0.12:7700: connection refused
+
+* *remote*: ran on a helper; *local*: ran on one of ``corefarmd``'s local
+  slots; *cached*: answered by the :doc:`result cache <../cache>`;
+  *fallback*: tried the farm, then ran locally (the reason is shown; also
+  when ``corefarmd`` isn't running).
+* *other commands*: intercepted programs that can't be distributed, such as
+  link steps and compiler probes. They don't count as jobs.
+* The cache hit rate is cached jobs divided by all jobs.
+
+Every wrapper started by the build appends one line to a temporary file
+that ``run`` reads at the end, so the summary covers exactly this build,
+even when several builds share one daemon or the daemon isn't running. Set
+:envvar:`COREFARM_SUMMARY` to ``0`` to turn it off.
+
+.. _remote-tools:
+
+Remote tools (allow list)
+~~~~~~~~~~~~~~~~~~~~~~~~~
+
+Compilers are always routed. Every other program runs locally unless it is
+on the allow list: ``[daemon] remote_tools`` in the :doc:`configuration file
+<config-file>`, plus ``--exec`` and :envvar:`COREFARM_EXEC`. A team can keep
+the list in ``/etc/corefarm/config.toml`` once, instead of on every command
+line:
+
+.. code-block:: toml
+
+   [daemon]
+   remote_tools = ["protoc", "flatc", "glslc", "glslangValidator"]
+
+``corefarm run`` intercepts the listed programs (by file name, wherever they
+are found) and sends them to ``corefarmd``, which runs them on a helper with
+a sandbox, on a local slot, or, when nothing else works, locally. Programs
+that aren't listed are not intercepted at all.
+
+A listed program still runs locally when its stdin is a pipe or a file
+(``gen < schema.txt``, ``cat x | gen``), because remote jobs get no stdin.
+
 Limits:
 
 * Statically linked build tools (rare) bypass ``LD_PRELOAD``. Use the wrapper
   for those.
 * Interception happens inside the build tool's processes. Programs started
   with a cleared environment (``env -i``) are not intercepted.
+
+``tasks``
+---------
+
+.. code-block:: text
+
+   corefarm tasks FILE [-j N] [--keep-going]
+
+Runs the commands described in a TOML task file, in dependency order and in
+parallel, each through ``corefarmd``. See :doc:`../tasks`.
 
 ``cache``
 ---------
@@ -102,10 +189,81 @@ Shows (``stats``, the default) or empties (``clear``) the
    enabled:   yes
    entries:   1834
    size:      412.7 MiB of 5120 MiB
+   hits:      5210 local, 1834 shared
+   misses:    402
+   shared:    https://cache.example.com:7710 (read-only)
+   uploads:   0
+   errors:    0 (shared cache unreachable or refused)
    $ corefarm cache clear
    cleared /home/me/.cache/corefarm/results
 
 Both work while the cache is switched off, on the directory it would use.
+``clear`` also resets the counters.
+
+.. _cache-serve:
+
+``cache serve``
+---------------
+
+.. program:: corefarm cache serve
+
+.. code-block:: text
+
+   corefarm cache serve --listen ADDR --dir DIR [OPTIONS]
+
+Runs a :ref:`shared cache server <shared-cache>`. It speaks a small subset
+of HTTP/1.1, so it can sit behind a reverse proxy:
+
+.. list-table::
+   :header-rows: 1
+   :widths: 30 70
+
+   * - Request
+     - Answer
+   * - ``GET /v1/<key>``
+     - ``200`` with the entry, ``404`` if it isn't stored
+   * - ``HEAD /v1/<key>``
+     - the same without the body
+   * - ``PUT /v1/<key>``
+     - ``201`` when stored; needs a write token and ``Content-Length``
+   * - ``GET /health``
+     - ``200``, without a token, for monitoring
+
+``<key>`` is 64 lowercase hex digits; anything else is answered with ``400``.
+Missing or unknown tokens get ``401``, a read token used for an upload
+``403``, entries larger than 1 GiB or than ``--max-size`` ``413``. The server
+logs one line per request on stderr.
+
+.. option:: --listen ADDR
+
+   Address and port to listen on, for example ``0.0.0.0:7710``. Required.
+
+.. option:: --dir DIR
+
+   Directory for the entries; created if missing. Required. Don't share it
+   with a client's local cache.
+
+.. option:: --max-size MB
+
+   Size limit. Beyond it, the least recently used entries (by last
+   download or upload) are removed. Default: 5120.
+
+.. option:: --tls DIR
+
+   Serve HTTPS with ``DIR/helper.pem`` and ``DIR/helper.key`` (from
+   ``corefarmd gen-certs``). Clients verify the server against the farm CA
+   and present no certificate.
+
+.. option:: --read-token-file FILE
+
+   Tokens that may download, one per line (``#`` comments allowed). Without
+   it, anybody who can connect may download. Write tokens may always
+   download.
+
+.. option:: --write-token-file FILE
+
+   Tokens that may upload (and download), one per line. Without it, nobody
+   can upload.
 
 Options
 -------
@@ -129,9 +287,15 @@ See :doc:`environment`. The important ones:
 * :envvar:`COREFARM_VERBOSE`: explain why jobs run locally,
 * :envvar:`COREFARM_EXEC`, :envvar:`COREFARM_NO_EXEC`: control exec mode,
 * :envvar:`COREFARM_CACHE`, :envvar:`COREFARM_CACHE_DIR`,
-  :envvar:`COREFARM_CACHE_SIZE`: the result cache.
+  :envvar:`COREFARM_CACHE_SIZE`: the result cache,
+* :envvar:`COREFARM_CACHE_REMOTE`, :envvar:`COREFARM_CACHE_TOKEN`,
+  :envvar:`COREFARM_CACHE_REMOTE_READ_ONLY`,
+  :envvar:`COREFARM_CACHE_REMOTE_CA`: the shared cache.
+* :envvar:`COREFARM_MSVC_CLANG_CL`, :envvar:`COREFARM_MSVC_PCH`,
+  :envvar:`COREFARM_MSVC_ZI`, :envvar:`COREFARM_MSVC_JOBS`,
+  :envvar:`COREFARM_CL`, :envvar:`COREFARM_CLANG_CL`: MSVC compiles.
 
-``corefarm`` reads the ``[cache]`` section and ``[daemon] socket`` of the
-:doc:`configuration file <config-file>`, and ignores the file if it is
-broken, so it never breaks a build. If ``corefarmd`` runs with a
+``corefarm`` reads the ``[cache]`` section and ``[daemon] socket``,
+``remote_tools`` and ``tls`` of the :doc:`configuration file <config-file>`,
+and ignores the file if it is broken, so it never breaks a build. If ``corefarmd`` runs with a
 ``--socket`` option instead, set :envvar:`COREFARM_SOCKET` for your builds.

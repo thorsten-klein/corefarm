@@ -47,13 +47,7 @@ fn provider() -> Arc<rustls::crypto::CryptoProvider> {
 }
 
 fn load(files: &TlsFiles) -> Result<(RootCertStore, Vec<CertificateDer<'static>>, PrivateKeyDer<'static>)> {
-    let mut roots = RootCertStore::empty();
-    for cert in CertificateDer::pem_file_iter(&files.ca).with_context(|| format!("read {}", files.ca.display()))? {
-        roots.add(cert.context("parse CA certificate")?).context("add CA certificate")?;
-    }
-    if roots.is_empty() {
-        bail!("no certificate in {}", files.ca.display());
-    }
+    let roots = load_roots(&files.ca)?;
     let certs = CertificateDer::pem_file_iter(&files.cert)
         .with_context(|| format!("read {}", files.cert.display()))?
         .collect::<Result<Vec<_>, _>>()
@@ -81,6 +75,44 @@ pub fn client_config(files: &TlsFiles) -> Result<Arc<ClientConfig>> {
         .with_root_certificates(roots)
         .with_client_auth_cert(certs, key)
         .context("client certificate")?;
+    Ok(Arc::new(config))
+}
+
+fn load_roots(ca: &Path) -> Result<RootCertStore> {
+    let mut roots = RootCertStore::empty();
+    for cert in CertificateDer::pem_file_iter(ca).with_context(|| format!("read {}", ca.display()))? {
+        roots.add(cert.context("parse CA certificate")?).context("add CA certificate")?;
+    }
+    if roots.is_empty() {
+        bail!("no certificate in {}", ca.display());
+    }
+    Ok(roots)
+}
+
+/// Server that authenticates itself only; clients prove who they are some
+/// other way (the shared result cache uses bearer tokens), so developers
+/// need no certificate of their own.
+pub fn server_config_no_client_auth(cert: &Path, key: &Path) -> Result<Arc<ServerConfig>> {
+    let certs = CertificateDer::pem_file_iter(cert)
+        .with_context(|| format!("read {}", cert.display()))?
+        .collect::<Result<Vec<_>, _>>()
+        .context("parse certificate")?;
+    let key = PrivateKeyDer::from_pem_file(key).with_context(|| format!("read {}", key.display()))?;
+    let config = ServerConfig::builder_with_provider(provider())
+        .with_safe_default_protocol_versions()?
+        .with_no_client_auth()
+        .with_single_cert(certs, key)
+        .context("server certificate")?;
+    Ok(Arc::new(config))
+}
+
+/// Client of a [`server_config_no_client_auth`] server: verifies the server
+/// against `ca`, presents no certificate.
+pub fn client_config_no_client_auth(ca: &Path) -> Result<Arc<ClientConfig>> {
+    let config = ClientConfig::builder_with_provider(provider())
+        .with_safe_default_protocol_versions()?
+        .with_root_certificates(load_roots(ca)?)
+        .with_no_client_auth();
     Ok(Arc::new(config))
 }
 
