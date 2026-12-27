@@ -105,6 +105,7 @@ optional; a real file usually needs a handful.
    speculate = true                            # also run late remote jobs locally
    straggler_secs = 30                         # late after max(this, 4 x median)
    retry_failed_locally = true                 # rerun remote failures locally
+   toolchain_match = "version"                 # or "exact"
 
    [helper]
    listen = "0.0.0.0:7700"                     # default: 127.0.0.1:7700
@@ -123,6 +124,8 @@ optional; a real file usually needs a handful.
    allow_network = false                       # grant network access on request
    clang_cl = "/usr/bin/clang-cl-18"           # default: search PATH; "none" to disable
    cl = "none"                                 # default: cl.exe from PATH (Windows)
+   toolchains = ["/opt/sdk-1.0/bin/arm-none-eabi-gcc", "~/sdk-1.1/bin/arm-none-eabi-gcc"]
+   toolchain_dirs = ["/opt", "~/sdks"]         # default: none (PATH is always searched)
 
    [cache]
    enabled = true                              # default: false
@@ -198,6 +201,10 @@ Reference
        helpers in exec mode; all other programs run locally. Same as
        :option:`corefarm run --exec`, which adds to this list. See
        :ref:`remote-tools`.
+   * - ``toolchain_match``
+     - string
+     - :option:`corefarmd --toolchain-match`: ``"version"`` (default) or
+       ``"exact"``
 
 ``[helper]``
 ~~~~~~~~~~~~
@@ -258,6 +265,13 @@ Reference
    * - ``cl``
      - string
      - :option:`corefarm-helper --cl`
+   * - ``toolchains``
+     - list of strings
+     - :option:`corefarm-helper --toolchain`, one GCC driver per entry; ``~``
+       is the home directory
+   * - ``toolchain_dirs``
+     - list of strings
+     - :option:`corefarm-helper --toolchain-dir`, one directory per entry
 
 ``[cache]``
 ~~~~~~~~~~~
