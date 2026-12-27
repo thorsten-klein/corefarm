@@ -10,6 +10,7 @@ use std::thread;
 use std::time::{Duration, Instant};
 
 use anyhow::{Context, Result, bail};
+use corefarm_proto::failover::{self, RECHECK_PRIMARY};
 use corefarm_proto::{
     Conn, CoordReply, CoordRequest, HelperInfo, HelperStatus, PROTOCOL_VERSION, read_frame, write_frame,
 };
@@ -412,7 +413,9 @@ pub fn spawn_monitor(control: Arc<Control>) {
 
 /// How to reach and register with the coordinator.
 pub struct CoordinatorLink {
-    pub addr: String,
+    /// Tried in order; see [`failover`].
+    pub addrs: Vec<String>,
+    pub pool: Option<String>,
     pub name: String,
     pub port: u16,
     pub advertise: Option<String>,
@@ -420,19 +423,21 @@ pub struct CoordinatorLink {
     pub tls: Option<Arc<rustls::ClientConfig>>,
 }
 
-/// Keeps a connection to the coordinator, reporting status every [`TICK`]
-/// and applying the settings it sends back. Reconnects on errors.
+/// Keeps a connection to the first coordinator that answers, reporting
+/// status every [`TICK`] and applying the settings it sends back.
+/// Reconnects on errors; while none answers, the last settings stay.
 pub fn spawn_coordinator(control: Arc<Control>, link: CoordinatorLink) {
-    control.set_link(&link.addr, false, None);
+    control.set_link(&link.addrs.join(","), false, None);
     thread::spawn(move || {
         let mut logged = false;
         loop {
             match session(&control, &link, &mut logged) {
-                Ok(()) => {}
+                // Back from a standby: try the first coordinator right away.
+                Ok(()) => continue,
                 Err(e) => {
-                    control.set_link(&link.addr, false, Some(format!("{e:#}")));
+                    control.set_link(&link.addrs.join(","), false, Some(format!("{e:#}")));
                     if !logged {
-                        eprintln!("[corefarm-helper] coordinator {}: {e:#}", link.addr);
+                        eprintln!("[corefarm-helper] coordinator: {e:#}");
                         logged = true;
                     }
                     control.tick();
@@ -454,27 +459,38 @@ fn connect(addr: &str, tls: &Option<Arc<rustls::ClientConfig>>) -> Result<Box<dy
     })
 }
 
-fn session(control: &Control, link: &CoordinatorLink, logged: &mut bool) -> Result<()> {
-    let mut c = connect(&link.addr, &link.tls)?;
+fn register(addr: &str, link: &CoordinatorLink) -> Result<Box<dyn Conn>> {
+    let mut c = connect(addr, &link.tls)?;
     write_frame(
         &mut c,
-        &CoordRequest::HelperHello {
+        &CoordRequest::HelperRegister {
             version: PROTOCOL_VERSION,
             name: link.name.clone(),
             port: link.port,
             advertise: link.advertise.clone(),
             info: link.info.clone(),
+            pool: link.pool.clone(),
         },
     )?;
     match read_frame(&mut c)? {
-        CoordReply::Welcome => {}
+        CoordReply::Welcome => Ok(c),
         CoordReply::Rejected(why) => bail!("rejected: {why}"),
         other => bail!("unexpected reply {other:?}"),
     }
-    eprintln!("[corefarm-helper] registered with coordinator {} as {}", link.addr, link.name);
-    control.set_link(&link.addr, true, None);
+}
+
+/// Returns `Ok` after [`RECHECK_PRIMARY`] on a standby coordinator.
+fn session(control: &Control, link: &CoordinatorLink, logged: &mut bool) -> Result<()> {
+    let (idx, mut c) = failover::first_reachable(&link.addrs, |a| register(a, link))?;
+    let standby = if idx > 0 { " (standby)" } else { "" };
+    eprintln!("[corefarm-helper] registered with coordinator {}{standby} as {}", link.addrs[idx], link.name);
+    control.set_link(&link.addrs[idx], true, None);
     *logged = false;
+    let since = Instant::now();
     loop {
+        if idx > 0 && since.elapsed() >= RECHECK_PRIMARY {
+            return Ok(());
+        }
         write_frame(&mut c, &CoordRequest::HelperStatus(control.tick()))?;
         match read_frame(&mut c)? {
             CoordReply::HelperSettings { enabled, slots } => {

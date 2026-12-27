@@ -72,6 +72,7 @@ Environment variables
    Used by ``corefarm``. CA certificate that signed an ``https`` shared
    cache server's certificate. Overrides ``[cache] remote_ca``. Default:
    ``ca.pem`` in the ``[daemon] tls`` directory.
+
 .. envvar:: COREFARM_MSVC_CLANG_CL
 
    Used by ``corefarm``. Set to ``0`` to compile ``cl.exe`` jobs only on
@@ -104,6 +105,11 @@ Environment variables
    Used by ``corefarm`` when it runs as ``clang-cl.exe``. The real
    ``clang-cl``. Default: as for :envvar:`COREFARM_CL`.
 
+.. envvar:: COREFARM_SUMMARY
+
+   Used by ``corefarm run``. Set to ``0`` to skip the build summary printed
+   when the command ends.
+
 .. envvar:: COREFARM_CONFIG
 
    Used by all programs. The :doc:`configuration file <config-file>` to read.
@@ -133,5 +139,28 @@ These are set by corefarm itself. Don't set them by hand.
 ``COREFARM_LABEL``
    Set by ``corefarm tasks``: the task id, used as the job's name in the
    ``corefarmd`` log and the coordinator.
+
+``COREFARM_SUMMARY_FILE``
+   Where the wrappers of one ``corefarm run`` record their jobs for the
+   build summary.
+
+Autoscale commands
+------------------
+
+The coordinator's ``scale_up`` and ``scale_down`` commands get these; see
+:ref:`autoscale`.
+
+``COREFARM_ACTION``
+   ``scale_up`` or ``scale_down``.
+
+``COREFARM_POOL``
+   The pool that needs slots, or the idle helper's pool.
+
+``COREFARM_WANTED_SLOTS``, ``COREFARM_DEMAND``, ``COREFARM_OFFERED`` (``scale_up``)
+   How many more slots the pool needs (demand minus offered), the jobs its
+   initiators could run on helpers, and the slots it offers now.
+
+``COREFARM_HELPER``, ``COREFARM_HELPER_ADDR`` (``scale_down``)
+   Name and address of the idle helper.
 
 None of the ``COREFARM_*`` variables are passed to sandboxed jobs.

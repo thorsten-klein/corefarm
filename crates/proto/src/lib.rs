@@ -29,6 +29,7 @@ use serde::{Deserialize, Serialize, de::DeserializeOwned};
 
 pub mod chunk;
 pub mod config;
+pub mod failover;
 pub mod msvc;
 #[cfg(feature = "service")]
 pub mod service;
@@ -349,6 +350,11 @@ pub enum StubMsg {
         modes: Modes,
         need: msvc::ToolchainNeed,
     },
+    /// Sent before closing the connection after a job ran on a local slot,
+    /// so the daemon can report whether it succeeded.
+    LocalDone {
+        exit_code: i32,
+    },
 }
 
 /// Messages from `corefarmd` to `corefarm`.
@@ -387,12 +393,21 @@ pub enum HelperReply {
 #[derive(Serialize, Deserialize, Debug, Clone, PartialEq)]
 pub enum JobOutcome {
     Local,
-    Remote { helper: String, mode: Mode },
+    Remote {
+        helper: String,
+        mode: Mode,
+    },
     Cached,
     Fallback(String),
+    /// A remote attempt on `helper` failed; the job then ran locally.
+    FallbackFrom {
+        helper: String,
+        reason: String,
+    },
 }
 
-/// One finished job, reported by `corefarmd` to the coordinator.
+/// One finished job, reported by `corefarmd` to the coordinator (protocol 3;
+/// still decoded by the coordinator, see [`JobReport`]).
 #[derive(Serialize, Deserialize, Debug, Clone, PartialEq)]
 pub struct JobRecord {
     pub label: String,
@@ -402,6 +417,46 @@ pub struct JobRecord {
     pub served_bytes: u64,
     /// Seconds since the Unix epoch, when the job finished.
     pub finished: u64,
+}
+
+/// One finished job with what the build monitor's timeline needs.
+#[derive(Serialize, Deserialize, Debug, Clone, PartialEq)]
+pub struct JobReport {
+    pub label: String,
+    pub outcome: JobOutcome,
+    /// Milliseconds since the Unix epoch, when the job got its slot.
+    pub started_ms: u64,
+    pub millis: u64,
+    /// File content served to the helper (exec mode).
+    pub served_bytes: u64,
+    /// Slot index on the machine that ran the job: a local slot of the
+    /// initiator, or a slot of the helper in `outcome`. `None` for cache hits.
+    pub lane: Option<u32>,
+    /// Exit code 0. Local jobs whose wrapper didn't say count as successful.
+    pub success: bool,
+}
+
+impl JobReport {
+    /// Seconds since the Unix epoch, when the job finished.
+    pub fn finished(&self) -> u64 {
+        (self.started_ms + self.millis) / 1000
+    }
+}
+
+/// How much work an initiator would like to give to helpers right now.
+#[derive(Serialize, Deserialize, Debug, Clone, Copy, Default, PartialEq, Eq)]
+pub struct Demand {
+    /// Jobs running on helpers.
+    pub remote: u32,
+    /// Jobs waiting for a helper slot, or running locally beyond the local
+    /// slots because no helper could take them.
+    pub waiting: u32,
+}
+
+impl Demand {
+    pub fn total(&self) -> u32 {
+        self.remote + self.waiting
+    }
 }
 
 /// What a helper reports about itself every few seconds.
@@ -451,6 +506,31 @@ pub enum CoordRequest {
     /// Asks for the current helper list, delivering finished jobs.
     DaemonPoll {
         reports: Vec<JobRecord>,
+    },
+    // Protocol 4. Appended so the hellos above keep their encoding and older
+    // peers still get a readable version error.
+    /// `HelperHello` with the helper's pool (`None`: `default`).
+    HelperRegister {
+        version: u32,
+        name: String,
+        port: u16,
+        advertise: Option<String>,
+        info: HelperInfo,
+        pool: Option<String>,
+    },
+    /// `DaemonHello` with the initiator's pool, priority and local slots.
+    DaemonRegister {
+        version: u32,
+        name: String,
+        pool: Option<String>,
+        priority: Option<u32>,
+        local_slots: u32,
+    },
+    /// Replaces `DaemonPoll`: finished jobs plus current demand. Answered
+    /// with `Helpers`, whose `max_remote` is this initiator's fair share.
+    DaemonReport {
+        reports: Vec<JobReport>,
+        demand: Demand,
     },
 }
 

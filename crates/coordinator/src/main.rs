@@ -3,49 +3,66 @@
 //! - Helpers register (`corefarm-helper --coordinator ADDR`) and report their
 //!   status every few seconds; the coordinator answers with their settings
 //!   (enabled, donated slots), which can be changed at runtime in the web UI.
-//! - Initiators (`corefarmd --coordinator ADDR`) get the list of usable
-//!   helpers instead of a static `--helper` list, and report finished jobs,
-//!   which the UI shows as builds and a job log.
-//! - The web UI and its JSON API listen on loopback by default.
+//! - Initiators (`corefarmd --coordinator ADDR`) get the usable helpers of
+//!   their pool and their fair share of them, and report finished jobs and
+//!   demand, which the UI shows as builds, a timeline and statistics.
+//! - The web UI and its JSON API listen on loopback by default and can
+//!   require a login (`--users`).
 
+mod api;
+mod auth;
+mod autoscale;
+mod fairshare;
+mod history;
 mod http;
 mod state;
 
+use std::io::BufRead;
 use std::net::{SocketAddr, TcpListener, TcpStream};
 use std::path::{Path, PathBuf};
 use std::process::exit;
 use std::sync::{Arc, Mutex};
 use std::thread;
-use std::time::Duration;
+use std::time::{Duration, Instant};
 
 use anyhow::{Context, Result, bail};
-use corefarm_proto::{Conn, CoordReply, CoordRequest, PROTOCOL_VERSION, read_frame, write_frame};
-use serde::Deserialize;
+use corefarm_proto::{Conn, CoordReply, CoordRequest, HelperInfo, PROTOCOL_VERSION, read_frame, write_frame};
 
-use crate::http::{Request, Response};
-use crate::state::{HelperSettings, State};
+use crate::auth::{Sessions, Users};
+use crate::autoscale::{Autoscaler, ScaleConfig};
+use crate::state::{InitiatorHello, State};
 
 const USAGE: &str = "\
 usage: corefarm-coordinator [OPTIONS]
+       corefarm-coordinator hash-password      (reads the password from stdin)
+       corefarm-coordinator gen-token NAME [admin|viewer]
 
-  --listen ADDR    address for helpers and initiators (default: 0.0.0.0:7690)
-  --ui ADDR        web UI and JSON API (default: 127.0.0.1:7680); has no login, keep it on
-                   loopback or behind a reverse proxy with authentication
-  --tls DIR        require mutual TLS on --listen; uses DIR/ca.pem, DIR/helper.pem, DIR/helper.key
-  --state FILE     where settings made in the UI are kept
-                   (default: ~/.local/state/corefarm/coordinator.json)
-  --config FILE    config file ([coordinator] section); options override it
-  --service        run as a Windows service (set by `corefarm-coordinator service install`)
-  -h, --help       show this help
-  -V, --version    show the version";
+  --listen ADDR      address for helpers and initiators (default: 0.0.0.0:7690)
+  --ui ADDR          web UI and JSON API (default: 127.0.0.1:7680); without --users it has no
+                     login, so keep it on loopback or behind a reverse proxy with authentication
+  --users FILE       require a login for the UI and API; users and API tokens are in FILE
+  --tls DIR          require mutual TLS on --listen; uses DIR/ca.pem, DIR/helper.pem, DIR/helper.key
+  --state FILE       where settings made in the UI are kept; history, utilization and audit
+                     log are kept next to it (default: ~/.local/state/corefarm/coordinator.json)
+  --scale-up CMD     run CMD when demand exceeds the offered slots (see [coordinator] scale_*)
+  --scale-down CMD   run CMD for a helper that has been idle
+  --config FILE      config file ([coordinator] section); options override it
+  --service          run as a Windows service (set by `corefarm-coordinator service install`)
+  -h, --help         show this help
+  -V, --version      show the version";
 
-const UI_HTML: &str = include_str!("ui.html");
+/// How often background work (autoscaling) runs; utilization is sampled
+/// every second round.
+const HOUSEKEEPING: Duration = Duration::from_secs(5);
 
 struct Config {
     listen: String,
     ui: String,
     tls: Option<PathBuf>,
     state: PathBuf,
+    users: Option<PathBuf>,
+    history_jobs: usize,
+    scale: ScaleConfig,
 }
 
 fn default_state_file() -> PathBuf {
@@ -66,11 +83,21 @@ fn parse_args(args: Vec<String>) -> Result<Config> {
         None => corefarm_proto::config::Config::load_strict()?,
     }
     .coordinator;
+    let secs = Duration::from_secs;
     let mut cfg = Config {
         listen: file.listen.unwrap_or_else(|| "0.0.0.0:7690".into()),
         ui: file.ui.unwrap_or_else(|| "127.0.0.1:7680".into()),
         tls: file.tls,
         state: file.state.unwrap_or_else(default_state_file),
+        users: file.users,
+        history_jobs: file.history_jobs.unwrap_or(state::DEFAULT_HISTORY_JOBS),
+        scale: ScaleConfig {
+            up: file.scale_up,
+            down: file.scale_down,
+            up_after: secs(file.scale_up_after_secs.unwrap_or(60)),
+            idle_after: secs(file.scale_down_idle_mins.unwrap_or(15) * 60),
+            interval: secs(file.scale_interval_secs.unwrap_or(120)),
+        },
     };
     let mut it = args.into_iter();
     while let Some(a) = it.next() {
@@ -80,6 +107,9 @@ fn parse_args(args: Vec<String>) -> Result<Config> {
             "--ui" => cfg.ui = value()?,
             "--tls" => cfg.tls = Some(value()?.into()),
             "--state" => cfg.state = value()?.into(),
+            "--users" => cfg.users = Some(value()?.into()),
+            "--scale-up" => cfg.scale.up = Some(value()?),
+            "--scale-down" => cfg.scale.down = Some(value()?),
             "--config" => {
                 value()?;
             }
@@ -97,13 +127,43 @@ fn parse_args(args: Vec<String>) -> Result<Config> {
     Ok(cfg)
 }
 
-struct Coordinator {
+pub struct Coordinator {
     state: Mutex<State>,
     state_file: PathBuf,
     tls: Option<Arc<rustls::ServerConfig>>,
+    /// `None`: no login.
+    users: Option<Users>,
+    sessions: Sessions,
+    autoscaler: Mutex<Autoscaler>,
+}
+
+/// A helper's registration, from either hello.
+struct HelperJoin {
+    version: u32,
+    name: String,
+    port: u16,
+    advertise: Option<String>,
+    info: HelperInfo,
+    pool: Option<String>,
+}
+
+fn version_error(version: u32) -> Option<String> {
+    (version != PROTOCOL_VERSION)
+        .then(|| format!("protocol version {version} not supported (coordinator speaks {PROTOCOL_VERSION})"))
 }
 
 impl Coordinator {
+    fn new(state: State, state_file: PathBuf, users: Option<Users>, scale: ScaleConfig) -> Self {
+        Coordinator {
+            state: Mutex::new(state),
+            state_file,
+            tls: None,
+            users,
+            sessions: Sessions::default(),
+            autoscaler: Mutex::new(Autoscaler::new(scale)),
+        }
+    }
+
     fn save(&self, st: &State) {
         if let Err(e) = state::save_persisted(&self.state_file, &st.persisted) {
             eprintln!("[coordinator] cannot save settings: {e:#}");
@@ -121,51 +181,79 @@ impl Coordinator {
         };
         match read_frame(&mut conn)? {
             CoordRequest::HelperHello { version, name, port, advertise, info } => {
-                if version != PROTOCOL_VERSION {
-                    let why =
-                        format!("protocol version {version} not supported (coordinator speaks {PROTOCOL_VERSION})");
-                    return write_frame(&mut conn, &CoordReply::Rejected(why));
-                }
-                let addr = advertise.unwrap_or_else(|| SocketAddr::new(peer.ip(), port).to_string());
-                eprintln!(
-                    "[coordinator] helper {name} at {addr}: {}/{}, sandbox: {}, slots: {}",
-                    info.platform.os,
-                    info.platform.arch,
-                    if info.sandbox { "yes" } else { "no" },
-                    info.slots
-                );
-                {
-                    let mut st = self.state.lock().unwrap();
-                    if let Some(other) = st.name_taken(&name, &addr) {
-                        drop(st);
-                        let why = format!("helper name {name} is already used by {other} (pick another with --name)");
-                        eprintln!("[coordinator] rejected helper at {addr}: {why}");
-                        return write_frame(&mut conn, &CoordReply::Rejected(why));
-                    }
-                    st.helper_connected(&name, addr, info);
-                }
-                write_frame(&mut conn, &CoordReply::Welcome)?;
-                let r = self.helper_loop(&name, &mut *conn);
-                self.state.lock().unwrap().helper_disconnected(&name);
-                eprintln!("[coordinator] helper {name} disconnected");
-                r
+                let join = HelperJoin { version, name, port, advertise, info, pool: None };
+                self.serve_helper(&mut *conn, peer, join)
+            }
+            CoordRequest::HelperRegister { version, name, port, advertise, info, pool } => {
+                let join = HelperJoin { version, name, port, advertise, info, pool };
+                self.serve_helper(&mut *conn, peer, join)
             }
             CoordRequest::DaemonHello { version, name } => {
-                if version != PROTOCOL_VERSION {
-                    let why =
-                        format!("protocol version {version} not supported (coordinator speaks {PROTOCOL_VERSION})");
-                    return write_frame(&mut conn, &CoordReply::Rejected(why));
-                }
-                eprintln!("[coordinator] initiator {name} connected from {}", peer.ip());
-                self.state.lock().unwrap().initiator_connected(&name);
-                write_frame(&mut conn, &CoordReply::Welcome)?;
-                let r = self.daemon_loop(&name, &mut *conn);
-                self.state.lock().unwrap().initiator_disconnected(&name);
-                eprintln!("[coordinator] initiator {name} disconnected");
-                r
+                let hello = InitiatorHello { pool: None, priority: None, local_slots: 0 };
+                self.serve_daemon(&mut *conn, peer, version, &name, hello)
+            }
+            CoordRequest::DaemonRegister { version, name, pool, priority, local_slots } => {
+                let hello = InitiatorHello { pool, priority, local_slots };
+                self.serve_daemon(&mut *conn, peer, version, &name, hello)
             }
             other => bail!("expected a hello from {peer}, got {other:?}"),
         }
+    }
+
+    fn serve_helper(&self, conn: &mut dyn Conn, peer: SocketAddr, j: HelperJoin) -> Result<()> {
+        if let Some(why) = version_error(j.version) {
+            return write_frame(conn, &CoordReply::Rejected(why));
+        }
+        let addr = j.advertise.unwrap_or_else(|| SocketAddr::new(peer.ip(), j.port).to_string());
+        let name = j.name;
+        eprintln!(
+            "[coordinator] helper {name} at {addr}: {}/{}, sandbox: {}, slots: {}, pool: {}",
+            j.info.platform.os,
+            j.info.platform.arch,
+            if j.info.sandbox { "yes" } else { "no" },
+            j.info.slots,
+            j.pool.as_deref().unwrap_or(state::DEFAULT_POOL),
+        );
+        let id = {
+            let mut st = self.state.lock().unwrap();
+            if let Some(other) = st.name_taken(&name, &addr) {
+                drop(st);
+                let why = format!("helper name {name} is already used by {other} (pick another with --name)");
+                eprintln!("[coordinator] rejected helper at {addr}: {why}");
+                return write_frame(conn, &CoordReply::Rejected(why));
+            }
+            st.helper_connected(&name, addr, j.info, j.pool)
+        };
+        write_frame(conn, &CoordReply::Welcome)?;
+        let r = self.helper_loop(&name, conn);
+        self.state.lock().unwrap().helper_disconnected(&name, id);
+        eprintln!("[coordinator] helper {name} disconnected");
+        r
+    }
+
+    fn serve_daemon(
+        &self,
+        conn: &mut dyn Conn,
+        peer: SocketAddr,
+        version: u32,
+        name: &str,
+        hello: InitiatorHello,
+    ) -> Result<()> {
+        if let Some(why) = version_error(version) {
+            return write_frame(conn, &CoordReply::Rejected(why));
+        }
+        eprintln!(
+            "[coordinator] initiator {name} connected from {} (pool: {}, priority: {})",
+            peer.ip(),
+            hello.pool.as_deref().unwrap_or(state::DEFAULT_POOL),
+            hello.priority.unwrap_or(1)
+        );
+        let id = self.state.lock().unwrap().initiator_connected(name, hello);
+        write_frame(conn, &CoordReply::Welcome)?;
+        let r = self.daemon_loop(name, conn);
+        self.state.lock().unwrap().initiator_disconnected(name, id);
+        eprintln!("[coordinator] initiator {name} disconnected");
+        r
     }
 
     fn helper_loop(&self, name: &str, conn: &mut dyn Conn) -> Result<()> {
@@ -182,179 +270,104 @@ impl Coordinator {
 
     fn daemon_loop(&self, name: &str, conn: &mut dyn Conn) -> Result<()> {
         loop {
-            match read_frame(conn)? {
+            let (reports, demand) = match read_frame(conn)? {
+                CoordRequest::DaemonReport { reports, demand } => (reports, demand),
                 CoordRequest::DaemonPoll { reports } => {
-                    let reply = {
-                        let mut st = self.state.lock().unwrap();
-                        st.initiator_seen(name);
-                        st.record(name, reports);
-                        CoordReply::Helpers {
-                            helpers: st.offered(),
-                            max_remote: st.persisted.settings.max_remote_per_initiator,
-                        }
-                    };
-                    write_frame(conn, &reply)?;
+                    (reports.into_iter().map(state::from_record).collect(), Default::default())
                 }
                 other => bail!("unexpected message from initiator {name}: {other:?}"),
-            }
+            };
+            let reply = {
+                let mut st = self.state.lock().unwrap();
+                st.initiator_seen(name, demand);
+                st.record(name, reports);
+                CoordReply::Helpers { helpers: st.offered_to(name), max_remote: st.max_remote_for(name) }
+            };
+            write_frame(conn, &reply)?;
         }
     }
 
-    fn handle_http(&self, req: &Request) -> Response {
-        match (req.method.as_str(), req.path.as_str()) {
-            ("GET", "/") | ("GET", "/index.html") => Response::html(UI_HTML),
-            ("GET", "/api/state") => Response::json(&self.state.lock().unwrap().snapshot()),
-            ("POST", path) => {
-                // A custom header can't be sent cross-site without a CORS
-                // preflight, which this server never approves.
-                if req.header("x-corefarm") != Some("1") {
-                    return Response::error(403, "missing X-Corefarm header");
-                }
-                if let Some(name) = path.strip_prefix("/api/helpers/") {
-                    self.update_helper(&percent_decode(name), &req.body)
-                } else if path == "/api/settings" {
-                    self.update_settings(&req.body)
-                } else {
-                    Response::error(404, "not found")
-                }
+    /// Autoscaling every round, utilization samples every second round.
+    fn housekeeping(self: &Arc<Self>) {
+        let mut round = 0u64;
+        loop {
+            thread::sleep(HOUSEKEEPING);
+            round += 1;
+            if round % 2 == 0 {
+                self.state.lock().unwrap().sample_utilization();
             }
-            ("GET", _) => Response::error(404, "not found"),
-            _ => Response::error(405, "method not allowed"),
+            self.autoscale();
         }
     }
 
-    fn update_helper(&self, name: &str, body: &[u8]) -> Response {
-        #[derive(Deserialize)]
-        #[serde(deny_unknown_fields)]
-        struct Update {
-            enabled: Option<bool>,
-            /// `null` clears the override.
-            #[serde(default, with = "double_option")]
-            slots: Option<Option<u32>>,
+    fn autoscale(self: &Arc<Self>) {
+        let mut scaler = self.autoscaler.lock().unwrap();
+        if !scaler.cfg.enabled() {
+            return;
         }
-        let u: Update = match serde_json::from_slice(body) {
-            Ok(u) => u,
-            Err(e) => return Response::error(400, e.to_string()),
+        let (pools, helpers) = {
+            let st = self.state.lock().unwrap();
+            (st.pool_loads(), st.idle_helpers())
         };
-        let mut st = self.state.lock().unwrap();
-        if !st.has_helper(name) {
-            return Response::error(404, format!("no helper named {name}"));
-        }
-        let mut s: HelperSettings = st.helper_settings(name);
-        if let Some(e) = u.enabled {
-            s.enabled = e;
-        }
-        if let Some(slots) = u.slots {
-            s.slots = slots;
-        }
-        eprintln!(
-            "[coordinator] helper {name}: {}, slots: {}",
-            if s.enabled { "enabled" } else { "disabled" },
-            s.slots.map(|n| n.to_string()).unwrap_or_else(|| "own setting".into())
-        );
-        st.set_helper_settings(name, s.clone());
-        self.save(&st);
-        Response::json(&s)
-    }
-
-    fn update_settings(&self, body: &[u8]) -> Response {
-        /// Missing fields keep their value; `null` clears a limit.
-        #[derive(Deserialize)]
-        #[serde(deny_unknown_fields)]
-        struct Update {
-            #[serde(default, with = "double_option")]
-            max_remote_per_initiator: Option<Option<u32>>,
-            #[serde(default, with = "double_option")]
-            max_load: Option<Option<f64>>,
-            #[serde(default, with = "double_option")]
-            min_free_mem_mb: Option<Option<u64>>,
-        }
-        let u: Update = match serde_json::from_slice(body) {
-            Ok(u) => u,
-            Err(e) => return Response::error(400, e.to_string()),
-        };
-        if u.max_load.flatten().is_some_and(|l| l.is_nan() || l <= 0.0)
-            || u.max_remote_per_initiator.flatten() == Some(0)
-        {
-            return Response::error(400, "values must be positive");
-        }
-        let mut st = self.state.lock().unwrap();
-        let mut new = st.persisted.settings.clone();
-        if let Some(v) = u.max_remote_per_initiator {
-            new.max_remote_per_initiator = v;
-        }
-        if let Some(v) = u.max_load {
-            new.max_load = v;
-        }
-        if let Some(v) = u.min_free_mem_mb {
-            new.min_free_mem_mb = v;
-        }
-        eprintln!("[coordinator] settings: {new:?}");
-        st.persisted.settings = new.clone();
-        self.save(&st);
-        Response::json(&new)
+        let Some(action) = scaler.decide(Instant::now(), &pools, &helpers) else { return };
+        eprintln!("[coordinator] autoscale: {}", action.describe());
+        let me = Arc::clone(self);
+        scaler.spawn(action, move |action, result| {
+            eprintln!("[coordinator] autoscale: {}: {result}", action.describe());
+            me.state.lock().unwrap().audit("autoscale", "autoscale", format!("{}: {result}", action.describe()));
+        });
     }
 }
 
-/// Distinguishes a missing field from an explicit `null`.
-mod double_option {
-    use serde::{Deserialize, Deserializer};
-
-    pub fn deserialize<'de, D: Deserializer<'de>, T: Deserialize<'de>>(d: D) -> Result<Option<Option<T>>, D::Error> {
-        Option::<T>::deserialize(d).map(Some)
+/// `corefarm-coordinator hash-password`.
+fn hash_password_cmd() -> Result<()> {
+    eprintln!("Password (one line on stdin):");
+    let mut line = String::new();
+    std::io::stdin().lock().read_line(&mut line)?;
+    let pw = line.trim_end_matches(['\r', '\n']);
+    if pw.is_empty() {
+        bail!("empty password");
     }
+    println!("{}", auth::hash_password(pw, auth::DEFAULT_ITERATIONS));
+    Ok(())
 }
 
-fn percent_decode(s: &str) -> String {
-    let hex = |c: u8| (c as char).to_digit(16).map(|d| d as u8);
-    let b = s.as_bytes();
-    let mut out = Vec::with_capacity(b.len());
-    let mut i = 0;
-    while i < b.len() {
-        if b[i] == b'%' && i + 2 < b.len() {
-            if let (Some(h), Some(l)) = (hex(b[i + 1]), hex(b[i + 2])) {
-                out.push(h << 4 | l);
-                i += 3;
-                continue;
-            }
-        }
-        out.push(b[i]);
-        i += 1;
+/// `corefarm-coordinator gen-token NAME [ROLE]`.
+fn gen_token_cmd(name: Option<String>, role: Option<String>) -> Result<()> {
+    let name = name.context("gen-token needs a name")?;
+    let role = role.unwrap_or_else(|| "viewer".into());
+    if role != "admin" && role != "viewer" {
+        bail!("role must be admin or viewer");
     }
-    String::from_utf8_lossy(&out).into_owned()
+    let token = auth::random_hex(32);
+    let hash = auth::token_hash(&token);
+    println!("token (give this to the script; it is not stored): {token}\n");
+    println!("add to the users file:\n\n[[token]]\nname = \"{name}\"\nrole = \"{role}\"\nsha256 = \"{hash}\"");
+    Ok(())
 }
 
-fn run(args: Vec<String>) -> Result<()> {
-    let cfg = parse_args(args)?;
-    let tls = match &cfg.tls {
-        Some(dir) => Some(corefarm_proto::tls::server_config(&corefarm_proto::tls::TlsFiles::in_dir(dir, "helper"))?),
-        None => None,
-    };
-    let persisted = state::load_persisted(&cfg.state)?;
-    let coord = Arc::new(Coordinator { state: Mutex::new(State::new(persisted)), state_file: cfg.state.clone(), tls });
-
-    let listener = TcpListener::bind(&cfg.listen).with_context(|| format!("bind {}", cfg.listen))?;
-    let ui = TcpListener::bind(&cfg.ui).with_context(|| format!("bind {}", cfg.ui))?;
-    let (listen_addr, ui_addr) = (listener.local_addr()?, ui.local_addr()?);
-    eprintln!(
-        "[coordinator] listening on {listen_addr} (tls: {}), web UI on http://{ui_addr}/ (state: {})",
-        if coord.tls.is_some() { "yes" } else { "no" },
-        cfg.state.display()
-    );
+fn warn_exposed(coord: &Coordinator, listen_addr: SocketAddr, ui_addr: SocketAddr) {
     if !listen_addr.ip().is_loopback() && coord.tls.is_none() {
         eprintln!(
             "[coordinator] WARNING: no --tls. Anyone who can reach {listen_addr} can register helpers \
              and receive the helper list."
         );
     }
-    if !ui_addr.ip().is_loopback() {
+    if !ui_addr.ip().is_loopback() && coord.users.is_none() {
         eprintln!(
-            "[coordinator] WARNING: the web UI on {ui_addr} has no login; anyone who can reach it can change settings."
+            "[coordinator] WARNING: the web UI on {ui_addr} has no login; anyone who can reach it can change \
+             settings. Use --users."
         );
     }
+}
 
+fn serve_forever(coord: &Arc<Coordinator>, listener: TcpListener, ui: TcpListener) {
     {
-        let coord = Arc::clone(&coord);
+        let coord = Arc::clone(coord);
+        thread::spawn(move || coord.housekeeping());
+    }
+    {
+        let coord = Arc::clone(coord);
         thread::spawn(move || {
             for s in ui.incoming().flatten() {
                 let coord = Arc::clone(&coord);
@@ -372,7 +385,7 @@ fn run(args: Vec<String>) -> Result<()> {
                 continue;
             }
         };
-        let coord = Arc::clone(&coord);
+        let coord = Arc::clone(coord);
         thread::spawn(move || {
             if let Err(e) = coord.handle_client(s) {
                 let msg = format!("{e:#}");
@@ -383,6 +396,39 @@ fn run(args: Vec<String>) -> Result<()> {
             }
         });
     }
+}
+
+fn run(args: Vec<String>) -> Result<()> {
+    let mut args = args.into_iter().peekable();
+    match args.peek().map(String::as_str) {
+        Some("hash-password") => return hash_password_cmd(),
+        Some("gen-token") => {
+            args.next();
+            return gen_token_cmd(args.next(), args.next());
+        }
+        _ => {}
+    }
+    let cfg = parse_args(args.collect())?;
+    let users = cfg.users.as_deref().map(Users::load).transpose()?;
+    let persisted = state::load_persisted(&cfg.state)?;
+    let state = State::with_history(persisted, &cfg.state, cfg.history_jobs);
+    let mut coord = Coordinator::new(state, cfg.state.clone(), users, cfg.scale.clone());
+    if let Some(dir) = &cfg.tls {
+        coord.tls = Some(corefarm_proto::tls::server_config(&corefarm_proto::tls::TlsFiles::in_dir(dir, "helper"))?);
+    }
+    let coord = Arc::new(coord);
+
+    let listener = TcpListener::bind(&cfg.listen).with_context(|| format!("bind {}", cfg.listen))?;
+    let ui = TcpListener::bind(&cfg.ui).with_context(|| format!("bind {}", cfg.ui))?;
+    let (listen_addr, ui_addr) = (listener.local_addr()?, ui.local_addr()?);
+    eprintln!(
+        "[coordinator] listening on {listen_addr} (tls: {}), web UI on http://{ui_addr}/ (state: {}, login: {})",
+        if coord.tls.is_some() { "yes" } else { "no" },
+        cfg.state.display(),
+        if coord.users.is_some() { "yes" } else { "no" },
+    );
+    warn_exposed(&coord, listen_addr, ui_addr);
+    serve_forever(&coord, listener, ui);
     Ok(())
 }
 
@@ -397,75 +443,5 @@ fn main() {
     if let Err(e) = corefarm_proto::service::main(&SERVICE, std::env::args().skip(1).collect(), run) {
         eprintln!("corefarm-coordinator: {e:#}");
         exit(1);
-    }
-}
-
-#[cfg(test)]
-mod tests {
-    use super::*;
-
-    #[test]
-    fn decodes_names() {
-        assert_eq!(percent_decode("build%2D1"), "build-1");
-        assert_eq!(percent_decode("a%20b"), "a b");
-        assert_eq!(percent_decode("plain"), "plain");
-        assert_eq!(percent_decode("bad%zz"), "bad%zz");
-        assert_eq!(percent_decode("end%2"), "end%2");
-    }
-
-    fn coord() -> Coordinator {
-        Coordinator {
-            state: Mutex::new(State::new(Default::default())),
-            state_file: std::env::temp_dir().join(format!("corefarm-coord-test-{}.json", std::process::id())),
-            tls: None,
-        }
-    }
-
-    fn post(path: &str, body: &str, header: bool) -> Request {
-        let mut headers = vec![];
-        if header {
-            headers.push(("X-Corefarm".into(), "1".into()));
-        }
-        Request { method: "POST".into(), path: path.into(), headers, body: body.as_bytes().to_vec() }
-    }
-
-    #[test]
-    fn api() {
-        let c = coord();
-        let get = Request { method: "GET".into(), path: "/api/state".into(), headers: vec![], body: vec![] };
-        assert_eq!(c.handle_http(&get).status, 200);
-        assert_eq!(c.handle_http(&post("/api/settings", "{}", false)).status, 403);
-        assert_eq!(c.handle_http(&post("/api/settings", r#"{"max_load": 0.8}"#, true)).status, 200);
-        assert_eq!(c.state.lock().unwrap().persisted.settings.max_load, Some(0.8));
-        assert_eq!(c.handle_http(&post("/api/settings", r#"{"max_load": -1}"#, true)).status, 400);
-        // Missing fields keep their value, unknown ones are rejected, `null` clears.
-        assert_eq!(c.handle_http(&post("/api/settings", r#"{"min_free_mem_mb": 512}"#, true)).status, 200);
-        assert_eq!(c.state.lock().unwrap().persisted.settings.max_load, Some(0.8));
-        assert_eq!(c.handle_http(&post("/api/settings", r#"{"max_loads": 1}"#, true)).status, 400);
-        assert_eq!(c.handle_http(&post("/api/settings", r#"{"max_load": null}"#, true)).status, 200);
-        assert_eq!(c.state.lock().unwrap().persisted.settings.max_load, None);
-        assert_eq!(c.state.lock().unwrap().persisted.settings.min_free_mem_mb, Some(512));
-        assert_eq!(c.handle_http(&post("/api/helpers/nope", r#"{"enabled": false}"#, true)).status, 404);
-
-        c.state.lock().unwrap().helper_connected(
-            "h1",
-            "10.0.0.1:7700".into(),
-            corefarm_proto::HelperInfo {
-                version: PROTOCOL_VERSION,
-                platform: corefarm_proto::Platform::current(),
-                sandbox: false,
-                slots: 8,
-                toolchains: Vec::new(),
-            },
-        );
-        assert_eq!(c.handle_http(&post("/api/helpers/h1", r#"{"slots": 2}"#, true)).status, 200);
-        assert_eq!(c.state.lock().unwrap().helper_settings("h1").slots, Some(2));
-        // `null` clears the override; a missing field leaves it alone.
-        assert_eq!(c.handle_http(&post("/api/helpers/h1", r#"{"enabled": false}"#, true)).status, 200);
-        assert_eq!(c.state.lock().unwrap().helper_settings("h1"), HelperSettings { enabled: false, slots: Some(2) });
-        assert_eq!(c.handle_http(&post("/api/helpers/h1", r#"{"slots": null}"#, true)).status, 200);
-        assert_eq!(c.state.lock().unwrap().helper_settings("h1").slots, None);
-        assert_eq!(c.handle_http(&post("/api/helpers/h1", r#"{"bogus": 1}"#, true)).status, 400);
-        let _ = std::fs::remove_file(&c.state_file);
     }
 }

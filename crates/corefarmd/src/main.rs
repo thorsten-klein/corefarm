@@ -23,14 +23,15 @@ use std::thread;
 use std::time::{Duration, Instant};
 
 use anyhow::{Context, Result, bail};
+use corefarm_proto::failover::{self, RECHECK_PRIMARY};
 use corefarm_proto::ipc::{self, LocalStream};
 use corefarm_proto::{
     CompileJob, Conn, CoordReply, CoordRequest, DaemonMsg, ExecEvent, ExecJob, HelperReply, HelperRequest, JobOutcome,
-    JobRecord, Mode, PAUSED_PREFIX, PROTOCOL_VERSION, Platform, StubMsg, read_frame, write_frame,
+    JobReport, Mode, PAUSED_PREFIX, PROTOCOL_VERSION, Platform, StubMsg, read_frame, write_frame,
 };
 
 use crate::exports::{Exports, HashCache, JobFs, SYSTEM_ROOTS, normalize, project_root};
-use crate::sched::{Helper, Scheduler, Slot, SlotGuard};
+use crate::sched::{Helper, LaneGuard, Lanes, Scheduler, Slot, SlotGuard};
 
 const USAGE: &str = "\
 usage: corefarmd [OPTIONS]
@@ -44,7 +45,10 @@ usage: corefarmd [OPTIONS]
   --export DIR         let sandboxed jobs read DIR (besides system dirs and the project); repeatable
   --tls DIR            use mutual TLS; uses DIR/ca.pem, DIR/initiator.pem, DIR/initiator.key
   --timeout SECS       max time to wait for a helper result (default: 600)
-  --coordinator ADDR   get helpers from a coordinator (host:port) and report jobs to it
+  --coordinator ADDR   get helpers from a coordinator (host:port) and report jobs to it;
+                       several (comma-separated or repeated) are tried in order
+  --pool NAME          use only the coordinator's helpers of this pool (default: default)
+  --priority N         weight in the coordinator's fair share of helper slots (default: 1)
   --allow-network      ask helpers to give exec jobs network access (granted only by
                        helpers started with --allow-network; default: isolated)
   --config FILE        config file (default: $COREFARM_CONFIG, ~/.config/corefarm/config.toml,
@@ -61,7 +65,9 @@ struct Config {
     exports: Vec<PathBuf>,
     tls: Option<PathBuf>,
     timeout: Duration,
-    coordinator: Option<String>,
+    coordinators: Vec<String>,
+    pool: Option<String>,
+    priority: Option<u32>,
     allow_network: bool,
 }
 
@@ -93,10 +99,12 @@ fn parse_args(args: Vec<String>) -> Result<Config> {
             .collect::<Result<_>>()?,
         tls: file.tls,
         timeout: Duration::from_secs(file.timeout.unwrap_or(600)),
-        coordinator: file.coordinator,
+        coordinators: failover::parse_list(&file.coordinator),
+        pool: file.pool,
+        priority: file.priority,
         allow_network: file.allow_network.unwrap_or(false),
     };
-    let (mut cli_helpers, mut cli_exports) = (Vec::new(), Vec::new());
+    let (mut cli_helpers, mut cli_exports, mut cli_coords) = (Vec::new(), Vec::new(), Vec::new());
     let mut it = args.into_iter();
     while let Some(a) = it.next() {
         let mut value = || it.next().with_context(|| format!("{a} needs a value"));
@@ -104,7 +112,9 @@ fn parse_args(args: Vec<String>) -> Result<Config> {
             "--config" => {
                 value()?;
             }
-            "--coordinator" => cfg.coordinator = Some(value()?),
+            "--coordinator" => cli_coords.push(value()?),
+            "--pool" => cfg.pool = Some(value()?),
+            "--priority" => cfg.priority = Some(value()?.parse().context("--priority")?),
             "--socket" => cfg.socket = value()?,
             "--local-slots" => cfg.local_slots = value()?.parse().context("--local-slots")?,
             "--helper" => cli_helpers.push(corefarm_proto::config::parse_helper(&value()?, 4).context("--helper")?),
@@ -133,6 +143,12 @@ fn parse_args(args: Vec<String>) -> Result<Config> {
     if !cli_exports.is_empty() {
         cfg.exports = cli_exports;
     }
+    if !cli_coords.is_empty() {
+        cfg.coordinators = failover::parse_list(&cli_coords);
+    }
+    if cfg.priority == Some(0) {
+        bail!("--priority must be at least 1");
+    }
     Ok(cfg)
 }
 
@@ -150,8 +166,24 @@ fn config_file(args: &[String]) -> Result<corefarm_proto::config::Config> {
 /// Finished jobs waiting to be sent to the coordinator.
 const MAX_PENDING_REPORTS: usize = 10_000;
 
-fn now_secs() -> u64 {
-    std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map(|d| d.as_secs()).unwrap_or(0)
+fn now_ms() -> u64 {
+    std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map(|d| d.as_millis() as u64).unwrap_or(0)
+}
+
+/// Where and how a finished job ran, for the coordinator.
+struct Ran {
+    outcome: JobOutcome,
+    lane: Option<u32>,
+    success: bool,
+    served_bytes: u64,
+}
+
+/// How this daemon registers with the coordinator.
+struct CoordLink {
+    addrs: Vec<String>,
+    pool: Option<String>,
+    priority: Option<u32>,
+    local_slots: u32,
 }
 
 /// State shared by all stub connections.
@@ -164,21 +196,25 @@ struct Daemon {
     session: u64,
     /// Ask helpers for network access for every exec job.
     allow_network: bool,
+    lanes: Lanes,
     /// `Some` when a coordinator is configured.
-    reports: Option<Mutex<Vec<JobRecord>>>,
+    reports: Option<Mutex<Vec<JobReport>>>,
 }
 
 impl Daemon {
-    fn report(&self, label: &str, outcome: JobOutcome, start: Instant, served_bytes: u64) {
+    fn report(&self, label: &str, start: Instant, ran: Ran) {
         if let Some(r) = &self.reports {
+            let millis = start.elapsed().as_millis() as u64;
             let mut r = r.lock().unwrap();
             if r.len() < MAX_PENDING_REPORTS {
-                r.push(JobRecord {
+                r.push(JobReport {
                     label: label.to_owned(),
-                    outcome,
-                    millis: start.elapsed().as_millis() as u64,
-                    served_bytes,
-                    finished: now_secs(),
+                    outcome: ran.outcome,
+                    started_ms: now_ms().saturating_sub(millis),
+                    millis,
+                    served_bytes: ran.served_bytes,
+                    lane: ran.lane,
+                    success: ran.success,
                 });
             }
         }
@@ -191,21 +227,46 @@ impl Daemon {
         }
     }
 
-    /// One coordinator session: register, then poll for helpers every two
-    /// seconds, delivering job reports.
-    fn coordinator_session(&self, addr: &str, logged: &mut bool) -> Result<()> {
+    fn register(&self, addr: &str, link: &CoordLink) -> Result<Box<dyn Conn>> {
         let mut c = self.connect(addr, Duration::from_secs(30))?;
-        write_frame(&mut c, &CoordRequest::DaemonHello { version: PROTOCOL_VERSION, name: initiator_name() })?;
+        write_frame(
+            &mut c,
+            &CoordRequest::DaemonRegister {
+                version: PROTOCOL_VERSION,
+                name: initiator_name(),
+                pool: link.pool.clone(),
+                priority: link.priority,
+                local_slots: link.local_slots,
+            },
+        )?;
         match read_frame(&mut c)? {
-            CoordReply::Welcome => {}
+            CoordReply::Welcome => Ok(c),
             CoordReply::Rejected(why) => bail!("rejected: {why}"),
             other => bail!("unexpected reply {other:?}"),
         }
-        eprintln!("[corefarmd] connected to coordinator {addr}");
+    }
+
+    /// One coordinator session with the first coordinator that answers:
+    /// register, then report jobs and demand every two seconds and get the
+    /// helper list back. Returns `Ok` to go back to the first coordinator
+    /// after a while on a standby. While no coordinator answers, the helpers
+    /// from the last list stay in use.
+    fn coordinator_session(&self, link: &CoordLink, logged: &mut bool) -> Result<()> {
+        let (idx, mut c) = failover::first_reachable(&link.addrs, |a| self.register(a, link))?;
+        let addr = &link.addrs[idx];
+        if idx == 0 {
+            eprintln!("[corefarmd] connected to coordinator {addr}");
+        } else {
+            eprintln!("[corefarmd] connected to coordinator {addr} (standby; {} unreachable)", link.addrs[0]);
+        }
         *logged = false;
+        let since = Instant::now();
         loop {
+            if idx > 0 && since.elapsed() >= RECHECK_PRIMARY {
+                return Ok(());
+            }
             let reports = self.reports.as_ref().map(|r| std::mem::take(&mut *r.lock().unwrap())).unwrap_or_default();
-            write_frame(&mut c, &CoordRequest::DaemonPoll { reports })?;
+            write_frame(&mut c, &CoordRequest::DaemonReport { reports, demand: self.sched.demand() })?;
             match read_frame(&mut c)? {
                 CoordReply::Helpers { helpers, max_remote } => {
                     for line in self.sched.sync_coordinator(&helpers, max_remote) {
@@ -367,7 +428,8 @@ impl Daemon {
             StubMsg::AcquireMsvc { label, modes, need } => (label, modes, Some(need)),
             StubMsg::CacheHit { label } => {
                 eprintln!("[corefarmd] cached {label}");
-                self.report(&label, JobOutcome::Cached, Instant::now(), 0);
+                let ran = Ran { outcome: JobOutcome::Cached, lane: None, success: true, served_bytes: 0 };
+                self.report(&label, Instant::now(), ran);
                 return Ok(());
             }
             other => bail!("expected Acquire, got {other:?}"),
@@ -377,14 +439,22 @@ impl Daemon {
 
         match guard.slot {
             Slot::Local | Slot::Unmetered => {
+                let lane = LaneGuard::new(&self.lanes, "");
                 write_frame(&mut s, &DaemonMsg::RunLocal)?;
-                // The stub keeps the connection open while the job runs;
-                // EOF (stub exit) frees the slot.
+                // The stub keeps the connection open while the job runs and
+                // says how it ended; EOF (stub exit) frees the slot.
+                let success = match read_frame(&mut s) {
+                    Ok(StubMsg::LocalDone { exit_code }) => exit_code == 0,
+                    _ => true,
+                };
                 let _ = s.read(&mut [0u8; 1]);
                 eprintln!("[corefarmd] local {label} {}ms", start.elapsed().as_millis());
-                self.report(&label, JobOutcome::Local, start, 0);
+                let ran = Ran { outcome: JobOutcome::Local, lane: Some(lane.lane), success, served_bytes: 0 };
+                self.report(&label, start, ran);
             }
             Slot::Remote(i, mode) => {
+                let addr = self.sched.helper_addr(i);
+                let lane = LaneGuard::new(&self.lanes, &addr);
                 write_frame(&mut s, &DaemonMsg::RunRemote(mode))?;
                 let mut served = 0;
                 let reply = match (mode, read_frame(&mut s)) {
@@ -400,11 +470,14 @@ impl Daemon {
                     (_, Err(_)) => return Ok(()),
                     (_, Ok(other)) => bail!("expected a {mode:?} job, got {other:?}"),
                 };
-                let outcome = match &reply {
-                    DaemonMsg::Fallback(why) => JobOutcome::Fallback(why.clone()),
-                    _ => JobOutcome::Remote { helper: self.sched.helper_addr(i), mode },
+                let (outcome, success) = match &reply {
+                    DaemonMsg::Fallback(why) => (JobOutcome::FallbackFrom { helper: addr, reason: why.clone() }, true),
+                    DaemonMsg::Done(r) => (JobOutcome::Remote { helper: addr, mode }, r.exit_code == 0),
+                    DaemonMsg::ExecDone(r) => (JobOutcome::Remote { helper: addr, mode }, r.exit_code == 0),
+                    _ => (JobOutcome::Remote { helper: addr, mode }, true),
                 };
-                self.report(&label, outcome, start, served);
+                let ran = Ran { outcome, lane: Some(lane.lane), success, served_bytes: served };
+                self.report(&label, start, ran);
                 write_frame(&mut s, &reply)?;
             }
         }
@@ -469,16 +542,18 @@ fn gen_certs(dir: Option<String>) -> Result<()> {
     Ok(())
 }
 
-/// Keeps a session with the coordinator, reconnecting every 5 s.
-fn spawn_coordinator(d: Arc<Daemon>, addr: String) {
+/// Keeps a session with a coordinator, reconnecting every 5 s.
+fn spawn_coordinator(d: Arc<Daemon>, link: CoordLink) {
     thread::spawn(move || {
         let mut logged = false;
         loop {
-            if let Err(e) = d.coordinator_session(&addr, &mut logged) {
-                if !logged {
-                    eprintln!("[corefarmd] coordinator {addr}: {e:#}");
+            match d.coordinator_session(&link, &mut logged) {
+                Ok(()) => continue,
+                Err(e) if !logged => {
+                    eprintln!("[corefarmd] coordinator: {e:#} (keeping the last helper list)");
                     logged = true;
                 }
+                Err(_) => {}
             }
             thread::sleep(Duration::from_secs(5));
         }
@@ -533,10 +608,17 @@ fn run() -> Result<()> {
         timeout: cfg.timeout,
         session: session_id(),
         allow_network: cfg.allow_network,
-        reports: cfg.coordinator.as_ref().map(|_| Mutex::new(Vec::new())),
+        lanes: Lanes::default(),
+        reports: (!cfg.coordinators.is_empty()).then(|| Mutex::new(Vec::new())),
     });
-    if let Some(addr) = cfg.coordinator.clone() {
-        spawn_coordinator(Arc::clone(&daemon), addr);
+    if !cfg.coordinators.is_empty() {
+        let link = CoordLink {
+            addrs: cfg.coordinators.clone(),
+            pool: cfg.pool.clone(),
+            priority: cfg.priority,
+            local_slots: cfg.local_slots as u32,
+        };
+        spawn_coordinator(Arc::clone(&daemon), link);
     }
 
     start_probes(&daemon);
@@ -549,7 +631,7 @@ fn run() -> Result<()> {
         cfg.socket,
         cfg.local_slots,
         cfg.helpers.iter().map(|(a, n)| format!("{a}={n}")).collect::<Vec<_>>().join(", "),
-        cfg.coordinator.as_deref().unwrap_or("none"),
+        if cfg.coordinators.is_empty() { "none".into() } else { cfg.coordinators.join(",") },
         if cfg.tls.is_some() { "yes" } else { "no" },
     );
 

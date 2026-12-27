@@ -39,8 +39,9 @@ Cross-platform
 
 One place to steer the farm
    An optional :doc:`coordinator <configuration/corefarm-coordinator>` finds
-   helpers for you, shows builds in a web UI, and lets you change donated
-   cores, schedules and limits at runtime.
+   helpers for you, shares them fairly between builds, shows every build as a
+   live timeline in a web UI with login, and lets you change donated cores,
+   pools, priorities and limits at runtime.
 
 Result cache
    Identical compiles are answered from a local :doc:`cache <cache>` with
@@ -54,7 +55,7 @@ More than compiles
 
 .. note::
 
-   corefarm is a preview (milestone M4). Exec mode, interception and the
+   corefarm is a preview (milestone M8). Exec mode, interception and the
    sandbox are Linux only; macOS and Windows use compile mode. See
    :doc:`roadmap`.
 
@@ -92,6 +93,7 @@ More than compiles
    examples/visual-studio
    examples/code-generators
    examples/ci
+   examples/cloud-bursting
 
 .. toctree::
    :maxdepth: 1

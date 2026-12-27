@@ -9,18 +9,22 @@
     --bg: #f6f7f9; --panel: #ffffff; --text: #1d2330; --muted: #5d6677; --line: #e2e5ea;
     --accent: #2f8f4e; --accent-soft: #e3f3e8; --warn: #a86b00; --warn-soft: #fbf0d9;
     --bad: #b3261e; --bad-soft: #fbe4e2; --off: #8a93a3; --off-soft: #eceef2;
+    --c-remote: #2f8f4e; --c-local: #5b7fc7; --c-cached: #8a5cc7; --c-fallback: #d08a12; --c-failed: #c8372d;
+    --sel: #eef4ff;
   }
   @media (prefers-color-scheme: dark) {
     :root {
       --bg: #12151b; --panel: #1a1e26; --text: #e4e7ec; --muted: #9aa3b2; --line: #2a303b;
       --accent: #5cc27f; --accent-soft: #1c3326; --warn: #e3a93b; --warn-soft: #3a2e17;
       --bad: #f2867e; --bad-soft: #3b1f1d; --off: #7b8494; --off-soft: #23272f;
+      --c-remote: #5cc27f; --c-local: #7fa2e8; --c-cached: #b28cf0; --c-fallback: #e3a93b; --c-failed: #f2867e;
+      --sel: #1d2738;
     }
   }
   * { box-sizing: border-box; }
   body { margin: 0; background: var(--bg); color: var(--text);
          font: 14px/1.45 system-ui, -apple-system, "Segoe UI", Roboto, sans-serif; }
-  header { display: flex; align-items: baseline; gap: 12px; padding: 16px 24px;
+  header { display: flex; align-items: baseline; gap: 12px; padding: 16px 24px; flex-wrap: wrap;
            border-bottom: 1px solid var(--line); background: var(--panel); }
   header h1 { margin: 0; font-size: 18px; font-weight: 650; }
   header h1 b { color: var(--accent); }
@@ -31,15 +35,19 @@
   .tile .v { font-size: 24px; font-weight: 650; font-variant-numeric: tabular-nums; }
   .tile .k { color: var(--muted); font-size: 12px; }
   section { background: var(--panel); border: 1px solid var(--line); border-radius: 10px; overflow: hidden; }
-  section > h2 { margin: 0; padding: 12px 16px; font-size: 14px; font-weight: 650;
+  section > h2 { margin: 0; padding: 12px 16px; font-size: 14px; font-weight: 650; flex-wrap: wrap;
                  border-bottom: 1px solid var(--line); display: flex; gap: 8px; align-items: center; }
   section > h2 small { color: var(--muted); font-weight: 400; }
+  section > h2 .right { margin-left: auto; font-weight: 400; font-size: 12px; display: flex; gap: 10px; }
+  a { color: var(--accent); }
   .scroll { overflow-x: auto; }
   table { width: 100%; border-collapse: collapse; font-variant-numeric: tabular-nums; }
   th, td { text-align: left; padding: 8px 12px; border-bottom: 1px solid var(--line); white-space: nowrap; }
   th { color: var(--muted); font-weight: 500; font-size: 12px; }
   tr:last-child td { border-bottom: 0; }
   td.num, th.num { text-align: right; }
+  #builds tr[data-id] { cursor: pointer; }
+  #builds tr.selected td { background: var(--sel); }
   .pill { display: inline-block; padding: 1px 8px; border-radius: 999px; font-size: 12px; }
   .ok { background: var(--accent-soft); color: var(--accent); }
   .warn { background: var(--warn-soft); color: var(--warn); }
@@ -48,11 +56,13 @@
   .bar { position: relative; width: 90px; height: 6px; background: var(--off-soft); border-radius: 3px;
          display: inline-block; vertical-align: middle; margin-right: 6px; }
   .bar i { position: absolute; inset: 0 auto 0 0; background: var(--accent); border-radius: 3px; }
-  input[type=number] { width: 72px; padding: 4px 6px; border: 1px solid var(--line); border-radius: 6px;
+  input[type=number], input[type=text] { width: 72px; padding: 4px 6px; border: 1px solid var(--line); border-radius: 6px;
                        background: var(--bg); color: var(--text); font: inherit; }
+  input[type=text] { width: 96px; }
   button { padding: 4px 10px; border: 1px solid var(--line); border-radius: 6px; background: var(--bg);
            color: var(--text); font: inherit; cursor: pointer; }
   button:hover { border-color: var(--accent); }
+  button:disabled, input:disabled { opacity: .5; cursor: not-allowed; }
   button.primary { background: var(--accent); border-color: var(--accent); color: #fff; }
   .switch { display: inline-flex; align-items: center; gap: 6px; cursor: pointer; }
   form.settings { display: flex; flex-wrap: wrap; gap: 16px 24px; padding: 14px 16px; align-items: end; }
@@ -60,24 +70,51 @@
   .muted { color: var(--muted); }
   .empty { padding: 16px; color: var(--muted); }
   .err { color: var(--bad); }
-  @media (max-width: 640px) { header, main { padding-left: 16px; padding-right: 16px; } }
+  .chart { padding: 12px 16px; }
+  .chart svg { display: block; width: 100%; height: auto; }
+  .chart text { fill: var(--muted); font-size: 11px; }
+  .chart .grid { stroke: var(--line); stroke-width: 1; }
+  .legend { display: flex; flex-wrap: wrap; gap: 14px; padding: 0 16px 12px; color: var(--muted); font-size: 12px; }
+  .legend i { display: inline-block; width: 10px; height: 10px; border-radius: 2px; margin-right: 5px; vertical-align: -1px; }
+  .b-remote { fill: var(--c-remote); background: var(--c-remote); }
+  .b-local { fill: var(--c-local); background: var(--c-local); }
+  .b-cached { fill: var(--c-cached); background: var(--c-cached); }
+  .b-fallback { fill: var(--c-fallback); background: var(--c-fallback); }
+  .b-failed { fill: var(--c-failed); background: var(--c-failed); }
+  .l-offered { stroke: var(--muted); fill: none; stroke-width: 1.5; }
+  .l-busy { stroke: var(--c-remote); fill: var(--accent-soft); stroke-width: 1.5; }
+  .l-demand { stroke: var(--c-fallback); fill: none; stroke-width: 1.5; stroke-dasharray: 4 3; }
+  .two { display: grid; grid-template-columns: repeat(auto-fit, minmax(420px, 1fr)); gap: 20px; }
+  @media (max-width: 640px) { header, main { padding-left: 16px; padding-right: 16px; } .two { grid-template-columns: 1fr; } }
 </style>
 </head>
 <body>
 <header>
   <h1>core<b>farm</b> coordinator</h1>
   <span class="meta" id="meta">connecting…</span>
+  <span class="meta" id="who" hidden></span>
+  <button id="logout" hidden>Sign out</button>
 </header>
 <main>
   <div class="tiles" id="tiles"></div>
 
   <section>
-    <h2>Helpers <small>donated slots can be changed at runtime; empty means the helper's own setting</small></h2>
+    <h2>Helpers <small>donated slots and pool can be changed at runtime; empty means the helper's own setting</small></h2>
     <div class="scroll"><table>
       <thead><tr><th>Name</th><th>Address</th><th>Platform</th><th>Status</th><th>Busy</th>
     <th class="num">Load/CPU</th><th class="num">Free mem</th><th class="num">Jobs</th>
-    <th>Donated slots</th><th>Enabled</th></tr></thead>
+    <th>Donated slots</th><th>Pool</th><th>Enabled</th></tr></thead>
       <tbody id="helpers"></tbody>
+    </table></div>
+  </section>
+
+  <section>
+    <h2>Initiators <small>helpers of their pool are shared by priority while several have work</small></h2>
+    <div class="scroll"><table>
+      <thead><tr><th>Initiator</th><th>Status</th><th class="num">Local slots</th><th class="num">Demand</th>
+    <th class="num">Remote limit</th><th>Pool</th><th>Priority</th><th class="num">Jobs</th><th class="num">Builds</th>
+    <th class="num">Time saved</th></tr></thead>
+      <tbody id="initiators"></tbody>
     </table></div>
   </section>
 
@@ -93,14 +130,52 @@
   </section>
 
   <section>
-    <h2>Builds <small>jobs of one initiator, split by pauses over 30 s</small></h2>
+    <h2>Builds <small>jobs of one initiator, split by pauses over 30 s; select one to see its timeline</small>
+      <span class="right"><a href="/api/builds.csv">builds.csv</a><a href="/api/jobs.csv">jobs.csv</a></span></h2>
     <div class="scroll"><table>
-      <thead><tr><th>#</th><th>Initiator</th><th>Started</th><th class="num">Duration</th>
+      <thead><tr><th>#</th><th>Initiator</th><th>Started</th><th class="num">Wall</th>
     <th class="num">Remote</th><th class="num">Local</th><th class="num">Cached</th><th class="num">Fallback</th>
-    <th class="num">Job time</th><th class="num">Served</th></tr></thead>
+    <th class="num">Failed</th><th class="num">Job time</th><th class="num">Saved</th><th class="num">Served</th></tr></thead>
       <tbody id="builds"></tbody>
     </table></div>
   </section>
+
+  <section>
+    <h2>Build timeline <small id="tl-title">no build selected</small></h2>
+    <div class="chart" id="timeline"><p class="empty">Select a build above.</p></div>
+    <div class="legend">
+      <span><i class="b-remote"></i>remote</span><span><i class="b-local"></i>local</span>
+      <span><i class="b-cached"></i>cached</span><span><i class="b-fallback"></i>fallback</span>
+      <span><i class="b-failed"></i>failed</span>
+    </div>
+  </section>
+
+  <section>
+    <h2>Farm utilization <small id="util-range">sampled every 10 s</small></h2>
+    <div class="chart" id="util"><p class="empty">No samples yet.</p></div>
+    <div class="legend">
+      <span><i style="background:var(--muted)"></i>slots offered</span>
+      <span><i class="b-remote"></i>jobs running on helpers</span>
+      <span><i class="b-fallback"></i>demand</span>
+    </div>
+  </section>
+
+  <div class="two">
+    <section>
+      <h2>Top fallback reasons</h2>
+      <div class="scroll"><table>
+        <thead><tr><th class="num">Jobs</th><th>Reason</th></tr></thead>
+        <tbody id="reasons"></tbody>
+      </table></div>
+    </section>
+    <section>
+      <h2>Audit log <small>who changed what</small></h2>
+      <div class="scroll"><table>
+        <thead><tr><th>When</th><th>Who</th><th>What</th><th>Change</th></tr></thead>
+        <tbody id="audit"></tbody>
+      </table></div>
+    </section>
+  </div>
 
   <section>
     <h2>Recent jobs</h2>
@@ -110,31 +185,30 @@
       <tbody id="jobs"></tbody>
     </table></div>
   </section>
-
-  <section>
-    <h2>Initiators</h2>
-    <div class="scroll"><table>
-      <thead><tr><th>Initiator</th><th>Status</th><th class="num">Jobs</th></tr></thead>
-      <tbody id="initiators"></tbody>
-    </table></div>
-  </section>
 </main>
 <script type="module">
 const $ = (id) => document.getElementById(id);
 const esc = (s) => String(s ?? "").replace(/[&<>"']/g, (c) =>
   ({ "&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;", "'": "&#39;" }[c]));
 const fmtTime = (secs) => secs ? new Date(secs * 1000).toLocaleTimeString() : "";
+const fmtDateTime = (secs) => secs ? new Date(secs * 1000).toLocaleString() : "";
 function fmtDur(ms) {
   if (ms < 1000) return ms + " ms";
   if (ms < 60000) return (ms / 1000).toFixed(1) + " s";
-  return Math.floor(ms / 60000) + " min " + Math.round((ms % 60000) / 1000) + " s";
+  if (ms < 3600000) return Math.floor(ms / 60000) + " min " + Math.round((ms % 60000) / 1000) + " s";
+  return Math.floor(ms / 3600000) + " h " + Math.round((ms % 3600000) / 60000) + " min";
 }
 function fmtBytes(b) {
   if (b < 1024) return b + " B";
   if (b < 1048576) return (b / 1024).toFixed(0) + " KiB";
   return (b / 1048576).toFixed(1) + " MiB";
 }
+const valueOrNull = (v) => v.trim() === "" ? null : v.trim();
 let editing = false;
+let canEdit = true;
+let selectedBuild = null;
+let lastState = null;
+let stats = null;
 
 async function post(path, body) {
   const r = await fetch(path, {
@@ -142,9 +216,19 @@ async function post(path, body) {
     headers: { "Content-Type": "application/json", "X-Corefarm": "1" },
     body: JSON.stringify(body),
   });
+  if (r.status === 401) { location.href = "/login"; return null; }
   if (!r.ok) throw new Error((await r.json().catch(() => ({}))).error || r.statusText);
   return r.json();
 }
+
+async function getJson(path) {
+  const r = await fetch(path, { cache: "no-store" });
+  if (r.status === 401) { location.href = "/login"; throw new Error("login required"); }
+  if (!r.ok) throw new Error((await r.json().catch(() => ({}))).error || r.statusText);
+  return r.json();
+}
+
+const disabled = () => canEdit ? "" : " disabled";
 
 function statusPill(h) {
   if (!h.online) return '<span class="pill off">offline</span>';
@@ -155,122 +239,318 @@ function statusPill(h) {
   return `<span class="pill ${cls}">${esc(h.status)}</span>`;
 }
 
+function helperRow(h) {
+  const pct = h.slots ? Math.min(100, (100 * h.running) / h.slots) : 0;
+  const mem = h.free_mem_mb == null ? "" : (h.free_mem_mb / 1024).toFixed(1) + " GiB";
+  return `<tr data-name="${esc(h.name)}">
+    <td><b>${esc(h.name)}</b></td>
+    <td class="muted">${esc(h.addr)}</td>
+    <td>${esc(h.platform)}${h.sandbox ? ' <span class="pill ok" title="exec mode">sandbox</span>' : ""}</td>
+    <td>${statusPill(h)}</td>
+    <td><span class="bar"><i style="width:${pct}%"></i></span>${h.running}/${h.slots}</td>
+    <td class="num">${h.online ? h.load.toFixed(2) : ""}</td>
+    <td class="num">${mem}</td>
+    <td class="num">${h.jobs_done}</td>
+    <td><input type="number" min="0" class="slots" value="${h.settings.slots ?? ""}" placeholder="${h.own_slots || ""}"${disabled()}>
+        <button class="set-slots"${disabled()}>Set</button></td>
+    <td><input type="text" class="pool" value="${esc(h.settings.pool ?? "")}" placeholder="${esc(h.own_pool || h.pool)}"${disabled()}>
+        <button class="set-pool"${disabled()}>Set</button></td>
+    <td><label class="switch"><input type="checkbox" class="enabled" ${h.settings.enabled ? "checked" : ""}${disabled()}>
+        ${h.settings.enabled ? "yes" : "no"}</label></td></tr>`;
+}
+
 function renderHelpers(helpers) {
   if (editing) return;
   const t = $("helpers");
   if (!helpers.length) {
-    t.innerHTML = '<tr><td class="empty" colspan="10">No helpers yet. Start one with <code>corefarm-helper --coordinator HOST:7690</code>.</td></tr>';
+    t.innerHTML = '<tr><td class="empty" colspan="11">No helpers yet. Start one with <code>corefarm-helper --coordinator HOST:7690</code>.</td></tr>';
     return;
   }
-  t.innerHTML = helpers.map((h) => {
-    const pct = h.slots ? Math.min(100, (100 * h.running) / h.slots) : 0;
-    return `<tr data-name="${esc(h.name)}">
-      <td><b>${esc(h.name)}</b></td>
-      <td class="muted">${esc(h.addr)}</td>
-      <td>${esc(h.platform)}${h.sandbox ? ' <span class="pill ok" title="exec mode">sandbox</span>' : ""}</td>
-      <td>${statusPill(h)}</td>
-      <td><span class="bar"><i style="width:${pct}%"></i></span>${h.running}/${h.slots}</td>
-      <td class="num">${h.online ? h.load.toFixed(2) : ""}</td>
-      <td class="num">${h.free_mem_mb != null ? (h.free_mem_mb / 1024).toFixed(1) + " GiB" : ""}</td>
-      <td class="num">${h.jobs_done}</td>
-      <td><input type="number" min="0" class="slots" value="${h.settings.slots ?? ""}" placeholder="${h.own_slots || ""}">
-          <button class="set-slots">Set</button></td>
-      <td><label class="switch"><input type="checkbox" class="enabled" ${h.settings.enabled ? "checked" : ""}>
-          ${h.settings.enabled ? "yes" : "no"}</label></td></tr>`;
-  }).join("");
+  t.innerHTML = helpers.map(helperRow).join("");
+}
+
+function initiatorRow(i, tally) {
+  const online = i.online ? '<span class="pill ok">online</span>' : '<span class="pill off">offline</span>';
+  const demand = i.online ? `${i.demand.remote} + ${i.demand.waiting}` : "";
+  const limit = i.max_remote == null ? "none" : i.max_remote;
+  return `<tr data-name="${esc(i.name)}">
+    <td>${esc(i.name)}</td><td>${online}</td><td class="num">${i.online ? i.local_slots : ""}</td>
+    <td class="num" title="running on helpers + waiting">${demand}</td>
+    <td class="num">${i.online ? limit : ""}</td>
+    <td><input type="text" class="pool" value="${esc(i.settings.pool ?? "")}" placeholder="${esc(i.own_pool || i.pool)}"${disabled()}>
+        <button class="set-pool"${disabled()}>Set</button></td>
+    <td><input type="number" min="1" max="1000" class="priority" value="${i.settings.priority ?? ""}" placeholder="${i.own_priority}"${disabled()}>
+        <button class="set-priority"${disabled()}>Set</button></td>
+    <td class="num">${tally ? tally.jobs : i.jobs}</td><td class="num">${tally ? tally.builds : 0}</td>
+    <td class="num">${tally ? fmtDur(tally.saved_ms) : ""}</td></tr>`;
+}
+
+function renderInitiators(list) {
+  if (editing) return;
+  const t = $("initiators");
+  if (!list.length) {
+    t.innerHTML = '<tr><td class="empty" colspan="10">No initiators yet. Start <code>corefarmd --coordinator HOST:7690</code>.</td></tr>';
+    return;
+  }
+  const tallies = new Map((stats?.initiators ?? []).map((x) => [x.name, x]));
+  t.innerHTML = list.map((i) => initiatorRow(i, tallies.get(i.name))).join("");
+}
+
+function buildRow(b) {
+  const sel = b.id === selectedBuild ? ' class="selected"' : "";
+  const wall = b.wall_ms >= 1000 ? fmtDur(b.wall_ms) : "&lt; 1 s";
+  const fallback = b.fallback ? `<span class="pill warn">${b.fallback}</span>` : 0;
+  const failed = b.failed ? `<span class="pill bad">${b.failed}</span>` : 0;
+  return `<tr data-id="${b.id}"${sel}>
+      <td class="muted">${b.id}</td><td>${esc(b.initiator)}</td><td>${fmtTime(b.started)}</td>
+      <td class="num">${wall}</td>
+      <td class="num">${b.remote}</td><td class="num">${b.local}</td><td class="num">${b.cached}</td>
+      <td class="num">${fallback}</td><td class="num">${failed}</td>
+      <td class="num">${fmtDur(b.job_millis)}</td><td class="num">${fmtDur(b.saved_ms)}</td>
+      <td class="num">${fmtBytes(b.served_bytes)}</td></tr>`;
 }
 
 function renderBuilds(builds) {
   const t = $("builds");
-  if (!builds.length) { t.innerHTML = '<tr><td class="empty" colspan="10">No builds reported yet.</td></tr>'; return; }
-  t.innerHTML = builds.slice(0, 30).map((b) => `<tr>
-      <td class="muted">${b.id}</td><td>${esc(b.initiator)}</td><td>${fmtTime(b.started)}</td>
-      <td class="num">${b.last > b.started ? fmtDur((b.last - b.started) * 1000) : "&lt; 1 s"}</td>
-      <td class="num">${b.remote}</td><td class="num">${b.local}</td><td class="num">${b.cached}</td>
-      <td class="num">${b.fallback ? `<span class="pill warn">${b.fallback}</span>` : 0}</td>
-      <td class="num">${fmtDur(b.job_millis)}</td><td class="num">${fmtBytes(b.served_bytes)}</td></tr>`).join("");
+  if (!builds.length) { t.innerHTML = '<tr><td class="empty" colspan="12">No builds reported yet.</td></tr>'; return; }
+  t.innerHTML = builds.slice(0, 30).map(buildRow).join("");
 }
 
 function renderJobs(jobs) {
   const t = $("jobs");
   if (!jobs.length) { t.innerHTML = '<tr><td class="empty" colspan="7">No jobs reported yet.</td></tr>'; return; }
   const cls = { remote: "ok", cached: "ok", local: "off", fallback: "warn" };
-  t.innerHTML = jobs.slice(0, 50).map((j) => `<tr>
+  t.innerHTML = jobs.slice(0, 50).map((j) => {
+    const detail = j.detail.length > 70 ? j.detail.slice(0, 70) + "…" : j.detail;
+    const ran = j.success ? esc(j.outcome) : esc(j.outcome) + ", failed";
+    return `<tr>
       <td class="muted">${fmtTime(j.finished)}</td><td>${esc(j.initiator)}</td><td>${esc(j.label)}</td>
-      <td><span class="pill ${cls[j.outcome] || "off"}">${esc(j.outcome)}</span></td>
-      <td class="muted" title="${esc(j.detail)}">${esc(j.detail.length > 70 ? j.detail.slice(0, 70) + "…" : j.detail)}</td>
-      <td class="num">${fmtDur(j.millis)}</td><td class="num">${j.served_bytes ? fmtBytes(j.served_bytes) : ""}</td></tr>`).join("");
-}
-
-function renderInitiators(list) {
-  const t = $("initiators");
-  if (!list.length) {
-    t.innerHTML = '<tr><td class="empty" colspan="3">No initiators yet. Start <code>corefarmd --coordinator HOST:7690</code>.</td></tr>';
-    return;
-  }
-  t.innerHTML = list.map((i) => `<tr>
-    <td>${esc(i.name)}</td><td>${i.online ? '<span class="pill ok">online</span>' : '<span class="pill off">offline</span>'}</td>
-    <td class="num">${i.jobs}</td></tr>`).join("");
+      <td><span class="pill ${j.success ? cls[j.outcome] || "off" : "bad"}">${ran}</span></td>
+      <td class="muted" title="${esc(j.detail)}">${esc(detail)}</td>
+      <td class="num">${fmtDur(j.millis)}</td><td class="num">${j.served_bytes ? fmtBytes(j.served_bytes) : ""}</td></tr>`;
+  }).join("");
 }
 
 function renderSettings(s) {
   const f = $("settings");
+  for (const el of f.elements) el.disabled = !canEdit;
   if (f.contains(document.activeElement)) return;
   for (const k of ["max_remote_per_initiator", "max_load", "min_free_mem_mb"]) f.elements[k].value = s[k] ?? "";
 }
 
-function render(st) {
+function renderTiles(st) {
   const t = st.totals;
   const hitRate = t.jobs ? Math.round((100 * t.cached) / t.jobs) + " %" : "–";
+  const saved = stats ? fmtDur(stats.totals.saved_ms) : "–";
   $("tiles").innerHTML = [
     [t.helpers_online, "helpers online"], [t.slots_offered, "slots offered"], [t.running, "jobs running"],
-    [t.jobs, "jobs reported"], [t.remote, "ran on helpers"], [hitRate, "cache hits"],
+    [t.demand, "demand (remote jobs wanted)"], [t.jobs, "jobs reported"], [t.remote, "ran on helpers"],
+    [hitRate, "cache hits"], [saved, "estimated time saved"],
   ].map(([v, k]) => `<div class="tile"><div class="v">${esc(v)}</div><div class="k">${k}</div></div>`).join("");
+}
+
+function render(st) {
+  lastState = st;
+  renderTiles(st);
   renderHelpers(st.helpers);
+  renderInitiators(st.initiators);
   renderSettings(st.settings);
   renderBuilds(st.builds);
   renderJobs(st.jobs);
-  renderInitiators(st.initiators);
   $("meta").textContent = `version ${st.version} · updated ${new Date().toLocaleTimeString()}`;
   $("meta").classList.remove("err");
 }
 
+// --- timeline -------------------------------------------------------------
+
+const TL_WIDTH = 1000, TL_LABEL = 150, TL_ROW = 18, TL_AXIS = 22;
+
+/** Lane of a job: [sort group, machine, slot]. */
+function laneOf(j) {
+  if (j.outcome === "cached") return [2, "cache", 0];
+  if (!j.host) return [0, "local", j.lane ?? 0];
+  return [1, j.host, j.lane ?? 0];
+}
+
+function compareLanes(a, b) {
+  if (a[0] !== b[0]) return a[0] - b[0];
+  if (a[1] !== b[1]) return a[1] < b[1] ? -1 : 1;
+  return a[2] - b[2];
+}
+
+function barClass(j) {
+  if (!j.success) return "b-failed";
+  return "b-" + j.outcome;
+}
+
+function niceStep(span) {
+  const steps = [100, 250, 500, 1000, 2000, 5000, 10000, 15000, 30000, 60000, 120000, 300000, 600000, 1800000, 3600000];
+  return steps.find((s) => span / s <= 10) ?? 3600000;
+}
+
+function axis(t0, span, x, height) {
+  const step = niceStep(span);
+  let out = "";
+  for (let t = 0; t <= span; t += step) {
+    const px = x(t0 + t);
+    out += `<line class="grid" x1="${px}" x2="${px}" y1="0" y2="${height}"/>`;
+    out += `<text x="${px + 2}" y="${height + 14}">${fmtDur(t)}</text>`;
+  }
+  return out;
+}
+
+function renderTimeline(detail) {
+  const { build, jobs } = detail;
+  const live = build.ended_ms > Date.now() - 30000 ? " · live" : "";
+  $("tl-title").textContent = `build ${build.id} of ${build.initiator} · ${jobs.length} jobs · wall ${fmtDur(build.wall_ms)}${live}`;
+  if (!jobs.length) { $("timeline").innerHTML = '<p class="empty">The jobs of this build are no longer in the history.</p>'; return; }
+  const keys = new Map();
+  for (const j of jobs) { const l = laneOf(j); keys.set(l.join("\u0000"), l); }
+  const lanes = [...keys.values()].sort(compareLanes);
+  const index = new Map(lanes.map((l, i) => [l.join("\u0000"), i]));
+  const t0 = build.started_ms, span = Math.max(1, build.ended_ms - build.started_ms);
+  const plot = TL_WIDTH - TL_LABEL - 10;
+  const x = (t) => TL_LABEL + ((t - t0) / span) * plot;
+  const height = lanes.length * TL_ROW;
+  let svg = axis(t0, span, x, height);
+  lanes.forEach((l, i) => {
+    const name = l[1] === "cache" ? "cache hits" : `${l[1]} #${l[2] + 1}`;
+    svg += `<text x="4" y="${i * TL_ROW + 13}">${esc(name.length > 24 ? name.slice(0, 23) + "…" : name)}</text>`;
+  });
+  for (const j of jobs) {
+    const row = index.get(laneOf(j).join("\u0000"));
+    const w = Math.max(2, (j.millis / span) * plot);
+    const where = j.host || (j.outcome === "cached" ? "result cache" : "this machine");
+    const tip = `${j.label}\n${j.outcome}${j.success ? "" : " (failed)"} on ${where}\n${fmtDur(j.millis)}${j.detail ? "\n" + j.detail : ""}`;
+    svg += `<rect class="${barClass(j)}" x="${x(j.started_ms).toFixed(1)}" y="${row * TL_ROW + 3}" width="${w.toFixed(1)}" height="${TL_ROW - 6}" rx="2"><title>${esc(tip)}</title></rect>`;
+  }
+  $("timeline").innerHTML = `<svg viewBox="0 0 ${TL_WIDTH} ${height + TL_AXIS}" role="img" aria-label="build timeline">${svg}</svg>`;
+}
+
+async function refreshTimeline(force) {
+  if (selectedBuild == null) return;
+  const b = lastState?.builds.find((x) => x.id === selectedBuild);
+  const live = b && b.ended_ms > Date.now() - 30000;
+  if (!force && !live) return;
+  try { renderTimeline(await getJson("/api/builds/" + selectedBuild)); }
+  catch (e) { $("timeline").innerHTML = `<p class="empty err">${esc(e.message)}</p>`; }
+}
+
+// --- utilization ----------------------------------------------------------
+
+function polyline(points, cls, close, h) {
+  if (!points.length) return "";
+  let d = points.map(([px, py]) => `${px.toFixed(1)},${py.toFixed(1)}`).join(" ");
+  if (close) d = `${points[0][0].toFixed(1)},${h} ${d} ${points.at(-1)[0].toFixed(1)},${h}`;
+  return `<polyline class="${cls}" points="${d}"/>`;
+}
+
+function renderUtilization(samples) {
+  if (samples.length < 2) { $("util").innerHTML = '<p class="empty">Not enough samples yet.</p>'; return; }
+  const W = 1000, H = 160, L = 40;
+  const t0 = samples[0].t, t1 = samples.at(-1).t, span = Math.max(1, t1 - t0);
+  const top = Math.max(1, ...samples.map((s) => Math.max(s.offered, s.busy, s.demand)));
+  const x = (t) => L + ((t - t0) / span) * (W - L - 6);
+  const y = (v) => H - (v / top) * (H - 8);
+  const pts = (k) => samples.map((s) => [x(s.t), y(s[k])]);
+  const svg = `<line class="grid" x1="${L}" x2="${W}" y1="${y(top)}" y2="${y(top)}"/>
+    <line class="grid" x1="${L}" x2="${W}" y1="${H}" y2="${H}"/>
+    <text x="2" y="${y(top) + 4}">${top}</text><text x="2" y="${H}">0</text>
+    <text x="${L}" y="${H + 14}">${esc(fmtDateTime(t0))}</text>
+    <text x="${W - 4}" y="${H + 14}" text-anchor="end">${esc(fmtDateTime(t1))}</text>
+    ${polyline(pts("busy"), "l-busy", true, H)}${polyline(pts("offered"), "l-offered", false, H)}${polyline(pts("demand"), "l-demand", false, H)}`;
+  $("util").innerHTML = `<svg viewBox="0 0 ${W} ${H + 20}" role="img" aria-label="farm utilization">${svg}</svg>`;
+  const avg = samples.reduce((a, s) => a + (s.offered ? s.busy / s.offered : 0), 0) / samples.length;
+  $("util-range").textContent = `last ${fmtDur(span * 1000)} · average use of offered slots ${Math.round(avg * 100)} %`;
+}
+
+function renderReasons(list) {
+  const t = $("reasons");
+  if (!list.length) { t.innerHTML = '<tr><td class="empty" colspan="2">No fallbacks in the history.</td></tr>'; return; }
+  t.innerHTML = list.map((r) => `<tr><td class="num">${r.count}</td><td title="${esc(r.reason)}">${esc(r.reason.length > 90 ? r.reason.slice(0, 90) + "…" : r.reason)}</td></tr>`).join("");
+}
+
+function renderAudit(list) {
+  const t = $("audit");
+  if (!list.length) { t.innerHTML = '<tr><td class="empty" colspan="4">No changes yet.</td></tr>'; return; }
+  t.innerHTML = list.slice(0, 50).map((a) => `<tr><td class="muted">${esc(fmtDateTime(a.time))}</td><td>${esc(a.user)}</td>
+    <td>${esc(a.action)}</td><td class="muted" title="${esc(a.detail)}">${esc(a.detail.length > 60 ? a.detail.slice(0, 60) + "…" : a.detail)}</td></tr>`).join("");
+}
+
+async function refreshStats() {
+  try {
+    const [s, audit] = await Promise.all([getJson("/api/stats"), getJson("/api/audit")]);
+    stats = s;
+    renderUtilization(s.utilization);
+    renderReasons(s.fallback_reasons);
+    renderAudit(audit);
+    if (lastState) { renderTiles(lastState); renderInitiators(lastState.initiators); }
+  } catch (e) { console.warn(e); }
+}
+
 async function refresh() {
   try {
-    const r = await fetch("/api/state", { cache: "no-store" });
-    render(await r.json());
+    render(await getJson("/api/state"));
+    if (selectedBuild == null && lastState.builds.length) { selectedBuild = lastState.builds[0].id; refreshTimeline(true); }
+    else refreshTimeline(false);
   } catch (e) {
     $("meta").textContent = "coordinator unreachable: " + e.message;
     $("meta").classList.add("err");
   }
 }
 
-$("helpers").addEventListener("focusin", (e) => { if (e.target.matches("input.slots")) editing = true; });
-$("helpers").addEventListener("focusout", () => { setTimeout(() => {
-  editing = $("helpers").contains(document.activeElement) && document.activeElement.matches("input.slots");
-}, 0); });
-$("helpers").addEventListener("click", async (e) => {
+// --- events ---------------------------------------------------------------
+
+function trackEditing(table) {
+  table.addEventListener("focusin", (e) => { if (e.target.matches("input[type=number], input[type=text]")) editing = true; });
+  table.addEventListener("focusout", () => { setTimeout(() => {
+    const a = document.activeElement;
+    editing = [$("helpers"), $("initiators")].some((t) => t.contains(a)) && a.matches("input[type=number], input[type=text]");
+  }, 0); });
+  table.addEventListener("keydown", (e) => {
+    if (e.key === "Enter" && e.target.matches("input")) e.target.parentElement.querySelector("button")?.click();
+  });
+}
+trackEditing($("helpers"));
+trackEditing($("initiators"));
+
+async function apply(path, body) {
+  try { await post(path, body); editing = false; document.activeElement.blur(); refresh(); refreshStats(); }
+  catch (err) { alert(err.message); }
+}
+
+$("helpers").addEventListener("click", (e) => {
   const row = e.target.closest("tr[data-name]");
   if (!row) return;
-  const name = row.dataset.name;
-  try {
-    if (e.target.matches("button.set-slots")) {
-      const v = row.querySelector("input.slots").value.trim();
-      await post("/api/helpers/" + encodeURIComponent(name), { slots: v === "" ? null : Number(v) });
-      editing = false;
-      refresh();
-    }
-  } catch (err) { alert(err.message); }
+  const path = "/api/helpers/" + encodeURIComponent(row.dataset.name);
+  if (e.target.matches("button.set-slots")) {
+    const v = valueOrNull(row.querySelector("input.slots").value);
+    apply(path, { slots: v === null ? null : Number(v) });
+  } else if (e.target.matches("button.set-pool")) {
+    apply(path, { pool: valueOrNull(row.querySelector("input.pool").value) });
+  }
 });
-$("helpers").addEventListener("change", async (e) => {
+$("helpers").addEventListener("change", (e) => {
   if (!e.target.matches("input.enabled")) return;
-  const name = e.target.closest("tr[data-name]").dataset.name;
-  try { await post("/api/helpers/" + encodeURIComponent(name), { enabled: e.target.checked }); }
-  catch (err) { alert(err.message); }
-  refresh();
+  apply("/api/helpers/" + encodeURIComponent(e.target.closest("tr[data-name]").dataset.name), { enabled: e.target.checked });
 });
-$("helpers").addEventListener("keydown", (e) => {
-  if (e.key === "Enter" && e.target.matches("input.slots")) e.target.closest("tr").querySelector("button.set-slots").click();
+$("initiators").addEventListener("click", (e) => {
+  const row = e.target.closest("tr[data-name]");
+  if (!row) return;
+  const path = "/api/initiators/" + encodeURIComponent(row.dataset.name);
+  if (e.target.matches("button.set-pool")) {
+    apply(path, { pool: valueOrNull(row.querySelector("input.pool").value) });
+  } else if (e.target.matches("button.set-priority")) {
+    const v = valueOrNull(row.querySelector("input.priority").value);
+    apply(path, { priority: v === null ? null : Number(v) });
+  }
+});
+$("builds").addEventListener("click", (e) => {
+  const row = e.target.closest("tr[data-id]");
+  if (!row) return;
+  selectedBuild = Number(row.dataset.id);
+  for (const r of $("builds").querySelectorAll("tr")) r.classList.toggle("selected", r === row);
+  refreshTimeline(true);
 });
 $("settings").addEventListener("submit", async (e) => {
   e.preventDefault();
@@ -283,11 +563,27 @@ $("settings").addEventListener("submit", async (e) => {
     setTimeout(() => ($("settings-msg").textContent = ""), 2000);
     document.activeElement.blur();
     refresh();
+    refreshStats();
   } catch (err) { $("settings-msg").textContent = err.message; }
 });
+$("logout").addEventListener("click", async () => {
+  await fetch("/api/logout", { method: "POST", headers: { "X-Corefarm": "1" } });
+  location.href = "/login";
+});
 
+try {
+  const me = await getJson("/api/me");
+  canEdit = me.role === "admin";
+  if (me.login) {
+    $("who").textContent = `${me.user} (${me.role})`;
+    $("who").hidden = false;
+    $("logout").hidden = false;
+  }
+} catch (e) { console.warn(e); }
 await refresh();
+await refreshStats();
 setInterval(refresh, 2000);
+setInterval(refreshStats, 10000);
 </script>
 </body>
 </html>

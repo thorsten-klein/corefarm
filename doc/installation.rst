@@ -51,6 +51,8 @@ builds for now; on macOS, build :ref:`from source <from-source>`.
 Builds of the ``develop`` branch, including the packages, are attached to
 each run of the *Build* workflow on GitHub Actions.
 
+.. _packages:
+
 Packages (Debian, Ubuntu, Fedora, RHEL, SUSE)
 ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
 

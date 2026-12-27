@@ -5,11 +5,12 @@
 //! can add, resize and remove them at any time. Removed helpers keep their
 //! index (jobs in flight refer to it) but take no new jobs.
 
+use std::collections::HashMap;
 use std::sync::{Condvar, Mutex};
 use std::time::{Duration, Instant};
 
 use corefarm_proto::msvc::{ToolchainKind, ToolchainNeed};
-use corefarm_proto::{HelperEntry, HelperInfo, Mode, Modes, Platform};
+use corefarm_proto::{Demand, HelperEntry, HelperInfo, Mode, Modes, Platform};
 
 pub const HELPER_DOWN_FOR: Duration = Duration::from_secs(30);
 
@@ -89,6 +90,10 @@ struct State {
     helpers: Vec<Helper>,
     /// Limit on jobs running on helpers at once (coordinator setting).
     max_remote: Option<usize>,
+    /// Jobs in `acquire` that found no free slot yet.
+    waiting: usize,
+    /// Jobs running unmetered: they would go to a helper if there was one.
+    unmetered: usize,
 }
 
 impl State {
@@ -109,7 +114,7 @@ impl Scheduler {
         Scheduler {
             local_total: local_slots,
             platform,
-            state: Mutex::new(State { local_free: local_slots, helpers, max_remote: None }),
+            state: Mutex::new(State { local_free: local_slots, helpers, max_remote: None, waiting: 0, unmetered: 0 }),
             cv: Condvar::new(),
         }
     }
@@ -122,11 +127,12 @@ impl Scheduler {
     /// `acquire` for a job that only helpers meeting `need` can compile.
     pub fn acquire_with(&self, modes: Modes, need: Option<&ToolchainNeed>) -> Slot {
         let mut st = self.state.lock().unwrap();
-        loop {
+        st.waiting += 1;
+        let slot = loop {
             let now = Instant::now();
             if st.local_free > 0 {
                 st.local_free -= 1;
-                return Slot::Local;
+                break Slot::Local;
             }
             let room = st.max_remote.is_none_or(|m| st.remote_running() < m);
             let best = st
@@ -139,15 +145,26 @@ impl Scheduler {
                 .max_by_key(|&(_, _, free)| free);
             if let Some((i, mode, _)) = best {
                 st.helpers[i].running += 1;
-                return Slot::Remote(i, mode);
+                break Slot::Remote(i, mode);
             }
             let any_capable = st.helpers.iter().any(|h| h.mode_for_need(modes, need, &self.platform, now).is_some());
             if self.local_total == 0 && !any_capable {
-                return Slot::Unmetered;
+                st.unmetered += 1;
+                break Slot::Unmetered;
             }
             // Timeout so that helpers coming back from "down" are noticed.
             st = self.cv.wait_timeout(st, Duration::from_millis(500)).unwrap().0;
-        }
+        };
+        st.waiting -= 1;
+        slot
+    }
+
+    /// Work that could go to helpers right now, for the coordinator's fair
+    /// share and autoscaling. A job waiting for a local slot counts too: it
+    /// waits because no helper slot is free.
+    pub fn demand(&self) -> Demand {
+        let st = self.state.lock().unwrap();
+        Demand { remote: st.remote_running() as u32, waiting: (st.waiting + st.unmetered) as u32 }
     }
 
     pub fn release(&self, slot: Slot) {
@@ -155,7 +172,10 @@ impl Scheduler {
         match slot {
             Slot::Local => st.local_free += 1,
             Slot::Remote(i, _) => st.helpers[i].running -= 1,
-            Slot::Unmetered => return,
+            Slot::Unmetered => {
+                st.unmetered -= 1;
+                return;
+            }
         }
         drop(st);
         self.cv.notify_all();
@@ -244,6 +264,51 @@ impl Scheduler {
         drop(st);
         self.cv.notify_all();
         log
+    }
+}
+
+/// Numbers the jobs running at once on each machine (0, 1, ...), so the
+/// coordinator's timeline can draw one lane per slot.
+#[derive(Default)]
+pub struct Lanes {
+    busy: Mutex<HashMap<String, Vec<bool>>>,
+}
+
+impl Lanes {
+    /// The lowest free lane of `machine` (`""` for this machine).
+    pub fn take(&self, machine: &str) -> u32 {
+        let mut busy = self.busy.lock().unwrap();
+        let lanes = busy.entry(machine.to_owned()).or_default();
+        let i = lanes.iter().position(|b| !b).unwrap_or_else(|| {
+            lanes.push(false);
+            lanes.len() - 1
+        });
+        lanes[i] = true;
+        i as u32
+    }
+
+    pub fn give(&self, machine: &str, lane: u32) {
+        if let Some(l) = self.busy.lock().unwrap().get_mut(machine).and_then(|v| v.get_mut(lane as usize)) {
+            *l = false;
+        }
+    }
+}
+
+pub struct LaneGuard<'a> {
+    lanes: &'a Lanes,
+    machine: String,
+    pub lane: u32,
+}
+
+impl<'a> LaneGuard<'a> {
+    pub fn new(lanes: &'a Lanes, machine: &str) -> Self {
+        LaneGuard { lanes, machine: machine.to_owned(), lane: lanes.take(machine) }
+    }
+}
+
+impl Drop for LaneGuard<'_> {
+    fn drop(&mut self) {
+        self.lanes.give(&self.machine, self.lane);
     }
 }
 
@@ -405,6 +470,40 @@ mod tests {
         // No helper has a matching cl.exe: run locally instead of waiting.
         let strict = ToolchainNeed { clang_cl: false, ..need };
         assert_eq!(s.acquire_with(COMPILE_ONLY, Some(&strict)), Slot::Unmetered, "nobody has cl.exe");
+    }
+
+    #[test]
+    fn demand_counts_waiting_and_unmetered_jobs() {
+        let s = std::sync::Arc::new(Scheduler::new(0, vec![helper(1, Some(info(true, linux())))], linux()));
+        let first = s.acquire(BOTH);
+        assert_eq!(s.demand(), Demand { remote: 1, waiting: 0 });
+        let s2 = std::sync::Arc::clone(&s);
+        let t = std::thread::spawn(move || s2.acquire(BOTH));
+        std::thread::sleep(Duration::from_millis(100));
+        assert_eq!(s.demand(), Demand { remote: 1, waiting: 1 });
+        s.release(first);
+        let second = t.join().unwrap();
+        assert_eq!(s.demand(), Demand { remote: 1, waiting: 0 });
+        s.release(second);
+        // No helper at all: runs unmetered, still demand for a helper.
+        let s3 = Scheduler::new(0, vec![], linux());
+        let u3 = s3.acquire(BOTH);
+        assert_eq!(s3.demand(), Demand { remote: 0, waiting: 1 });
+        s3.release(u3);
+        assert_eq!(s3.demand().total(), 0);
+    }
+
+    #[test]
+    fn lanes_reuse_the_lowest_free_index() {
+        let l = Lanes::default();
+        assert_eq!((l.take(""), l.take(""), l.take("h:1")), (0, 1, 0));
+        l.give("", 0);
+        assert_eq!(l.take(""), 0);
+        {
+            let g = LaneGuard::new(&l, "");
+            assert_eq!(g.lane, 2);
+        }
+        assert_eq!(l.take(""), 2);
     }
 
     #[test]

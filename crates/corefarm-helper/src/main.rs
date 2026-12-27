@@ -68,7 +68,9 @@ usage: corefarm-helper [OPTIONS]
   --no-sandbox        never run Exec jobs (only preprocessed compiles)
   --allow-network     let Exec jobs use the network when their initiator asks for it
                       (default: each job gets its own network namespace with only loopback)
-  --coordinator ADDR  register with a coordinator (host:port) and follow its settings
+  --coordinator ADDR  register with a coordinator (host:port) and follow its settings;
+                      several (comma-separated or repeated) are tried in order
+  --pool NAME         pool this helper belongs to (default: default)
   --name NAME         name shown in the coordinator (default: host name)
   --advertise ADDR    address initiators should use (default: as seen by the coordinator)
   --schedule HH:MM-HH:MM
@@ -90,7 +92,8 @@ struct Config {
     tls: Option<PathBuf>,
     timeout: Duration,
     no_sandbox: bool,
-    coordinator: Option<String>,
+    coordinators: Vec<String>,
+    pool: Option<String>,
     name: String,
     advertise: Option<String>,
     schedule: Vec<control::Window>,
@@ -114,7 +117,8 @@ fn parse_args(args: Vec<String>) -> Result<Config> {
         tls: file.tls,
         timeout: Duration::from_secs(file.timeout.unwrap_or(600)),
         no_sandbox: file.no_sandbox.unwrap_or(false),
-        coordinator: file.coordinator,
+        coordinators: corefarm_proto::failover::parse_list(&file.coordinator),
+        pool: file.pool,
         name: file.name.unwrap_or_else(control::host_name),
         advertise: file.advertise,
         schedule,
@@ -125,7 +129,7 @@ fn parse_args(args: Vec<String>) -> Result<Config> {
         cl: file.cl,
     };
     let mut control = None;
-    let mut cli_schedule = Vec::new();
+    let (mut cli_schedule, mut cli_coords) = (Vec::new(), Vec::new());
     let mut it = args.into_iter();
     while let Some(a) = it.next() {
         let mut value = || it.next().with_context(|| format!("{a} needs a value"));
@@ -133,7 +137,8 @@ fn parse_args(args: Vec<String>) -> Result<Config> {
             "--config" => {
                 value()?;
             }
-            "--coordinator" => cfg.coordinator = Some(value()?),
+            "--coordinator" => cli_coords.push(value()?),
+            "--pool" => cfg.pool = Some(value()?),
             "--name" => cfg.name = value()?,
             "--advertise" => cfg.advertise = Some(value()?),
             "--schedule" => cli_schedule.push(control::Window::parse(&value()?)?),
@@ -167,6 +172,9 @@ fn parse_args(args: Vec<String>) -> Result<Config> {
         cfg.schedule = cli_schedule;
     }
     cfg.control = control.unwrap_or_else(|| endpoint::default_path(&cfg.workdir));
+    if !cli_coords.is_empty() {
+        cfg.coordinators = corefarm_proto::failover::parse_list(&cli_coords);
+    }
     Ok(cfg)
 }
 
@@ -529,33 +537,33 @@ fn run(args: Vec<String>) -> Result<()> {
         schedule: cfg.schedule.clone(),
         max_load: cfg.max_load,
     });
-    match &cfg.coordinator {
-        Some(addr) => {
-            let tls = match &cfg.tls {
-                Some(dir) => {
-                    Some(corefarm_proto::tls::client_config(&corefarm_proto::tls::TlsFiles::in_dir(dir, "helper"))?)
-                }
-                None => None,
-            };
-            control::spawn_coordinator(
-                Arc::clone(&control),
-                control::CoordinatorLink {
-                    addr: addr.clone(),
-                    name: cfg.name.clone(),
-                    port: local.port(),
-                    advertise: cfg.advertise.clone(),
-                    info: HelperInfo {
-                        version: PROTOCOL_VERSION,
-                        platform: Platform::current(),
-                        sandbox,
-                        slots: cfg.slots as u32,
-                        toolchains: msvc.advertised(),
-                    },
-                    tls,
+    if cfg.coordinators.is_empty() {
+        control::spawn_monitor(Arc::clone(&control));
+    } else {
+        let tls = match &cfg.tls {
+            Some(dir) => {
+                Some(corefarm_proto::tls::client_config(&corefarm_proto::tls::TlsFiles::in_dir(dir, "helper"))?)
+            }
+            None => None,
+        };
+        control::spawn_coordinator(
+            Arc::clone(&control),
+            control::CoordinatorLink {
+                addrs: cfg.coordinators.clone(),
+                pool: cfg.pool.clone(),
+                name: cfg.name.clone(),
+                port: local.port(),
+                advertise: cfg.advertise.clone(),
+                info: HelperInfo {
+                    version: PROTOCOL_VERSION,
+                    platform: Platform::current(),
+                    sandbox,
+                    slots: cfg.slots as u32,
+                    toolchains: msvc.advertised(),
                 },
-            );
-        }
-        None => control::spawn_monitor(Arc::clone(&control)),
+                tls,
+            },
+        );
     }
     // Not fatal: the helper is useful without local status and pause.
     let info = local::Info { name: cfg.name.clone(), listen: local.to_string(), sandbox };

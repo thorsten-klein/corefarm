@@ -111,6 +111,26 @@ Examples:
    $ corefarm run --intercept g++,clang++ -- make -j64        # only C++ compiles
    $ corefarm run --exec protoc,flatc -- make -j64            # plus code generators
 
+When the command ends, ``run`` prints a short summary on stderr:
+
+.. code-block:: text
+
+   [corefarm] build finished in 41.3 s: 812 jobs (640 remote, 120 local, 40 cached, 12 fallback), cache hits 5 %; 37 other commands ran locally
+   [corefarm] top fallback reasons: 9x job used /opt/sdk/include/x.h, which is not exported (add --export to allow it); 3x 10.0.0.12:7700: connection refused
+
+* *remote*: ran on a helper; *local*: ran on one of ``corefarmd``'s local
+  slots; *cached*: answered by the :doc:`result cache <../cache>`;
+  *fallback*: tried the farm, then ran locally (the reason is shown; also
+  when ``corefarmd`` isn't running).
+* *other commands*: intercepted programs that can't be distributed, such as
+  link steps and compiler probes. They don't count as jobs.
+* The cache hit rate is cached jobs divided by all jobs.
+
+Every wrapper started by the build appends one line to a temporary file
+that ``run`` reads at the end, so the summary covers exactly this build,
+even when several builds share one daemon or the daemon isn't running. Set
+:envvar:`COREFARM_SUMMARY` to ``0`` to turn it off.
+
 .. _remote-tools:
 
 Remote tools (allow list)
