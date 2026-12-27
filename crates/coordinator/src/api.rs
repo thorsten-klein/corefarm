@@ -1,0 +1,468 @@
+//! The web UI and its JSON API: routing, login and roles, settings changes
+//! (each recorded in the audit log), history and statistics.
+
+use std::time::{Duration, Instant};
+
+use serde::Deserialize;
+
+use crate::Coordinator;
+use crate::auth::{self, Identity, Role};
+use crate::http::{Request, Response};
+use crate::state::{HelperSettings, InitiatorSettings};
+
+const UI_HTML: &str = include_str!("ui.html");
+const LOGIN_HTML: &str = include_str!("login.html");
+/// Points in the utilization chart.
+const CHART_POINTS: usize = 360;
+/// Slows down password guessing.
+const FAILED_LOGIN_DELAY: Duration = Duration::from_secs(1);
+const MAX_PRIORITY: u32 = 1000;
+
+/// Distinguishes a missing field from an explicit `null`.
+mod double_option {
+    use serde::{Deserialize, Deserializer};
+
+    pub fn deserialize<'de, D: Deserializer<'de>, T: Deserialize<'de>>(d: D) -> Result<Option<Option<T>>, D::Error> {
+        Option::<T>::deserialize(d).map(Some)
+    }
+}
+
+pub fn percent_decode(s: &str) -> String {
+    let hex = |c: u8| (c as char).to_digit(16).map(|d| d as u8);
+    let b = s.as_bytes();
+    let mut out = Vec::with_capacity(b.len());
+    let mut i = 0;
+    while i < b.len() {
+        if b[i] == b'%' && i + 2 < b.len() {
+            if let (Some(h), Some(l)) = (hex(b[i + 1]), hex(b[i + 2])) {
+                out.push(h << 4 | l);
+                i += 3;
+                continue;
+            }
+        }
+        out.push(b[i]);
+        i += 1;
+    }
+    String::from_utf8_lossy(&out).into_owned()
+}
+
+/// Pool names: short, no spaces or markup.
+fn valid_pool(p: &str) -> bool {
+    !p.is_empty() && p.len() <= 64 && p.chars().all(|c| c.is_ascii_alphanumeric() || "._-".contains(c))
+}
+
+fn parse<'a, T: Deserialize<'a>>(body: &'a [u8]) -> Result<T, Response> {
+    serde_json::from_slice(body).map_err(|e| Response::error(400, e.to_string()))
+}
+
+/// The request body as recorded in the audit log.
+fn audit_detail(body: &[u8]) -> String {
+    String::from_utf8_lossy(body).chars().filter(|c| !c.is_control()).take(500).collect()
+}
+
+impl Coordinator {
+    pub fn handle_http(&self, req: &Request) -> Response {
+        let path = req.path.split('?').next().unwrap_or("");
+        match (req.method.as_str(), path) {
+            ("GET", "/login") => return Response::html(LOGIN_HTML),
+            ("POST", "/api/login") => return self.login(req),
+            ("POST", "/api/logout") => return self.logout(req),
+            _ => {}
+        }
+        let who = self.identify(req);
+        if req.method == "GET" && (path == "/" || path == "/index.html") {
+            return if who.is_some() { Response::html(UI_HTML) } else { Response::redirect("/login") };
+        }
+        let Some(who) = who else { return Response::error(401, "login required") };
+        match req.method.as_str() {
+            "GET" => self.get(path, &who),
+            "POST" => self.post(path, req, &who),
+            _ => Response::error(405, "method not allowed"),
+        }
+    }
+
+    /// Who is asking: everyone is an admin without `--users`; otherwise a
+    /// bearer token or a session cookie decides.
+    fn identify(&self, req: &Request) -> Option<Identity> {
+        let Some(users) = &self.users else {
+            return Some(Identity { user: "anonymous".into(), role: Role::Admin, bearer: false });
+        };
+        if let Some(auth) = req.header("authorization") {
+            return auth.strip_prefix("Bearer ").and_then(|t| users.check_token(t.trim()));
+        }
+        let token = auth::cookie(req.header("cookie")?, auth::COOKIE)?;
+        self.sessions.lookup(token, Instant::now())
+    }
+
+    fn get(&self, path: &str, who: &Identity) -> Response {
+        let st = self.state.lock().unwrap();
+        match path {
+            "/api/state" => Response::json(&st.snapshot()),
+            "/api/me" => Response::json(&serde_json::json!({
+                "user": who.user, "role": who.role, "login": self.users.is_some(),
+            })),
+            "/api/stats" => Response::json(&st.stats(CHART_POINTS)),
+            "/api/audit" => Response::json(&st.audit_log()),
+            "/api/builds.csv" => Response::csv(st.builds_csv(), "corefarm-builds.csv"),
+            "/api/jobs.csv" => Response::csv(st.jobs_csv(), "corefarm-jobs.csv"),
+            _ => match path.strip_prefix("/api/builds/").map(str::parse::<u64>) {
+                Some(Ok(id)) => match st.build(id) {
+                    Some((build, jobs)) => Response::json(&serde_json::json!({ "build": build, "jobs": jobs })),
+                    None => Response::error(404, format!("no build {id} in the history")),
+                },
+                _ => Response::error(404, "not found"),
+            },
+        }
+    }
+
+    fn post(&self, path: &str, req: &Request, who: &Identity) -> Response {
+        // A custom header can't be sent cross-site without a CORS preflight,
+        // which this server never approves. Bearer tokens aren't sent by
+        // browsers on their own, so they need no such proof.
+        if !who.bearer && req.header("x-corefarm") != Some("1") {
+            return Response::error(403, "missing X-Corefarm header");
+        }
+        if who.role < Role::Admin {
+            return Response::error(403, "changing settings needs the admin role");
+        }
+        if let Some(name) = path.strip_prefix("/api/helpers/") {
+            self.update_helper(&percent_decode(name), &req.body, who)
+        } else if let Some(name) = path.strip_prefix("/api/initiators/") {
+            self.update_initiator(&percent_decode(name), &req.body, who)
+        } else if path == "/api/settings" {
+            self.update_settings(&req.body, who)
+        } else {
+            Response::error(404, "not found")
+        }
+    }
+
+    fn login(&self, req: &Request) -> Response {
+        #[derive(Deserialize)]
+        #[serde(deny_unknown_fields)]
+        struct Login {
+            user: String,
+            password: String,
+        }
+        if req.header("x-corefarm") != Some("1") {
+            return Response::error(403, "missing X-Corefarm header");
+        }
+        let Some(users) = &self.users else { return Response::error(404, "login is not enabled") };
+        let l: Login = match parse(&req.body) {
+            Ok(l) => l,
+            Err(r) => return r,
+        };
+        match users.check_password(&l.user, &l.password) {
+            Some(id) => {
+                eprintln!("[coordinator] login: {} ({:?})", id.user, id.role);
+                let token = self.sessions.create(&id, Instant::now());
+                Response::json(&serde_json::json!({ "user": id.user, "role": id.role }))
+                    .with_header("Set-Cookie", auth::session_cookie(&token))
+            }
+            None => {
+                eprintln!("[coordinator] failed login for {:?}", l.user);
+                std::thread::sleep(FAILED_LOGIN_DELAY);
+                Response::error(401, "wrong user name or password")
+            }
+        }
+    }
+
+    fn logout(&self, req: &Request) -> Response {
+        if let Some(token) = req.header("cookie").and_then(|c| auth::cookie(c, auth::COOKIE)) {
+            self.sessions.remove(token);
+        }
+        Response::json(&serde_json::json!({ "ok": true })).with_header("Set-Cookie", auth::clear_cookie())
+    }
+
+    fn update_helper(&self, name: &str, body: &[u8], who: &Identity) -> Response {
+        #[derive(Deserialize)]
+        #[serde(deny_unknown_fields)]
+        struct Update {
+            enabled: Option<bool>,
+            /// `null` clears the override.
+            #[serde(default, with = "double_option")]
+            slots: Option<Option<u32>>,
+            #[serde(default, with = "double_option")]
+            pool: Option<Option<String>>,
+        }
+        let u: Update = match parse(body) {
+            Ok(u) => u,
+            Err(r) => return r,
+        };
+        if u.pool.as_ref().is_some_and(|p| p.as_deref().is_some_and(|p| !valid_pool(p))) {
+            return Response::error(400, "pool names use letters, digits, '.', '_' and '-' (at most 64)");
+        }
+        let mut st = self.state.lock().unwrap();
+        if !st.has_helper(name) {
+            return Response::error(404, format!("no helper named {name}"));
+        }
+        let mut s: HelperSettings = st.helper_settings(name);
+        if let Some(e) = u.enabled {
+            s.enabled = e;
+        }
+        if let Some(slots) = u.slots {
+            s.slots = slots;
+        }
+        if let Some(pool) = u.pool {
+            s.pool = pool;
+        }
+        eprintln!(
+            "[coordinator] helper {name}: {}, slots: {}, pool: {} (by {})",
+            if s.enabled { "enabled" } else { "disabled" },
+            s.slots.map(|n| n.to_string()).unwrap_or_else(|| "own setting".into()),
+            s.pool.as_deref().unwrap_or("own setting"),
+            who.user
+        );
+        st.set_helper_settings(name, s.clone());
+        st.audit(&who.user, &format!("helper {name}"), audit_detail(body));
+        self.save(&st);
+        Response::json(&s)
+    }
+
+    fn update_initiator(&self, name: &str, body: &[u8], who: &Identity) -> Response {
+        /// Missing fields keep their value; `null` returns to the
+        /// initiator's own setting.
+        #[derive(Deserialize)]
+        #[serde(deny_unknown_fields)]
+        struct Update {
+            #[serde(default, with = "double_option")]
+            pool: Option<Option<String>>,
+            #[serde(default, with = "double_option")]
+            priority: Option<Option<u32>>,
+        }
+        let u: Update = match parse(body) {
+            Ok(u) => u,
+            Err(r) => return r,
+        };
+        if u.pool.as_ref().is_some_and(|p| p.as_deref().is_some_and(|p| !valid_pool(p))) {
+            return Response::error(400, "pool names use letters, digits, '.', '_' and '-' (at most 64)");
+        }
+        if u.priority.flatten().is_some_and(|p| p == 0 || p > MAX_PRIORITY) {
+            return Response::error(400, format!("priority must be 1 to {MAX_PRIORITY}"));
+        }
+        let mut st = self.state.lock().unwrap();
+        if !st.has_initiator(name) {
+            return Response::error(404, format!("no initiator named {name}"));
+        }
+        let mut s: InitiatorSettings = st.initiator_settings(name);
+        if let Some(pool) = u.pool {
+            s.pool = pool;
+        }
+        if let Some(priority) = u.priority {
+            s.priority = priority;
+        }
+        eprintln!("[coordinator] initiator {name}: {s:?} (by {})", who.user);
+        st.set_initiator_settings(name, s.clone());
+        st.audit(&who.user, &format!("initiator {name}"), audit_detail(body));
+        self.save(&st);
+        Response::json(&s)
+    }
+
+    fn update_settings(&self, body: &[u8], who: &Identity) -> Response {
+        /// Missing fields keep their value; `null` clears a limit.
+        #[derive(Deserialize)]
+        #[serde(deny_unknown_fields)]
+        struct Update {
+            #[serde(default, with = "double_option")]
+            max_remote_per_initiator: Option<Option<u32>>,
+            #[serde(default, with = "double_option")]
+            max_load: Option<Option<f64>>,
+            #[serde(default, with = "double_option")]
+            min_free_mem_mb: Option<Option<u64>>,
+        }
+        let u: Update = match parse(body) {
+            Ok(u) => u,
+            Err(r) => return r,
+        };
+        if u.max_load.flatten().is_some_and(|l| l.is_nan() || l <= 0.0)
+            || u.max_remote_per_initiator.flatten() == Some(0)
+        {
+            return Response::error(400, "values must be positive");
+        }
+        let mut st = self.state.lock().unwrap();
+        let mut new = st.persisted.settings.clone();
+        if let Some(v) = u.max_remote_per_initiator {
+            new.max_remote_per_initiator = v;
+        }
+        if let Some(v) = u.max_load {
+            new.max_load = v;
+        }
+        if let Some(v) = u.min_free_mem_mb {
+            new.min_free_mem_mb = v;
+        }
+        eprintln!("[coordinator] settings: {new:?} (by {})", who.user);
+        st.persisted.settings = new.clone();
+        st.audit(&who.user, "settings", audit_detail(body));
+        self.save(&st);
+        Response::json(&new)
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::auth::Users;
+    use crate::autoscale::ScaleConfig;
+    use crate::state::{InitiatorHello, Persisted, State};
+    use corefarm_proto::PROTOCOL_VERSION;
+
+    #[test]
+    fn decodes_names() {
+        assert_eq!(percent_decode("build%2D1"), "build-1");
+        assert_eq!(percent_decode("a%20b"), "a b");
+        assert_eq!(percent_decode("plain"), "plain");
+        assert_eq!(percent_decode("bad%zz"), "bad%zz");
+        assert_eq!(percent_decode("end%2"), "end%2");
+        assert!(valid_pool("gpu-1.x_y") && !valid_pool("") && !valid_pool("a b") && !valid_pool("<b>"));
+    }
+
+    fn coord(users: Option<Users>) -> Coordinator {
+        let scale = ScaleConfig {
+            up: None,
+            down: None,
+            up_after: Duration::ZERO,
+            idle_after: Duration::ZERO,
+            interval: Duration::ZERO,
+        };
+        let file = std::env::temp_dir().join(format!("corefarm-coord-test-{}-{}.json", std::process::id(), {
+            use std::sync::atomic::{AtomicU32, Ordering};
+            static N: AtomicU32 = AtomicU32::new(0);
+            N.fetch_add(1, Ordering::Relaxed)
+        }));
+        Coordinator::new(State::new(Persisted::default()), file, users, scale)
+    }
+
+    fn get(path: &str, headers: &[(&str, &str)]) -> Request {
+        let headers = headers.iter().map(|(k, v)| (k.to_string(), v.to_string())).collect();
+        Request { method: "GET".into(), path: path.into(), headers, body: vec![] }
+    }
+
+    fn post(path: &str, body: &str, header: bool) -> Request {
+        post_with(path, body, if header { &[("X-Corefarm", "1")] } else { &[] })
+    }
+
+    fn post_with(path: &str, body: &str, headers: &[(&str, &str)]) -> Request {
+        let headers = headers.iter().map(|(k, v)| (k.to_string(), v.to_string())).collect();
+        Request { method: "POST".into(), path: path.into(), headers, body: body.as_bytes().to_vec() }
+    }
+
+    #[test]
+    fn api() {
+        let c = coord(None);
+        assert_eq!(c.handle_http(&get("/api/state", &[])).status, 200);
+        assert_eq!(c.handle_http(&get("/", &[])).status, 200, "no login without --users");
+        assert_eq!(c.handle_http(&post("/api/settings", "{}", false)).status, 403);
+        assert_eq!(c.handle_http(&post("/api/settings", r#"{"max_load": 0.8}"#, true)).status, 200);
+        assert_eq!(c.state.lock().unwrap().persisted.settings.max_load, Some(0.8));
+        assert_eq!(c.handle_http(&post("/api/settings", r#"{"max_load": -1}"#, true)).status, 400);
+        // Missing fields keep their value, unknown ones are rejected, `null` clears.
+        assert_eq!(c.handle_http(&post("/api/settings", r#"{"min_free_mem_mb": 512}"#, true)).status, 200);
+        assert_eq!(c.state.lock().unwrap().persisted.settings.max_load, Some(0.8));
+        assert_eq!(c.handle_http(&post("/api/settings", r#"{"max_loads": 1}"#, true)).status, 400);
+        assert_eq!(c.handle_http(&post("/api/settings", r#"{"max_load": null}"#, true)).status, 200);
+        assert_eq!(c.state.lock().unwrap().persisted.settings.max_load, None);
+        assert_eq!(c.state.lock().unwrap().persisted.settings.min_free_mem_mb, Some(512));
+        assert_eq!(c.handle_http(&post("/api/helpers/nope", r#"{"enabled": false}"#, true)).status, 404);
+
+        c.state.lock().unwrap().helper_connected(
+            "h1",
+            "10.0.0.1:7700".into(),
+            corefarm_proto::HelperInfo {
+                version: PROTOCOL_VERSION,
+                platform: corefarm_proto::Platform::current(),
+                sandbox: false,
+                slots: 8,
+            },
+            None,
+        );
+        assert_eq!(c.handle_http(&post("/api/helpers/h1", r#"{"slots": 2}"#, true)).status, 200);
+        assert_eq!(c.state.lock().unwrap().helper_settings("h1").slots, Some(2));
+        // `null` clears the override; a missing field leaves it alone.
+        assert_eq!(c.handle_http(&post("/api/helpers/h1", r#"{"enabled": false}"#, true)).status, 200);
+        let off = HelperSettings { enabled: false, slots: Some(2), pool: None };
+        assert_eq!(c.state.lock().unwrap().helper_settings("h1"), off);
+        assert_eq!(c.handle_http(&post("/api/helpers/h1", r#"{"slots": null}"#, true)).status, 200);
+        assert_eq!(c.state.lock().unwrap().helper_settings("h1").slots, None);
+        assert_eq!(c.handle_http(&post("/api/helpers/h1", r#"{"bogus": 1}"#, true)).status, 400);
+        assert_eq!(c.handle_http(&post("/api/helpers/h1", r#"{"pool": "a b"}"#, true)).status, 400);
+        assert_eq!(c.handle_http(&post("/api/helpers/h1", r#"{"pool": "gpu"}"#, true)).status, 200);
+
+        let hello = InitiatorHello { pool: None, priority: None, local_slots: 4 };
+        c.state.lock().unwrap().initiator_connected("me@box", hello);
+        assert_eq!(c.handle_http(&post("/api/initiators/me%40box", r#"{"priority": 5}"#, true)).status, 200);
+        assert_eq!(c.state.lock().unwrap().initiator_settings("me@box").priority, Some(5));
+        assert_eq!(c.handle_http(&post("/api/initiators/me@box", r#"{"priority": 0}"#, true)).status, 400);
+        assert_eq!(c.handle_http(&post("/api/initiators/nobody", r#"{"priority": 2}"#, true)).status, 404);
+
+        let audit = c.state.lock().unwrap().audit_log();
+        assert_eq!(audit[0].action, "initiator me@box");
+        assert_eq!(audit[0].user, "anonymous");
+        assert!(audit.iter().any(|a| a.action == "settings" && a.detail.contains("max_load")));
+
+        assert_eq!(c.handle_http(&get("/api/builds/1", &[])).status, 404);
+        assert_eq!(c.handle_http(&get("/api/builds/x", &[])).status, 404);
+        let csv = c.handle_http(&get("/api/jobs.csv", &[]));
+        assert_eq!((csv.status, csv.content_type), (200, "text/csv; charset=utf-8"));
+        assert_eq!(c.handle_http(&get("/api/stats?x=1", &[])).status, 200);
+        let _ = std::fs::remove_file(&c.state_file);
+    }
+
+    fn users() -> (Users, String) {
+        let token = "t0ken";
+        let users = Users {
+            user: vec![
+                auth::User { name: "ann".into(), role: Role::Admin, password: auth::hash_password("pw", 10) },
+                auth::User { name: "vic".into(), role: Role::Viewer, password: auth::hash_password("pw", 10) },
+            ],
+            token: vec![auth::Token { name: "ci".into(), role: Role::Admin, sha256: auth::token_hash(token) }],
+        };
+        (users, token.into())
+    }
+
+    fn login(c: &Coordinator, user: &str) -> String {
+        let r = c.handle_http(&post("/api/login", &format!(r#"{{"user": "{user}", "password": "pw"}}"#), true));
+        assert_eq!(r.status, 200);
+        let cookie = &r.headers.iter().find(|(k, _)| *k == "Set-Cookie").unwrap().1;
+        assert!(cookie.contains("HttpOnly") && cookie.contains("SameSite=Strict"));
+        cookie.split(';').next().unwrap().to_owned()
+    }
+
+    #[test]
+    fn login_and_roles() {
+        let (u, token) = users();
+        let c = coord(Some(u));
+        assert_eq!(c.handle_http(&get("/api/state", &[])).status, 401);
+        assert_eq!(c.handle_http(&get("/", &[])).status, 302);
+        assert_eq!(c.handle_http(&get("/login", &[])).status, 200);
+        assert_eq!(c.handle_http(&post("/api/settings", "{}", true)).status, 401);
+        assert_eq!(c.handle_http(&get("/api/state", &[("Cookie", "cf_session=forged")])).status, 401);
+
+        let viewer = login(&c, "vic");
+        assert_eq!(c.handle_http(&get("/api/state", &[("Cookie", &viewer)])).status, 200);
+        assert_eq!(c.handle_http(&get("/", &[("Cookie", &viewer)])).status, 200);
+        let r = c.handle_http(&post_with("/api/settings", "{}", &[("Cookie", &viewer), ("X-Corefarm", "1")]));
+        assert_eq!(r.status, 403, "viewers can't change settings");
+
+        let admin = login(&c, "ann");
+        let r = c.handle_http(&post_with("/api/settings", r#"{"max_load": 1}"#, &[("Cookie", &admin)]));
+        assert_eq!(r.status, 403, "cookie sessions still need the CSRF header");
+        let r = c.handle_http(&post_with(
+            "/api/settings",
+            r#"{"max_load": 1}"#,
+            &[("Cookie", &admin), ("X-Corefarm", "1")],
+        ));
+        assert_eq!(r.status, 200);
+        assert_eq!(c.state.lock().unwrap().audit_log()[0].user, "ann");
+
+        // Bearer tokens: no cookie, no CSRF header needed.
+        let bearer = format!("Bearer {token}");
+        let r = c.handle_http(&post_with("/api/settings", r#"{"max_load": 2}"#, &[("Authorization", &bearer)]));
+        assert_eq!(r.status, 200);
+        assert_eq!(c.state.lock().unwrap().audit_log()[0].user, "token:ci");
+        assert_eq!(c.handle_http(&get("/api/me", &[("Authorization", "Bearer wrong")])).status, 401);
+
+        let r = c.handle_http(&post_with("/api/logout", "", &[("Cookie", &admin)]));
+        assert_eq!(r.status, 200);
+        assert_eq!(c.handle_http(&get("/api/state", &[("Cookie", &admin)])).status, 401);
+        let _ = std::fs::remove_file(&c.state_file);
+    }
+}

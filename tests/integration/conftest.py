@@ -119,8 +119,8 @@ class Coordinator(Proc):
                      "coordinator to listen")
         self.addr, self.ui = m.group(1), m.group(2)
 
-    def api(self, path, body=None, header=True):
-        """GET (body None) or POST JSON to the web API; returns (status, json)."""
+    def raw(self, path, body=None, header=True, headers=None):
+        """GET (body None) or POST JSON; returns (status, headers, body bytes)."""
         import json
         import urllib.error
         import urllib.request
@@ -130,11 +130,19 @@ class Coordinator(Proc):
             req.add_header("Content-Type", "application/json")
             if header:
                 req.add_header("X-Corefarm", "1")
+        for k, v in (headers or {}).items():
+            req.add_header(k, v)
         try:
             with urllib.request.urlopen(req, timeout=10) as r:
-                return r.status, json.loads(r.read() or b"null")
+                return r.status, r.headers, r.read()
         except urllib.error.HTTPError as e:
-            return e.code, json.loads(e.read() or b"null")
+            return e.code, e.headers, e.read()
+
+    def api(self, path, body=None, header=True, headers=None):
+        """GET (body None) or POST JSON to the web API; returns (status, json)."""
+        import json
+        status, _, data = self.raw(path, body, header, headers)
+        return status, json.loads(data or b"null")
 
     def state(self):
         return self.api("/api/state")[1]
@@ -142,7 +150,7 @@ class Coordinator(Proc):
 
 class Daemon(Proc):
     def __init__(self, bin_dir, workdir: pathlib.Path, helpers, local_slots=0, tls=None, exports=(), extra=(),
-                 coordinator=None):
+                 coordinator=None, env=None, log_name="corefarmd.log"):
         # Unix socket paths are limited to ~104 bytes (macOS), and pytest's
         # temp directories can be longer, so the socket gets a short home.
         self.endpoint = (f"127.0.0.1:{free_port()}" if os.name == "nt"
@@ -157,7 +165,7 @@ class Daemon(Proc):
         if coordinator:
             argv += ["--coordinator", coordinator]
         argv += list(extra)
-        super().__init__("corefarmd", argv, workdir / "corefarmd.log")
+        super().__init__("corefarmd", argv, workdir / log_name, env=env)
         wait_for(lambda: "listening on" in self.text() or not self.alive, "corefarmd to listen")
         assert self.alive, self.text()
 

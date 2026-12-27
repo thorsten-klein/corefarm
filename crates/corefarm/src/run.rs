@@ -28,7 +28,8 @@ Environment:
   COREFARM_CACHE     1: reuse results of identical compiles (key: compiler, options, preprocessed source)
   COREFARM_CACHE_DIR, COREFARM_CACHE_SIZE (MB)
   COREFARM_VERBOSE   explain local fallbacks
-  COREFARM_NO_EXEC   never use sandboxed remote execution";
+  COREFARM_NO_EXEC   never use sandboxed remote execution
+  COREFARM_SUMMARY   0: no build summary at the end of corefarm run";
 
 const DEFAULT_COMPILERS: &[&str] = &["cc", "c++", "gcc", "g++", "clang", "clang++"];
 
@@ -106,15 +107,23 @@ fn run(args: &[std::ffi::OsString]) -> anyhow::Result<i32> {
         Ok(existing) if !existing.is_empty() => format!("{}:{existing}", shim.display()),
         _ => shim.display().to_string(),
     };
-    let status = Command::new(&command[0])
-        .args(&command[1..])
+    let summary = crate::summary::SummaryFile::create();
+    let mut cmd = Command::new(&command[0]);
+    cmd.args(&command[1..])
         .env("LD_PRELOAD", preload)
         .env("COREFARM_STUB", stub)
         .env("COREFARM_INTERCEPT", names.join(":"))
         .env("COREFARM_EXEC", exec.join(":"))
-        .env_remove(crate::NESTED_ENV)
-        .status()
-        .with_context(|| format!("run {}", command[0]))?;
+        .env_remove(crate::NESTED_ENV);
+    match &summary {
+        Some(f) => cmd.env(crate::summary::FILE_ENV, f.path()),
+        None => cmd.env_remove(crate::summary::FILE_ENV),
+    };
+    let started = std::time::Instant::now();
+    let status = cmd.status().with_context(|| format!("run {}", command[0]))?;
+    if let Some(f) = summary {
+        eprintln!("{}", f.summary().render(started.elapsed()));
+    }
     Ok(corefarm_proto::exit_code(status))
 }
 

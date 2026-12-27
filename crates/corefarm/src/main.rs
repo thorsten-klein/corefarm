@@ -19,6 +19,7 @@ mod args;
 mod cache;
 mod outputs;
 mod run;
+mod summary;
 
 use std::ffi::OsString;
 use std::io::Write;
@@ -75,14 +76,25 @@ fn main() {
     };
 
     let code = match try_remote(&argv, miss.as_ref()) {
-        Ok(Outcome::Done(code)) => code,
+        Ok(Outcome::Done(code)) => {
+            summary::record(summary::Kind::Remote, None);
+            code
+        }
         Ok(Outcome::Local(slot)) => {
             let code = run_local(&argv);
-            drop(slot);
+            match (slot, summary::take_fallback()) {
+                (_, Some(why)) => summary::record(summary::Kind::Fallback, Some(&why)),
+                (Some(mut sock), None) => {
+                    summary::record(summary::Kind::Local, None);
+                    let _ = write_frame(&mut sock, &StubMsg::LocalDone { exit_code: code });
+                }
+                (None, None) => summary::record(summary::Kind::Other, None),
+            }
             code
         }
         Err(e) => {
             eprintln!("corefarm: {e:#}; running locally");
+            summary::record(summary::Kind::Fallback, Some(&format!("{e:#}")));
             run_local(&argv)
         }
     };
@@ -237,6 +249,7 @@ fn prepare_cache(argv: &[OsString]) -> Result<Prepared> {
 
 /// Tells corefarmd about a cache hit, for its log and statistics.
 fn report_cache_hit(label: &str) {
+    summary::record(summary::Kind::Cached, None);
     if let Ok(mut sock) = ipc::connect(&ipc::default_endpoint()) {
         let _ = write_frame(&mut sock, &StubMsg::CacheHit { label: label.to_owned() });
     }
@@ -282,6 +295,7 @@ fn try_remote(argv: &[OsString], miss: Option<&CacheMiss>) -> Result<Outcome> {
             if verbose() {
                 eprintln!("corefarm: no corefarmd at {endpoint} ({e}); running locally");
             }
+            summary::note_fallback("corefarmd not reachable");
             return Ok(Outcome::Local(None));
         }
     };
@@ -309,6 +323,7 @@ fn handle_fallback(reason: String) -> Result<Outcome> {
     if verbose() {
         eprintln!("corefarm: {reason}; running locally");
     }
+    summary::note_fallback(&reason);
     Ok(Outcome::Local(None))
 }
 
