@@ -27,7 +27,7 @@ use std::sync::Mutex;
 use std::sync::atomic::{AtomicI32, AtomicU64, AtomicUsize, Ordering};
 
 use anyhow::{Context, Result, bail};
-use corefarm_proto::ipc::{self, LocalStream};
+use corefarm_proto::ipc::LocalStream;
 use corefarm_proto::msvc::{ToolchainNeed, is_clang_cl, is_msvc_driver, parse_cl_banner, parse_clang_cl_version};
 use corefarm_proto::{
     CompileJob, DaemonMsg, Digest, Lang, Mode, Modes, StubMsg, compiler_basename, digest, digest_hex, exit_code,
@@ -168,7 +168,7 @@ fn prepare(argv: &[OsString]) -> Result<Option<(Ctx, Vec<Plan>)>> {
     let settings = cache::Settings::from_env();
     let remote = settings.as_ref().and_then(crate::open_remote);
     let cache = settings.map(cache::Cache::new);
-    if cache.is_none() && ipc::connect(&ipc::default_endpoint()).is_err() {
+    if cache.is_none() && crate::autostart::connect().is_err() {
         // Nothing to gain: let the compiler handle all sources (and /MP) itself.
         return Ok(None);
     }
@@ -426,10 +426,11 @@ fn need(ctx: &Ctx, plan: &Plan) -> ToolchainNeed {
 }
 
 fn remote(ctx: &Ctx, plan: &Plan, pre: &mut Option<Vec<u8>>, out: &mut JobOut) -> Result<Attempt> {
-    let Ok(mut sock) = ipc::connect(&ipc::default_endpoint()) else { return Ok(Attempt::Local(None)) };
+    let Ok(mut sock) = crate::autostart::connect() else { return Ok(Attempt::Local(None)) };
     let label = args::label(&ctx.driver, plan);
     let modes = Modes { compile: true, exec: false };
-    write_frame(&mut sock, &StubMsg::AcquireMsvc { label, modes, need: need(ctx, plan) })?;
+    let acquire = StubMsg::AcquireMsvc { label, modes, need: need(ctx, plan) };
+    write_frame(&mut sock, &crate::autostart::first_message(acquire))?;
     match read_frame(&mut sock)? {
         DaemonMsg::RunLocal => return Ok(Attempt::Local(Some(sock))),
         DaemonMsg::RunRemote(Mode::Compile) => {}

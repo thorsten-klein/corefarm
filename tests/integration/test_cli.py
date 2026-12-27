@@ -33,7 +33,8 @@ def test_run_without_command_shows_usage(bin_dir):
 def test_wrapper_without_daemon_runs_locally(bin_dir, tmp_path):
     src = tmp_path / "a.c"
     src.write_text("int main(void) { return 0; }\n")
-    env = {"PATH": "/usr/bin:/bin", "COREFARM_SOCKET": str(tmp_path / "missing.sock"), "COREFARM_VERBOSE": "1"}
+    env = {"PATH": "/usr/bin:/bin", "COREFARM_SOCKET": str(tmp_path / "missing.sock"), "COREFARM_VERBOSE": "1",
+           "COREFARM_AUTOSTART": "0"}
     r = run([binary(bin_dir, "corefarm"), "cc", "-c", "a.c", "-o", "a.o"], cwd=tmp_path, env=env)
     assert r.returncode == 0, r.stderr
     assert (tmp_path / "a.o").exists()
@@ -41,7 +42,7 @@ def test_wrapper_without_daemon_runs_locally(bin_dir, tmp_path):
 
 
 def test_non_compiler_passes_through(bin_dir, tmp_path):
-    env = {"PATH": "/usr/bin:/bin", "COREFARM_SOCKET": str(tmp_path / "missing.sock")}
+    env = {"PATH": "/usr/bin:/bin", "COREFARM_SOCKET": str(tmp_path / "missing.sock"), "COREFARM_AUTOSTART": "0"}
     r = run([binary(bin_dir, "corefarm"), "sh", "-c", "echo out; echo err >&2; exit 7"], env=env)
     assert (r.returncode, r.stdout, r.stderr) == (7, "out\n", "err\n")
 

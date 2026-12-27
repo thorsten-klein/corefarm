@@ -8,11 +8,17 @@
 use std::process::Command;
 
 pub const USAGE: &str = "\
-usage: corefarm <program> [args...]
+usage: corefarm init [--coordinator HOST:PORT | --helper HOST:PORT] [--join BUNDLE] [OPTIONS]
+       corefarm doctor [--json] [-- <compile or build command>]
+       corefarm <program> [args...]
        corefarm run [--intercept PROG,...] [--exec PROG,...] [--export DIR] -- <command> [args...]
        corefarm tasks FILE [-j N] [--keep-going]
        corefarm cache [stats|clear]
        corefarm cache serve --listen ADDR --dir DIR [OPTIONS]
+
+init writes the config file and sets up corefarmd (see corefarm init --help); doctor checks the
+setup and tells what to fix (see corefarm doctor --help). Start with: corefarm init, corefarm doctor,
+corefarm run -- make -j32.
 
 Wrapper mode runs one program through corefarmd (CC=\"corefarm gcc\"). With cl or clang-cl,
 each source of a /c invocation becomes its own job; installed as cl.exe, corefarm acts as
@@ -42,6 +48,7 @@ Environment:
   COREFARM_SOCKET    corefarmd endpoint
   COREFARM_EXPORT    extra directories remote jobs may read, colon-separated
   COREFARM_PROJECT_ROOT  project root to use instead of the detected one
+  COREFARM_AUTOSTART 0: don't start corefarmd in the background when it isn't running
   COREFARM_CACHE     1: reuse results of identical compiles (key: compiler, options, preprocessed source)
   COREFARM_CACHE_DIR, COREFARM_CACHE_SIZE (MB)
   COREFARM_CACHE_REMOTE  shared cache server, http(s)://host:port
@@ -175,6 +182,7 @@ fn run(args: &[std::ffi::OsString]) -> anyhow::Result<i32> {
         Ok(existing) if !existing.is_empty() => format!("{}:{existing}", shim.display()),
         _ => shim.display().to_string(),
     };
+    crate::autostart::announce();
     let summary = crate::summary::SummaryFile::create();
     let cap = capacity();
     let mut cmd = Command::new(&command[0]);
@@ -183,6 +191,7 @@ fn run(args: &[std::ffi::OsString]) -> anyhow::Result<i32> {
         .env("COREFARM_STUB", stub)
         .env("COREFARM_INTERCEPT", names.join(":"))
         .env("COREFARM_EXEC", exec.join(":"))
+        .env(corefarm_proto::status::BUILD_ENV, crate::autostart::build_tag(&command))
         .env_remove(crate::NESTED_ENV);
     if let Some(v) = export_env(&exports) {
         cmd.env("COREFARM_EXPORT", v);
@@ -204,6 +213,23 @@ fn run(args: &[std::ffi::OsString]) -> anyhow::Result<i32> {
         eprintln!("{}", f.summary().render_with(started.elapsed(), &ctx));
     }
     Ok(corefarm_proto::exit_code(status))
+}
+
+/// The environment `corefarm run` gives a build, for `corefarm doctor`'s
+/// trace mode: preload shim, stub and the programs to intercept.
+#[cfg(corefarm_shim)]
+pub fn trace_env() -> anyhow::Result<Vec<(String, String)>> {
+    use anyhow::Context;
+    let exec = corefarm_proto::config::Config::load().daemon.remote_tools;
+    let mut names = vec![ALL_COMPILERS.to_owned()];
+    names.extend(exec.iter().filter(|e| !names.contains(e)).cloned().collect::<Vec<_>>());
+    let stub = std::env::current_exe().context("locate corefarm executable")?;
+    Ok(vec![
+        ("LD_PRELOAD".into(), shim::install()?.display().to_string()),
+        ("COREFARM_STUB".into(), stub.display().to_string()),
+        ("COREFARM_INTERCEPT".into(), names.join(":")),
+        ("COREFARM_EXEC".into(), exec.join(":")),
+    ])
 }
 
 #[cfg(corefarm_shim)]

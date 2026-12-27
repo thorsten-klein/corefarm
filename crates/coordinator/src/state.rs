@@ -5,6 +5,7 @@ use std::collections::{BTreeMap, BTreeSet, HashMap, VecDeque};
 use std::path::Path;
 use std::time::{Duration, Instant};
 
+use corefarm_proto::status::BuildTag;
 use corefarm_proto::{Demand, HelperEntry, HelperInfo, HelperStatus, JobOutcome, JobRecord, JobReport, Mode};
 use serde::{Deserialize, Serialize};
 
@@ -133,6 +134,15 @@ pub struct Build {
     pub local_slots: u32,
     /// See [`Build::saved_ms`].
     pub saved_ms: u64,
+    /// `project: command` of a `corefarm run` build; empty for other jobs.
+    pub label: String,
+    /// Project directory name, working directory and command of the build.
+    pub project: String,
+    pub cwd: String,
+    pub command: String,
+    /// Identifies the `corefarm run` that started it.
+    #[serde(skip)]
+    tag_id: String,
 }
 
 impl Build {
@@ -154,6 +164,11 @@ impl Build {
             served_bytes: 0,
             local_slots: j.initiator_slots,
             saved_ms: 0,
+            label: j.tag.as_ref().map(BuildTag::label).unwrap_or_default(),
+            project: j.tag.as_ref().map(|t| t.project.clone()).unwrap_or_default(),
+            cwd: j.tag.as_ref().map(|t| t.cwd.clone()).unwrap_or_default(),
+            command: j.tag.as_ref().map(|t| t.command.clone()).unwrap_or_default(),
+            tag_id: j.tag.as_ref().map(|t| t.id.clone()).unwrap_or_default(),
         }
     }
 
@@ -209,6 +224,9 @@ pub struct JobView {
     pub success: bool,
     #[serde(default)]
     pub initiator_slots: u32,
+    /// The `corefarm run` build the job came from.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub tag: Option<BuildTag>,
 }
 
 fn yes() -> bool {
@@ -385,6 +403,7 @@ pub fn from_record(r: JobRecord) -> JobReport {
         served_bytes: r.served_bytes,
         lane: None,
         success: true,
+        build: None,
     }
 }
 
@@ -660,15 +679,17 @@ impl State {
         }
     }
 
-    /// The build a job starting at `started_ms` belongs to: the initiator's
-    /// latest, unless the job starts long after it ended.
-    fn build_for(&mut self, initiator: &str, started_ms: u64) -> u64 {
+    /// The build a job belongs to. Jobs of a `corefarm run` build (`tag`)
+    /// share that build. Other jobs go to the initiator's latest untagged
+    /// build, unless the job starts long after it ended.
+    fn build_for(&mut self, initiator: &str, started_ms: u64, tag: Option<&BuildTag>) -> u64 {
+        let id = tag.map_or("", |t| t.id.as_str());
         let current = self
             .builds
             .iter()
             .rev()
-            .find(|b| b.initiator == initiator)
-            .filter(|b| started_ms <= b.ended_ms + BUILD_GAP_MS);
+            .find(|b| b.initiator == initiator && b.tag_id == id)
+            .filter(|b| tag.is_some() || started_ms <= b.ended_ms + BUILD_GAP_MS);
         match current {
             Some(b) => b.id,
             None => {
@@ -702,7 +723,7 @@ impl State {
             }
         };
         JobView {
-            build: self.build_for(initiator, r.started_ms),
+            build: self.build_for(initiator, r.started_ms, r.build.as_ref()),
             initiator: initiator.to_owned(),
             outcome: outcome.into(),
             detail,
@@ -715,6 +736,7 @@ impl State {
             success: r.success,
             initiator_slots: slots,
             label: r.label,
+            tag: r.build,
         }
     }
 
@@ -801,9 +823,12 @@ impl State {
     }
 
     pub fn builds_csv(&self) -> String {
-        const HEAD: [&str; 13] = [
+        const HEAD: [&str; 16] = [
             "id",
             "initiator",
+            "project",
+            "cwd",
+            "command",
             "started",
             "wall_ms",
             "jobs",
@@ -821,6 +846,9 @@ impl State {
             out += &history::csv_row(&[
                 b.id.to_string(),
                 b.initiator.clone(),
+                b.project.clone(),
+                b.cwd.clone(),
+                b.command.clone(),
                 b.started.to_string(),
                 b.wall_ms.to_string(),
                 (b.remote + b.local + b.cached + b.fallback).to_string(),
@@ -1131,7 +1159,31 @@ mod tests {
             served_bytes: 10,
             lane: Some(0),
             success: true,
+            build: None,
         }
+    }
+
+    #[test]
+    fn tagged_jobs_form_their_own_builds() {
+        let mut s = State::new(Persisted::default());
+        s.initiator_connected("me@box", hello(None, None));
+        let tag = |id: &str| BuildTag {
+            id: id.into(),
+            project: "app".into(),
+            cwd: "/w/app".into(),
+            command: format!("make {id}"),
+        };
+        let tagged = |id: &str, t| JobReport { build: Some(tag(id)), ..job(JobOutcome::Local, t) };
+        // Two builds running at the same time, plus an untagged job, and a
+        // tagged job long after the first ones: still the same build.
+        s.record("me@box", vec![tagged("a", 1_000_000), tagged("b", 1_000_100), job(JobOutcome::Local, 1_000_200)]);
+        s.record("me@box", vec![tagged("a", 9_000_000)]);
+        let snap = s.snapshot();
+        assert_eq!(snap.builds.len(), 3);
+        let a = snap.builds.iter().find(|b| b.command == "make a").unwrap();
+        assert_eq!((a.local, a.label.as_str(), a.cwd.as_str()), (2, "app: make a", "/w/app"));
+        assert!(snap.builds.iter().any(|b| b.label.is_empty() && b.local == 1));
+        assert!(s.builds_csv().starts_with("id,initiator,project,cwd,command,"));
     }
 
     #[test]
@@ -1185,6 +1237,7 @@ mod tests {
             finished: 0,
             success: true,
             initiator_slots: 4,
+            tag: None,
         };
         let mut b = Build::new(&j);
         b.add(&j);

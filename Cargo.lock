@@ -137,6 +137,7 @@ dependencies = [
  "libc",
  "rustls",
  "serde",
+ "serde_json",
  "toml",
 ]
 

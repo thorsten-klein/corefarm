@@ -18,6 +18,10 @@
 //!
 //! stub      -> corefarmd  Capacity  -> DaemonMsg::Capacity{local, remote}
 //!
+//! (from `corefarm run` builds, the first stub message is wrapped in Tagged{build, msg})
+//!
+//! doctor    -> corefarmd  Status{cwd, paths}       -> Status(daemon status)
+//!
 //! corefarmd -> helper     Hello{version}                       -> HelperReply::Hello(info)
 //! corefarmd -> helper     Compile{version, job}                -> HelperReply::Working (repeated)
 //!                                                                 then Done | Rejected
@@ -49,6 +53,7 @@ pub mod pki;
 pub mod revocation;
 #[cfg(feature = "service")]
 pub mod service;
+pub mod status;
 #[cfg(feature = "tls")]
 pub mod tls;
 
@@ -57,7 +62,7 @@ pub mod tls;
 pub const PAUSED_PREFIX: &str = "paused: ";
 
 /// Bumped on any incompatible change to the helper protocol.
-pub const PROTOCOL_VERSION: u32 = 6;
+pub const PROTOCOL_VERSION: u32 = 7;
 
 /// How often a helper says it is still working on a job (protocol 5).
 pub const HEARTBEAT: std::time::Duration = std::time::Duration::from_secs(2);
@@ -395,6 +400,18 @@ pub enum StubMsg {
     },
     /// Asks for the slots this daemon can use; answered with `DaemonMsg::Capacity`.
     Capacity,
+    /// Any of the messages above, from a wrapper started by `corefarm run`:
+    /// the job belongs to this build.
+    Tagged {
+        build: status::BuildTag,
+        msg: Box<StubMsg>,
+    },
+    /// From `corefarm doctor`: answered with [`DaemonMsg::Status`]. `paths`
+    /// are checked against what sandboxed jobs started in `cwd` may read.
+    Status {
+        cwd: String,
+        paths: Vec<String>,
+    },
 }
 
 /// Per-build settings a stub sends with an exec job (`COREFARM_PROJECT_ROOT`,
@@ -428,6 +445,7 @@ pub enum DaemonMsg {
         local: u32,
         remote: u32,
     },
+    Status(Box<status::DaemonStatus>),
 }
 
 /// Messages from `corefarmd` to `corefarm-helper`. One request per TCP connection.
@@ -499,6 +517,8 @@ pub struct JobReport {
     pub lane: Option<u32>,
     /// Exit code 0. Local jobs whose wrapper didn't say count as successful.
     pub success: bool,
+    /// The `corefarm run` build the job belongs to (protocol 5).
+    pub build: Option<status::BuildTag>,
 }
 
 impl JobReport {

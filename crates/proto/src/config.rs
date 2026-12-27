@@ -31,6 +31,7 @@
 //! stall_timeout = 10
 //! retry_failed_locally = true
 //! toolchain_match = "version"    # or "exact"
+//! autostart = true
 //!
 //! [helper]
 //! listen = "0.0.0.0:7700"
@@ -120,6 +121,9 @@ pub struct DaemonConfig {
     /// Treat a directory holding several git repositories as one project
     /// (default: true).
     pub detect_workspace: Option<bool>,
+    /// Start `corefarmd` in the background when a build needs it and it
+    /// isn't running (default: on).
+    pub autostart: Option<bool>,
 }
 
 #[derive(Deserialize, Debug, Default, Clone, PartialEq)]

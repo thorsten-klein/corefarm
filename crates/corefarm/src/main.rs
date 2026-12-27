@@ -6,6 +6,8 @@
 //! corefarm tasks FILE [-j N]                   run the commands of a task file
 //! corefarm cache [stats|clear|serve]           local result cache, shared cache server
 //! corefarm certs init|issue|bundle|list|revoke the farm's certificates, see `certs`
+//! corefarm init [--helper H | --coordinator C] write the config file, set up corefarmd
+//! corefarm doctor [--json] [-- <cmd...>]       check the setup, explain where jobs would go
 //! corefarm cl [args...]                        MSVC driver, see `msvc` (also: installed as cl.exe)
 //! ```
 //!
@@ -20,11 +22,14 @@
 //! to running the program locally, so a build never breaks because of corefarm.
 
 mod args;
+mod autostart;
 mod basedir;
 mod cache;
 mod cache_server;
 mod certs;
+mod doctor;
 mod http;
+mod init;
 mod msvc;
 mod outputs;
 mod race;
@@ -82,7 +87,12 @@ fn main() {
         Some("tasks") => exit(tasks::main(&argv[1..])),
         Some("cache") => exit(cache_cmd(&argv[1..])),
         Some("certs") => exit(certs::main(&argv[1..])),
+        Some("doctor") => exit(doctor::main(&argv[1..])),
+        Some("init") => exit(init::main(&argv[1..])),
         _ => {}
+    }
+    if let Some(code) = doctor::trace_hook(&argv) {
+        exit(code);
     }
     if argv[0].to_str().is_some_and(msvc::is_driver) {
         exit(msvc::compile_all(&argv));
@@ -412,7 +422,7 @@ fn with_base_dirs(
 fn report_cache_hit(label: &str) {
     summary::record(summary::Kind::Cached, None);
     if let Ok(mut sock) = ipc::connect(&ipc::default_endpoint()) {
-        let _ = write_frame(&mut sock, &StubMsg::CacheHit { label: label.to_owned() });
+        let _ = write_frame(&mut sock, &autostart::first_message(StubMsg::CacheHit { label: label.to_owned() }));
     }
 }
 
@@ -553,19 +563,18 @@ fn try_remote(argv: &[OsString], miss: Option<&CacheMiss>) -> Result<Outcome> {
         }
         return Ok(Outcome::Local(None));
     }
-    let endpoint = ipc::default_endpoint();
-    let mut sock = match ipc::connect(&endpoint) {
+    let mut sock = match autostart::connect() {
         Ok(sock) => sock,
-        Err(e) => {
+        Err(why) => {
             if verbose() {
-                eprintln!("corefarm: no corefarmd at {endpoint} ({e}); running locally");
+                eprintln!("corefarm: {why}; running locally");
             }
-            summary::note_fallback("corefarmd not reachable");
+            summary::note_fallback(&why);
             return Ok(Outcome::Local(None));
         }
     };
 
-    write_frame(&mut sock, &job.acquire(modes))?;
+    write_frame(&mut sock, &autostart::first_message(job.acquire(modes)))?;
     let mode = match read_frame(&mut sock)? {
         DaemonMsg::RunLocal => return Ok(Outcome::Local(Some(sock))),
         DaemonMsg::RunLocalBecause(why) => {

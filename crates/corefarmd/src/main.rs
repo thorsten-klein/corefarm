@@ -15,6 +15,7 @@
 mod denials;
 mod exports;
 mod sched;
+mod status;
 mod toolchain;
 mod watch;
 mod workspace;
@@ -30,6 +31,7 @@ use std::time::{Duration, Instant};
 use anyhow::{Context, Result, bail};
 use corefarm_proto::failover::{self, RECHECK_PRIMARY};
 use corefarm_proto::ipc::{self, LocalStream};
+use corefarm_proto::status::BuildTag;
 use corefarm_proto::{
     CompileJob, Conn, CoordReply, CoordRequest, DaemonMsg, ExecEvent, ExecJob, HelperReply, HelperRequest, JobOutcome,
     JobReport, JobScope, Mode, PAUSED_PREFIX, PROTOCOL_VERSION, Platform, StubMsg, read_frame, write_frame,
@@ -94,6 +96,8 @@ struct Config {
     auto_export_toolchain: bool,
     project_markers: Vec<String>,
     detect_workspace: bool,
+    /// The config file in use, for `corefarm doctor`.
+    config_file: Option<PathBuf>,
 }
 
 /// Defaults, overridden by the config file's `[daemon]` section, overridden
@@ -136,6 +140,10 @@ fn parse_args(args: Vec<String>) -> Result<Config> {
         auto_export_toolchain: file.auto_export_toolchain.unwrap_or(true),
         project_markers: file.project_markers.clone(),
         detect_workspace: file.detect_workspace.unwrap_or(true),
+        config_file: match args.iter().position(|a| a == "--config") {
+            Some(i) => args.get(i + 1).map(PathBuf::from),
+            None => corefarm_proto::config::Config::path(),
+        },
     };
     let (mut cli_helpers, mut cli_exports, mut cli_coords) = (Vec::new(), Vec::new(), Vec::new());
     let mut it = args.into_iter();
@@ -249,6 +257,9 @@ struct Daemon {
     seen_projects: Mutex<std::collections::HashSet<PathBuf>>,
     toolchains: Toolchains,
     denials: Denials,
+    /// For `corefarm doctor`.
+    facts: status::Facts,
+    notes: status::Notes,
 }
 
 /// An exec job ready to go to a helper.
@@ -259,7 +270,7 @@ struct Prepared {
 }
 
 impl Daemon {
-    fn report(&self, label: &str, start: Instant, ran: Ran) {
+    fn report(&self, label: &str, build: Option<&BuildTag>, start: Instant, ran: Ran) {
         if let Some(r) = &self.reports {
             let millis = start.elapsed().as_millis() as u64;
             let mut r = r.lock().unwrap();
@@ -272,6 +283,7 @@ impl Daemon {
                     served_bytes: ran.served_bytes,
                     lane: ran.lane,
                     success: ran.success,
+                    build: build.cloned(),
                 });
             }
         }
@@ -280,6 +292,7 @@ impl Daemon {
     /// A rejection because the helper paused itself: skip it for a while.
     fn note_rejection(&self, i: usize, why: &str) {
         if why.starts_with(PAUSED_PREFIX) {
+            self.notes.helper_failed(&self.sched.helper_addr(i), why.to_owned());
             self.sched.mark_down(i);
         }
     }
@@ -311,6 +324,7 @@ impl Daemon {
     fn coordinator_session(&self, link: &CoordLink, logged: &mut bool) -> Result<()> {
         let (idx, mut c) = failover::first_reachable(&link.addrs, |a| self.register(a, link))?;
         let addr = &link.addrs[idx];
+        self.notes.coordinator_connected(addr);
         if idx == 0 {
             eprintln!("[corefarmd] connected to coordinator {addr}");
         } else {
@@ -393,14 +407,18 @@ impl Daemon {
                     info.slots,
                     msvc.concat()
                 );
+                self.notes.helper_ok(&addr);
                 self.sched.set_info(i, info);
             }
             Ok(info) => {
-                eprintln!("[corefarmd] helper {addr} speaks protocol {}, need {PROTOCOL_VERSION}", info.version);
+                let why = format!("speaks protocol {}, need {PROTOCOL_VERSION}", info.version);
+                eprintln!("[corefarmd] helper {addr} {why}");
+                self.notes.helper_failed(&addr, why);
                 self.sched.mark_down(i);
             }
             Err(e) => {
                 eprintln!("[corefarmd] helper {addr} unreachable: {e:#}");
+                self.notes.helper_failed(&addr, format!("unreachable: {e:#}"));
                 self.sched.mark_down(i);
             }
         }
@@ -592,7 +610,12 @@ impl Daemon {
     }
 
     fn handle_stub(&self, mut s: LocalStream) -> Result<()> {
-        let (label, modes, need) = match read_frame(&mut s)? {
+        let (build, first) = match read_frame(&mut s)? {
+            StubMsg::Tagged { build, msg } => (Some(build), *msg),
+            msg => (None, msg),
+        };
+        let build = build.as_ref();
+        let (label, modes, need) = match first {
             StubMsg::Acquire { label, modes } => (label, modes, None),
             StubMsg::AcquireMsvc { label, modes, need } => (label, modes, Some(Need::Msvc(need))),
             StubMsg::AcquireGcc { label, modes, need } => {
@@ -606,8 +629,13 @@ impl Daemon {
             StubMsg::CacheHit { label } => {
                 eprintln!("[corefarmd] cached {label}");
                 let ran = Ran { outcome: JobOutcome::Cached, lane: None, success: true, served_bytes: 0 };
-                self.report(&label, Instant::now(), ran);
+                self.report(&label, build, Instant::now(), ran);
                 return Ok(());
+            }
+            StubMsg::Status { cwd, paths } => {
+                let project = normalize(&cwd).map(|c| self.project_for(&c, &JobScope::default()));
+                let st = status::status(&self.facts, &self.sched, &self.notes, project, &paths);
+                return write_frame(&mut s, &DaemonMsg::Status(Box::new(st)));
             }
             other => bail!("expected Acquire, got {other:?}"),
         };
@@ -615,16 +643,16 @@ impl Daemon {
         match guard.slot {
             Slot::Local | Slot::Unmetered => {
                 let why = self.sched.missing_toolchain(modes, need.as_ref());
-                self.run_local(s, &label, why)?;
+                self.run_local(s, &label, build, why)?;
             }
-            Slot::Remote(i, mode) => self.serve_remote(&mut s, i, mode, &label, need.as_ref(), Instant::now())?,
+            Slot::Remote(i, mode) => self.serve_remote(&mut s, i, mode, &label, build, need.as_ref())?,
         }
         Ok(())
     }
 
     /// Lets the stub run the job here; `why` explains when a helper would
     /// have been wanted.
-    fn run_local(&self, mut s: LocalStream, label: &str, why: Option<String>) -> Result<()> {
+    fn run_local(&self, mut s: LocalStream, label: &str, build: Option<&BuildTag>, why: Option<String>) -> Result<()> {
         let start = Instant::now();
         let lane = LaneGuard::new(&self.lanes, "");
         let msg = match &why {
@@ -642,7 +670,7 @@ impl Daemon {
         let because = why.map(|w| format!(" ({w})")).unwrap_or_default();
         eprintln!("[corefarmd] local {label} {}ms{because}", start.elapsed().as_millis());
         let ran = Ran { outcome: JobOutcome::Local, lane: Some(lane.lane), success, served_bytes: 0 };
-        self.report(label, start, ran);
+        self.report(label, build, start, ran);
         Ok(())
     }
 }
@@ -655,9 +683,10 @@ impl Daemon {
         i: usize,
         mode: Mode,
         label: &str,
+        build: Option<&BuildTag>,
         need: Option<&Need>,
-        start: Instant,
     ) -> Result<()> {
+        let start = Instant::now();
         let addr = self.sched.helper_addr(i);
         let lane = LaneGuard::new(&self.lanes, &addr);
         write_frame(s, &DaemonMsg::RunRemote(mode))?;
@@ -692,7 +721,7 @@ impl Daemon {
             self.history.record(&key, start.elapsed());
         }
         let ran = Ran { outcome, lane: Some(lane.lane), success, served_bytes: served };
-        self.report(label, start, ran);
+        self.report(label, build, start, ran);
         if let Some(reply) = reply {
             write_frame(s, &reply)?;
         }
@@ -989,9 +1018,10 @@ fn spawn_coordinator(d: Arc<Daemon>, link: CoordLink) {
                 Ok(()) => continue,
                 Err(e) if !logged => {
                     eprintln!("[corefarmd] coordinator: {e:#} (keeping the last helper list)");
+                    d.notes.coordinator_failed(format!("{e:#}"));
                     logged = true;
                 }
-                Err(_) => {}
+                Err(e) => d.notes.coordinator_failed(format!("{e:#}")),
             }
             thread::sleep(Duration::from_secs(5));
         }
@@ -1059,6 +1089,15 @@ fn run() -> Result<()> {
         seen_projects: Mutex::default(),
         toolchains: Toolchains::new(cfg.auto_export_toolchain, home),
         denials: Denials::default(),
+        facts: status::Facts {
+            config: cfg.config_file.clone(),
+            endpoint: cfg.socket.clone(),
+            local_slots: cfg.local_slots,
+            coordinators: cfg.coordinators.clone(),
+            tls: cfg.tls.is_some(),
+            exports: cfg.exports.clone(),
+        },
+        notes: status::Notes::default(),
     });
     if !cfg.coordinators.is_empty() {
         let link = CoordLink {

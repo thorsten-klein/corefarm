@@ -304,6 +304,14 @@ pub fn main(args: &[OsString]) -> i32 {
             return 2;
         }
     };
+    if std::env::var_os(corefarm_proto::status::BUILD_ENV).is_none() {
+        let argv: Vec<String> = ["corefarm tasks".to_owned()]
+            .into_iter()
+            .chain(args.iter().map(|a| a.to_string_lossy().into_owned()))
+            .collect();
+        // SAFETY: no threads yet. The task commands inherit it.
+        unsafe { std::env::set_var(corefarm_proto::status::BUILD_ENV, crate::autostart::build_tag(&argv)) };
+    }
     run_all(&tasks, &opts)
 }
 
