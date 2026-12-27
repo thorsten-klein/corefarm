@@ -155,7 +155,9 @@ impl Cas {
     }
 }
 
-#[cfg(test)]
+// Exec mode (the only user) is Linux-only; blobs are read-only files, which
+// Windows refuses to delete.
+#[cfg(all(test, unix))]
 mod tests {
     use super::*;
 
