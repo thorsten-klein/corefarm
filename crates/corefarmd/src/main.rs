@@ -68,7 +68,12 @@ struct Config {
 fn parse_args(args: Vec<String>) -> Result<Config> {
     let file = config_file(&args)?.daemon;
     let mut cfg = Config {
-        socket: file.socket.unwrap_or_else(ipc::default_endpoint),
+        // Same order as the `corefarm` wrapper: $COREFARM_SOCKET, then the file.
+        socket: std::env::var("COREFARM_SOCKET")
+            .ok()
+            .filter(|p| !p.is_empty())
+            .or(file.socket)
+            .unwrap_or_else(ipc::default_endpoint),
         local_slots: file.local_slots.unwrap_or_else(|| thread::available_parallelism().map(|n| n.get()).unwrap_or(1)),
         helpers: file
             .helpers

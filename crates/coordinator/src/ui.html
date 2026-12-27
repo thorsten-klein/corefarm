@@ -79,7 +79,7 @@
   <section>
     <h2>Farm settings</h2>
     <form class="settings" id="settings">
-      <label>Max helper slots per initiator<input type="number" min="1" name="max_cores_per_build" placeholder="no limit"></label>
+      <label>Max remote jobs per initiator<input type="number" min="1" name="max_remote_per_initiator" placeholder="no limit"></label>
       <label>Max load per CPU on helpers<input type="number" min="0.05" step="0.05" name="max_load" placeholder="no limit"></label>
       <label>Min free memory on helpers (MB)<input type="number" min="1" name="min_free_mem_mb" placeholder="no limit"></label>
       <button class="primary" type="submit">Save</button>
@@ -198,7 +198,7 @@ function renderInitiators(list) {
 function renderSettings(s) {
   const f = $("settings");
   if (f.contains(document.activeElement)) return;
-  for (const k of ["max_cores_per_build", "max_load", "min_free_mem_mb"]) f.elements[k].value = s[k] ?? "";
+  for (const k of ["max_remote_per_initiator", "max_load", "min_free_mem_mb"]) f.elements[k].value = s[k] ?? "";
 }
 
 function render(st) {
@@ -259,7 +259,7 @@ $("settings").addEventListener("submit", async (e) => {
   const f = e.target, num = (k) => f.elements[k].value.trim() === "" ? null : Number(f.elements[k].value);
   try {
     await post("/api/settings", {
-      max_cores_per_build: num("max_cores_per_build"), max_load: num("max_load"), min_free_mem_mb: num("min_free_mem_mb"),
+      max_remote_per_initiator: num("max_remote_per_initiator"), max_load: num("max_load"), min_free_mem_mb: num("min_free_mem_mb"),
     });
     $("settings-msg").textContent = "saved";
     setTimeout(() => ($("settings-msg").textContent = ""), 2000);

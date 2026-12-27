@@ -111,13 +111,13 @@ def test_paused_static_helper_rejects_and_is_skipped(farm, project, reference_ou
     assert "paused: outside the schedule" in falls[0]
 
 
-def test_max_cores_per_build(coord_farm, project):
+def test_max_remote_per_initiator(coord_farm, project):
     c = coord_farm.coordinator
-    assert c.api("/api/settings", {"max_cores_per_build": 1})[0] == 200
+    assert c.api("/api/settings", {"max_remote_per_initiator": 1})[0] == 200
     coord_farm.make(project)
     # The limit itself is covered by the scheduler's unit tests; here: the
     # setting is stored and builds still work under it.
-    assert c.state()["settings"]["max_cores_per_build"] == 1
+    assert c.state()["settings"]["max_remote_per_initiator"] == 1
     assert len(coord_farm.daemon.lines("remote")) == NSRC
 
 

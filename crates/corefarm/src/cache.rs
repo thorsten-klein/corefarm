@@ -89,11 +89,10 @@ fn uncacheable(a: &str) -> bool {
     a == "--coverage"
         || a.starts_with("-fprofile-")
         || a == "-ftest-coverage"
-        || a == "-fprofile-arcs"
         || a == "-gsplit-dwarf"
         || a.starts_with("-frecord-")
         || a.starts_with("-fdump-")
-        || a == "-MJ"
+        || a.starts_with("-MJ")
         || a.starts_with("-fcrash-diagnostics")
         || a == "-ftime-report"
         || a.starts_with("-ftime-trace")

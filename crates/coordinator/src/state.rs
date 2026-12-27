@@ -34,8 +34,9 @@ impl Default for HelperSettings {
 #[derive(Serialize, Deserialize, Debug, Clone, Default, PartialEq)]
 #[serde(default)]
 pub struct Settings {
-    /// Most helper slots one initiator may use at once.
-    pub max_cores_per_build: Option<u32>,
+    /// Most remote jobs one initiator may run at once.
+    #[serde(alias = "max_cores_per_build")]
+    pub max_remote_per_initiator: Option<u32>,
     /// Helpers whose load per CPU (without their own jobs) is above this
     /// aren't offered to initiators.
     pub max_load: Option<f64>,
@@ -162,6 +163,12 @@ impl State {
         let jobs_done = self.helpers.get(name).map(|h| h.jobs_done).unwrap_or(0);
         self.helpers
             .insert(name.to_owned(), Helper { addr, info, status: None, last_seen: now, connected: true, jobs_done });
+    }
+
+    /// The address of another online helper already registered as `name`.
+    pub fn name_taken(&self, name: &str, addr: &str) -> Option<String> {
+        let h = self.helpers.get(name)?;
+        (h.addr != addr && Self::online(h, Instant::now())).then(|| h.addr.clone())
     }
 
     pub fn helper_disconnected(&mut self, name: &str) {
@@ -499,7 +506,7 @@ mod tests {
         let dir = std::env::temp_dir().join(format!("corefarm-coord-{}", std::process::id()));
         let path = dir.join("state.json");
         s.set_helper_settings("b", HelperSettings { enabled: true, slots: Some(1) });
-        s.persisted.settings.max_cores_per_build = Some(64);
+        s.persisted.settings.max_remote_per_initiator = Some(64);
         save_persisted(&path, &s.persisted).unwrap();
         assert_eq!(load_persisted(&path).unwrap(), s.persisted);
         assert_eq!(load_persisted(&dir.join("missing.json")).unwrap(), Persisted::default());

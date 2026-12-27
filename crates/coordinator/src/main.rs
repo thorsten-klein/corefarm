@@ -23,7 +23,7 @@ use corefarm_proto::{Conn, CoordReply, CoordRequest, PROTOCOL_VERSION, read_fram
 use serde::Deserialize;
 
 use crate::http::{Request, Response};
-use crate::state::{HelperSettings, Settings, State};
+use crate::state::{HelperSettings, State};
 
 const USAGE: &str = "\
 usage: corefarm-coordinator [OPTIONS]
@@ -133,7 +133,16 @@ impl Coordinator {
                     if info.sandbox { "yes" } else { "no" },
                     info.slots
                 );
-                self.state.lock().unwrap().helper_connected(&name, addr, info);
+                {
+                    let mut st = self.state.lock().unwrap();
+                    if let Some(other) = st.name_taken(&name, &addr) {
+                        drop(st);
+                        let why = format!("helper name {name} is already used by {other} (pick another with --name)");
+                        eprintln!("[coordinator] rejected helper at {addr}: {why}");
+                        return write_frame(&mut conn, &CoordReply::Rejected(why));
+                    }
+                    st.helper_connected(&name, addr, info);
+                }
                 write_frame(&mut conn, &CoordReply::Welcome)?;
                 let r = self.helper_loop(&name, &mut *conn);
                 self.state.lock().unwrap().helper_disconnected(&name);
@@ -180,7 +189,7 @@ impl Coordinator {
                         st.record(name, reports);
                         CoordReply::Helpers {
                             helpers: st.offered(),
-                            max_remote: st.persisted.settings.max_cores_per_build,
+                            max_remote: st.persisted.settings.max_remote_per_initiator,
                         }
                     };
                     write_frame(conn, &reply)?;
@@ -248,14 +257,37 @@ impl Coordinator {
     }
 
     fn update_settings(&self, body: &[u8]) -> Response {
-        let new: Settings = match serde_json::from_slice(body) {
-            Ok(s) => s,
+        /// Missing fields keep their value; `null` clears a limit.
+        #[derive(Deserialize)]
+        #[serde(deny_unknown_fields)]
+        struct Update {
+            #[serde(default, with = "double_option")]
+            max_remote_per_initiator: Option<Option<u32>>,
+            #[serde(default, with = "double_option")]
+            max_load: Option<Option<f64>>,
+            #[serde(default, with = "double_option")]
+            min_free_mem_mb: Option<Option<u64>>,
+        }
+        let u: Update = match serde_json::from_slice(body) {
+            Ok(u) => u,
             Err(e) => return Response::error(400, e.to_string()),
         };
-        if new.max_load.is_some_and(|l| l.is_nan() || l <= 0.0) || new.max_cores_per_build == Some(0) {
+        if u.max_load.flatten().is_some_and(|l| l.is_nan() || l <= 0.0)
+            || u.max_remote_per_initiator.flatten() == Some(0)
+        {
             return Response::error(400, "values must be positive");
         }
         let mut st = self.state.lock().unwrap();
+        let mut new = st.persisted.settings.clone();
+        if let Some(v) = u.max_remote_per_initiator {
+            new.max_remote_per_initiator = v;
+        }
+        if let Some(v) = u.max_load {
+            new.max_load = v;
+        }
+        if let Some(v) = u.min_free_mem_mb {
+            new.min_free_mem_mb = v;
+        }
         eprintln!("[coordinator] settings: {new:?}");
         st.persisted.settings = new.clone();
         self.save(&st);
@@ -398,6 +430,13 @@ mod tests {
         assert_eq!(c.handle_http(&post("/api/settings", r#"{"max_load": 0.8}"#, true)).status, 200);
         assert_eq!(c.state.lock().unwrap().persisted.settings.max_load, Some(0.8));
         assert_eq!(c.handle_http(&post("/api/settings", r#"{"max_load": -1}"#, true)).status, 400);
+        // Missing fields keep their value, unknown ones are rejected, `null` clears.
+        assert_eq!(c.handle_http(&post("/api/settings", r#"{"min_free_mem_mb": 512}"#, true)).status, 200);
+        assert_eq!(c.state.lock().unwrap().persisted.settings.max_load, Some(0.8));
+        assert_eq!(c.handle_http(&post("/api/settings", r#"{"max_loads": 1}"#, true)).status, 400);
+        assert_eq!(c.handle_http(&post("/api/settings", r#"{"max_load": null}"#, true)).status, 200);
+        assert_eq!(c.state.lock().unwrap().persisted.settings.max_load, None);
+        assert_eq!(c.state.lock().unwrap().persisted.settings.min_free_mem_mb, Some(512));
         assert_eq!(c.handle_http(&post("/api/helpers/nope", r#"{"enabled": false}"#, true)).status, 404);
 
         c.state.lock().unwrap().helper_connected(

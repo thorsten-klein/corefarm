@@ -488,11 +488,14 @@ pub mod ipc {
         LocalListener::bind(endpoint)
     }
 
-    /// `$COREFARM_SOCKET` if set. Otherwise, on unix `$XDG_RUNTIME_DIR/corefarm.sock`
+    /// `$COREFARM_SOCKET` if set, else `[daemon] socket` from the config file. Otherwise, on unix `$XDG_RUNTIME_DIR/corefarm.sock`
     /// (a per-user 0700 directory) or `/tmp/corefarm-<uid>.sock`; on Windows
     /// `127.0.0.1:7799`.
     pub fn default_endpoint() -> String {
         if let Some(p) = std::env::var("COREFARM_SOCKET").ok().filter(|p| !p.is_empty()) {
+            return p;
+        }
+        if let Some(p) = crate::config::Config::load().daemon.socket.filter(|p| !p.is_empty()) {
             return p;
         }
         default_platform_endpoint()
