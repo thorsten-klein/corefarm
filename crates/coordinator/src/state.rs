@@ -6,7 +6,7 @@ use std::path::Path;
 use std::time::{Duration, Instant};
 
 use corefarm_proto::status::BuildTag;
-use corefarm_proto::{Demand, HelperEntry, HelperInfo, HelperStatus, JobOutcome, JobRecord, JobReport, Mode};
+use corefarm_proto::{Demand, HelperEntry, HelperInfo, HelperStatus, JobOutcome, JobRecord, JobReport, Mode, update};
 use serde::{Deserialize, Serialize};
 
 use crate::autoscale::{HelperIdle, PoolLoad};
@@ -274,6 +274,17 @@ pub struct HelperView {
     /// Effective pool, and the helper's own `--pool`.
     pub pool: String,
     pub own_pool: String,
+    #[serde(flatten)]
+    pub agent: AgentView,
+}
+
+/// What a helper or initiator daemon last said about its build (see `update.rs`).
+#[derive(Serialize, Debug, Clone, Default, PartialEq)]
+pub struct AgentView {
+    pub version: Option<String>,
+    pub target: Option<String>,
+    /// Version offered to it that it should install.
+    pub update: Option<String>,
 }
 
 #[derive(Serialize, Debug)]
@@ -290,6 +301,8 @@ pub struct InitiatorView {
     /// Current remote job limit (fair share and cap); `None`: unlimited.
     pub max_remote: Option<u32>,
     pub settings: InitiatorSettings,
+    #[serde(flatten)]
+    pub agent: AgentView,
 }
 
 #[derive(Serialize, Debug)]
@@ -380,6 +393,8 @@ pub struct State {
     totals_remote: u64,
     history_jobs: usize,
     files: Option<Files>,
+    /// Builds reported by update checks, by (program, name).
+    agents: BTreeMap<(String, String), AgentView>,
 }
 
 fn now_secs() -> u64 {
@@ -430,6 +445,7 @@ impl State {
             totals_remote: 0,
             history_jobs: DEFAULT_HISTORY_JOBS,
             files: None,
+            agents: BTreeMap::new(),
         }
     }
 
@@ -964,7 +980,19 @@ impl State {
             jobs_done: h.jobs_done,
             pool: self.helper_pool(name, h),
             own_pool: h.pool.clone(),
+            agent: self.agent(update::HELPER, name),
         }
+    }
+
+    /// Records an update check: the agent's build and the version it should install.
+    pub fn agent_seen(&mut self, build: &update::AgentBuild, update: Option<String>) {
+        let view = AgentView { version: Some(build.version.clone()), target: Some(build.target.clone()), update };
+        self.agents.insert((build.program.clone(), build.name.clone()), view);
+    }
+
+    /// The last update check of `program` named `name`.
+    pub fn agent(&self, program: &str, name: &str) -> AgentView {
+        self.agents.get(&(program.to_owned(), name.to_owned())).cloned().unwrap_or_default()
     }
 
     /// Settings stored for a helper that hasn't connected since the start.
@@ -983,6 +1011,7 @@ impl State {
             accepting: false,
             offered: false,
             status: "never seen since start".into(),
+            agent: AgentView::default(),
             settings: s.clone(),
             jobs_done: 0,
             pool: s.pool.clone().unwrap_or_else(|| DEFAULT_POOL.into()),
@@ -1006,6 +1035,7 @@ impl State {
             demand: i.filter(|_| online).map(|i| i.demand).unwrap_or_default(),
             max_remote: if online { self.max_remote_for(name) } else { None },
             settings: self.initiator_settings(name),
+            agent: self.agent(update::DAEMON, name),
         }
     }
 

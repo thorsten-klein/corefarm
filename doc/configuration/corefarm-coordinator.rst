@@ -27,6 +27,8 @@ farm:
   tokens for scripts, and a record of every change.
 * **Autoscaling hooks.** Run your own commands to add helpers when demand
   exceeds the farm, and to remove idle ones.
+* **Automatic updates.** Helpers and initiator daemons download newer builds
+  from the coordinator and restart themselves when idle; see :doc:`../updates`.
 
 Jobs never pass through the coordinator: initiators still connect to helpers
 directly. If the coordinator is down, initiators keep using the helpers they
@@ -38,6 +40,7 @@ already know, and helpers keep serving jobs.
    corefarm-coordinator service install | uninstall | start | stop     (Windows)
    corefarm-coordinator hash-password
    corefarm-coordinator gen-token NAME [admin|viewer]
+   corefarm-coordinator update add FILE [--version VERSION] [--target TRIPLE] | list
 
 Options
 -------
@@ -94,6 +97,12 @@ Options
 
    Run ``CMD`` for a helper that has been idle. See :ref:`autoscale`.
 
+.. option:: --update-dir DIR
+
+   Builds offered to helpers and initiators for :doc:`automatic updates
+   <../updates>`. Default: ``updates`` next to the :option:`--state` file.
+   A leading ``~`` is your home directory.
+
 .. option:: --config FILE
 
    Read the ``[coordinator]`` section of this file instead of the default
@@ -126,6 +135,10 @@ Options
    Prints a new random API token and the ``[[token]]`` entry to add to the
    users file. The role defaults to ``viewer``. Only the token's hash is in
    the entry: keep the token itself where the script can read it.
+
+``update add FILE`` / ``update list``
+   Offers a release archive or a single program to helpers and initiators,
+   and lists what is offered. See :ref:`publishing-updates`.
 
 Startup
 -------
@@ -565,6 +578,10 @@ path, helper, initiator or build) or ``405`` (wrong method).
      - The audit log, newest first
    * - ``GET /api/me``
      - ``{"user": ..., "role": ..., "login": true|false}``
+   * - ``GET /api/update``, ``GET /api/update/latest``,
+       ``GET /api/update/download/...``
+     - Builds offered for automatic updates, and their downloads; see
+       :ref:`update-api`
    * - ``POST /api/helpers/{name}``
      - Change a helper's settings
    * - ``POST /api/initiators/{name}``

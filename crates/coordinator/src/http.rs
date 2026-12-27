@@ -30,11 +30,23 @@ pub struct Response {
     pub body: Vec<u8>,
     /// Extra headers (`Set-Cookie`, `Location`, ...).
     pub headers: Vec<(&'static str, String)>,
+    /// Sent after `body` instead of it when set: a file download, streamed.
+    pub file: Option<(std::fs::File, u64)>,
 }
 
 impl Response {
     pub fn new(status: u16, content_type: &'static str, body: Vec<u8>) -> Response {
-        Response { status, content_type, body, headers: Vec::new() }
+        Response { status, content_type, body, headers: Vec::new(), file: None }
+    }
+
+    /// A file download named `filename`, streamed from disk.
+    pub fn file(path: &std::path::Path, filename: &str) -> Result<Response> {
+        let f = std::fs::File::open(path).with_context(|| format!("open {}", path.display()))?;
+        let len = f.metadata()?.len();
+        let mut r = Response::new(200, "application/octet-stream", Vec::new())
+            .with_header("Content-Disposition", format!("attachment; filename=\"{filename}\""));
+        r.file = Some((f, len));
+        Ok(r)
     }
 
     pub fn json(value: &impl serde::Serialize) -> Response {
@@ -117,7 +129,7 @@ fn reason(status: u16) -> &'static str {
     }
 }
 
-pub fn write_response(w: &mut impl Write, resp: &Response) -> Result<()> {
+pub fn write_response(w: &mut impl Write, resp: &mut Response) -> Result<()> {
     write!(
         w,
         "HTTP/1.1 {} {}\r\nContent-Type: {}\r\nContent-Length: {}\r\nCache-Control: no-store\r\n\
@@ -127,7 +139,7 @@ pub fn write_response(w: &mut impl Write, resp: &Response) -> Result<()> {
         resp.status,
         reason(resp.status),
         resp.content_type,
-        resp.body.len()
+        resp.file.as_ref().map_or(resp.body.len() as u64, |(_, len)| *len)
     )?;
     for (k, v) in &resp.headers {
         // Header values are built by this program; refuse to split headers anyway.
@@ -136,7 +148,12 @@ pub fn write_response(w: &mut impl Write, resp: &Response) -> Result<()> {
         }
     }
     w.write_all(b"\r\n")?;
-    w.write_all(&resp.body)?;
+    match &mut resp.file {
+        Some((f, _)) => {
+            std::io::copy(f, w)?;
+        }
+        None => w.write_all(&resp.body)?,
+    }
     w.flush()?;
     Ok(())
 }
@@ -144,11 +161,11 @@ pub fn write_response(w: &mut impl Write, resp: &Response) -> Result<()> {
 /// Serves one connection with `handler`.
 pub fn serve(mut s: TcpStream, handler: impl Fn(&Request) -> Response) -> Result<()> {
     s.set_read_timeout(Some(Duration::from_secs(10)))?;
-    let resp = match read_request(&mut s) {
+    let mut resp = match read_request(&mut s) {
         Ok(req) => handler(&req),
         Err(e) => Response::error(400, format!("{e:#}")),
     };
-    write_response(&mut s, &resp)
+    write_response(&mut s, &mut resp)
 }
 
 #[cfg(test)]
@@ -171,14 +188,14 @@ mod tests {
     #[test]
     fn writes_responses() {
         let mut out = Vec::new();
-        write_response(&mut out, &Response::json(&serde_json::json!({"ok": true}))).unwrap();
+        write_response(&mut out, &mut Response::json(&serde_json::json!({"ok": true}))).unwrap();
         let text = String::from_utf8(out).unwrap();
         assert!(text.starts_with("HTTP/1.1 200 OK\r\n"));
         assert!(text.contains("Content-Length: 11\r\n"));
         assert!(text.ends_with("{\"ok\":true}"));
 
         let mut out = Vec::new();
-        write_response(&mut out, &Response::redirect("/login").with_header("Set-Cookie", "a=b\r\nX: y".into()))
+        write_response(&mut out, &mut Response::redirect("/login").with_header("Set-Cookie", "a=b\r\nX: y".into()))
             .unwrap();
         let text = String::from_utf8(out).unwrap();
         assert!(text.starts_with("HTTP/1.1 302 Found\r\n"));

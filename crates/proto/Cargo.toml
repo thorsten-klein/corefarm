@@ -7,7 +7,7 @@ rust-version.workspace = true
 repository.workspace = true
 
 [features]
-tls = ["dep:rustls", "dep:rcgen", "dep:x509-parser", "dep:ring"]
+tls = ["dep:rustls", "dep:rcgen", "dep:x509-parser"]
 # Windows service support for the daemons (`service.rs`); parsing only elsewhere.
 service = ["dep:windows-service", "dep:windows-sys"]
 
@@ -16,12 +16,13 @@ anyhow.workspace = true
 bincode.workspace = true
 serde.workspace = true
 blake3 = "1"
+# SHA-256 of update files and certificate fingerprints (already used through rustls).
+ring = "0.17"
 toml = { version = "1", default-features = false, features = ["parse", "serde", "std"] }
 zstd = { version = "0.13", default-features = false }
 rustls = { version = "0.23", default-features = false, features = ["ring", "std", "tls12", "logging"], optional = true }
 rcgen = { version = "0.14", default-features = false, features = ["ring", "pem", "crypto", "x509-parser"], optional = true }
 x509-parser = { version = "0.18", optional = true }
-ring = { version = "0.17", optional = true }
 
 [target.'cfg(windows)'.dependencies]
 windows-service = { version = "0.8", optional = true }

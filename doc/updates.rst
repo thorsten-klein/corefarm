@@ -1,0 +1,201 @@
+Automatic updates
+=================
+
+Helpers and initiator daemons can update themselves from the
+:doc:`coordinator <configuration/corefarm-coordinator>`. You put a release on
+the coordinator once; every helper downloads it, waits until it has no jobs
+running and restarts with the new version. Nothing needs internet access but
+the machine you download the release on: the coordinator hosts the files.
+
+How it works
+------------
+
+1. ``corefarm-helper`` (and ``corefarmd``, if enabled) asks the coordinator
+   for a newer build of itself at start and then every 10 minutes. It sends
+   its program name, version and target triple (for example
+   ``x86_64-unknown-linux-musl``).
+2. The coordinator answers with the newest version it has for that program
+   and target, or the :ref:`pinned <pinning-updates>` one, with its size and
+   SHA-256 checksum. A Linux agent built for glibc also takes the static
+   ``musl`` build of its architecture.
+3. If that version is newer than the running one (or pinned and different),
+   the agent downloads the program file over the same connection it uses to
+   register, so :option:`corefarm-coordinator --tls` protects it too, and
+   checks the size and the checksum. A file that doesn't match is deleted.
+4. The helper stops taking new jobs (initiators see it as paused,
+   ``updating to VERSION``) and waits until its running jobs have finished.
+   An update never interrupts a job. ``corefarmd`` can't refuse jobs, so it
+   waits until no job holds or waits for a slot.
+5. It replaces its executable and restarts with the same arguments:
+
+   * **Linux, macOS:** the new file is written next to the executable and
+     renamed over it, then the process ``exec``\ s it: same process ID, so
+     systemd doesn't notice.
+   * **Windows:** the running ``.exe`` is renamed to ``.exe.old`` and the new
+     file takes its place; the ``.old`` file is removed at the next start. A
+     helper started from a console starts the new version and exits. Under
+     the service manager it exits with code 75, and the service's restart
+     setting (made by ``service install``) starts the new version 10 seconds
+     later.
+
+   If the executable's directory isn't writable by the agent's user (a
+   Linux package installs to ``/usr/bin``), the new version is kept in a
+   staging directory instead and started from there: ``update`` in the
+   helper's :option:`--workdir <corefarm-helper --workdir>`, or
+   ``~/.local/state/corefarm/update`` for ``corefarmd``. After a restart by
+   the service manager the installed version runs again, finds the staged
+   file and switches to it without downloading it again. A Windows service
+   must be able to write its own directory to update.
+
+After the restart the agent registers again, and the coordinator's web UI
+shows its new version.
+
+Helpers update automatically unless you turn it off; ``corefarmd`` only when
+you turn it on, as it runs on developer machines:
+
+.. code-block:: toml
+
+   [helper]
+   auto_update = false     # default: true
+
+   [daemon]
+   auto_update = true      # default: false
+
+With ``auto_update = false``, the agent still reports its version and logs
+when a newer one is available.
+
+.. _publishing-updates:
+
+Publishing a release
+--------------------
+
+The coordinator keeps the builds it offers in its update directory:
+:option:`--update-dir <corefarm-coordinator --update-dir>` or
+``[coordinator] update_dir``, by default ``updates`` next to the state file
+(``/var/lib/corefarm/updates`` with the packaged systemd unit). Inside, there
+is one file per version, target and program:
+
+.. code-block:: text
+
+   updates/
+     0.3.0/
+       x86_64-unknown-linux-musl/   corefarm  corefarmd  corefarm-helper  corefarm-coordinator
+       aarch64-unknown-linux-musl/  ...
+       x86_64-pc-windows-msvc/      corefarm.exe  corefarmd.exe  corefarm-helper.exe  ...
+
+The easiest way to fill it is to download the release archives and
+``SHA256SUMS`` from the release page and drop them into the directory:
+
+.. code-block:: console
+
+   $ cd /var/lib/corefarm/updates
+   $ curl -LO https://github.com/thorsten-klein/corefarm/releases/download/v0.3.0/SHA256SUMS
+   $ curl -LO https://github.com/thorsten-klein/corefarm/releases/download/v0.3.0/corefarm-v0.3.0-x86_64-unknown-linux-musl.tar.gz
+   $ curl -LO https://github.com/thorsten-klein/corefarm/releases/download/v0.3.0/corefarm-v0.3.0-x86_64-pc-windows-msvc.zip
+
+Within 10 seconds the coordinator checks each archive against
+``SHA256SUMS`` (when it lists the archive) and unpacks its programs into
+``0.3.0/<target>/``. An archive that fails the check is not offered, and the
+coordinator logs why. Archive names follow the release convention
+``corefarm-<version>-<target>.tar.gz`` (or ``.zip``); a leading ``v`` in the
+version is fine.
+
+Or use ``update add``, which does the same and also takes single programs,
+for example a build of your own:
+
+.. code-block:: console
+
+   $ corefarm-coordinator update add corefarm-v0.3.0-x86_64-unknown-linux-musl.tar.gz
+   $ corefarm-coordinator update add target/release/corefarm-helper --version 0.3.1-rc.1
+   $ corefarm-coordinator update add corefarm-helper.exe --version 0.3.1-rc.1 --target x86_64-pc-windows-msvc
+   $ corefarm-coordinator update list
+
+``--version`` and ``--target`` default to what the archive name says; a
+single program needs ``--version``, and its target defaults to the
+coordinator machine's. Pass the same ``--update-dir``, ``--state`` or
+``--config`` as the running coordinator, or run it as the same user with the
+same configuration file, so both use the same directory. To withdraw a
+version, delete its directory.
+
+Versions are compared as `semantic versions <https://semver.org>`_:
+``0.10.0`` is newer than ``0.9.0``, and ``1.0.0-rc.1`` is older than
+``1.0.0``.
+
+.. _pinning-updates:
+
+Pinning and rolling back
+------------------------
+
+Set ``update_pin`` on the coordinator to offer one version to the whole farm
+instead of the newest. Agents then install it even when it is older than
+what they run, so this is also how you roll back:
+
+.. code-block:: toml
+
+   [coordinator]
+   update_pin = "0.2.1"
+
+Restart the coordinator after changing it. A single helper or initiator can
+pin itself with ``update_version`` in its own section, which wins over the
+coordinator's choice:
+
+.. code-block:: toml
+
+   [helper]
+   update_version = "0.2.1"
+
+A pinned version that the coordinator doesn't have is ignored: the agent
+keeps running what it has.
+
+.. _update-api:
+
+Web API
+-------
+
+The web UI shows the newest offered version in its header, and the version
+of every helper and initiator next to it, with a marker while an update is
+pending. The same is in ``GET /api/state`` (``update``, and ``version``,
+``target`` and ``update`` for each helper and initiator).
+
+The update directory is also served through the JSON API, so you can install
+new machines from the coordinator instead of the internet. Like the rest of
+the API, it needs a login or an API token when :option:`corefarm-coordinator
+--users` is set (the viewer role is enough).
+
+``GET /api/update``
+   Everything offered: ``{"enabled", "pin", "dir", "offered": [...],
+   "artifacts": [{"program", "version", "target", "file", "sha256", "size",
+   "url"}, ...]}``.
+
+``GET /api/update/latest?target=TRIPLE&program=PROGRAM``
+   The build an agent of that target would be offered: ``{"program",
+   "version", "target", "file", "sha256", "size", "url", "pinned"}``, or
+   ``404``. ``program`` defaults to ``corefarm-helper``, ``target`` to the
+   coordinator's own.
+
+``GET /api/update/download/VERSION/TARGET/FILE``
+   The program file itself.
+
+.. code-block:: console
+
+   $ curl -s 'http://127.0.0.1:7680/api/update/latest?target=x86_64-unknown-linux-musl' | jq .
+   {
+     "program": "corefarm-helper",
+     "version": "0.3.0",
+     "target": "x86_64-unknown-linux-musl",
+     "file": "corefarm-helper",
+     "sha256": "5c1f...",
+     "size": 9437184,
+     "url": "/api/update/download/0.3.0/x86_64-unknown-linux-musl/corefarm-helper",
+     "pinned": false
+   }
+   $ curl -so corefarm-helper http://127.0.0.1:7680/api/update/download/0.3.0/x86_64-unknown-linux-musl/corefarm-helper
+   $ echo "5c1f...  corefarm-helper" | sha256sum -c
+
+Compatibility
+-------------
+
+The update check uses its own requests, which the coordinator answers
+whatever protocol version the agent speaks. A helper too old to register with
+a newer coordinator can therefore still update itself. Update the coordinator
+first, then publish the release on it.
