@@ -3,7 +3,11 @@
  *
  * Loaded into the build tool's process tree by `corefarm run`. When a process
  * is about to exec a program whose file name is listed in $COREFARM_INTERCEPT
- * (colon-separated), the exec is redirected to the corefarm wrapper:
+ * (colon-separated), the exec is redirected to the corefarm wrapper. The entry
+ * "@compilers" stands for every C/C++ compiler name, wherever the program
+ * lives: cc, gcc, g++, c++, clang, clang++, with a target prefix
+ * (arm-none-eabi-gcc) and/or a version suffix (gcc-12), like the Rust
+ * is_compiler_name():
  *
  *     execve("/usr/bin/gcc", ["gcc", "-c", "a.c"], env)
  *  -> execve($COREFARM_STUB, [$COREFARM_STUB, "/usr/bin/gcc", "-c", "a.c"], env)
@@ -17,6 +21,7 @@
  * Statically linked build tools and direct syscalls are not intercepted.
  */
 #define _GNU_SOURCE
+#include <ctype.h>
 #include <dlfcn.h>
 #include <errno.h>
 #include <spawn.h>
@@ -29,6 +34,38 @@ extern char **environ;
 static const char *stub_path(void) {
     const char *s = getenv("COREFARM_STUB");
     return (s && *s) ? s : NULL;
+}
+
+/* Whether s[0..n) is a version suffix: digits and dots only. */
+static int is_version(const char *s, size_t n) {
+    if (n == 0)
+        return 0;
+    for (size_t i = 0; i < n; i++)
+        if (!isdigit((unsigned char)s[i]) && s[i] != '.')
+            return 0;
+    return 1;
+}
+
+/* Mirrors is_compiler_name() in crates/proto/src/lib.rs. */
+static int is_compiler_name(const char *base) {
+    static const char *const names[] = {"gcc", "g++", "cc", "c++", "clang", "clang++"};
+    char low[256];
+    size_t n = strlen(base);
+    if (n == 0 || n >= sizeof low)
+        return 0;
+    for (size_t i = 0; i <= n; i++)
+        low[i] = (char)tolower((unsigned char)base[i]);
+    const char *dash = strrchr(low, '-');
+    if (dash && is_version(dash + 1, strlen(dash + 1)))
+        n = (size_t)(dash - low);
+    for (size_t k = 0; k < sizeof names / sizeof names[0]; k++) {
+        size_t m = strlen(names[k]);
+        if (n < m || strncmp(low + n - m, names[k], m) != 0)
+            continue;
+        if (n == m || low[n - m - 1] == '-')
+            return 1;
+    }
+    return 0;
 }
 
 static int should_intercept(const char *path) {
@@ -45,6 +82,8 @@ static int should_intercept(const char *path) {
         const char *end = strchr(p, ':');
         size_t len = end ? (size_t)(end - p) : strlen(p);
         if (len == n && strncmp(p, base, n) == 0)
+            return 1;
+        if (len == 10 && strncmp(p, "@compilers", 10) == 0 && is_compiler_name(base))
             return 1;
         if (!end)
             return 0;

@@ -612,12 +612,16 @@ fn run(args: Vec<String>) -> Result<()> {
     };
     let cas = Cas::open(cfg.workdir.join("cas"), cfg.cache_mb * 1024 * 1024)?;
     let msvc = msvc::detect(cfg.clang_cl.as_deref(), cfg.cl.as_deref());
-    eprintln!("[corefarm-helper] MSVC toolchains: {}", msvc.describe());
     let gcc = discover_gcc(&cfg);
     let listener = TcpListener::bind(&cfg.listen).with_context(|| format!("bind {}", cfg.listen))?;
     let local = listener.local_addr()?;
+    // MSVC toolchains only matter to Windows builds; mention them when found.
+    let msvc_note = match msvc.describe() {
+        d if d == "none" => String::new(),
+        d => format!(", msvc: {d}"),
+    };
     eprintln!(
-        "[corefarm-helper] listening on {local} (slots: {}, sandbox: {}, network: {}, tls: {})",
+        "[corefarm-helper] listening on {local} (slots: {}, sandbox: {}, network: {}, tls: {}{msvc_note})",
         cfg.slots,
         if sandbox { "yes" } else { "no" },
         if cfg.allow_network { "on request" } else { "isolated" },

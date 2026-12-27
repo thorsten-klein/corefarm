@@ -63,7 +63,7 @@ On your machine (the initiator), list your helpers with their slot counts:
    $ corefarmd --helper buildbox1:7700=16 --helper buildbox2:7700=16 &
    [corefarmd] helper buildbox1:7700: linux/x86_64, sandbox: yes, slots: 16
    [corefarmd] helper buildbox2:7700: linux/x86_64, sandbox: yes, slots: 16
-   [corefarmd] listening on /run/user/1000/corefarm.sock (local slots: 8, helpers: ...)
+   [corefarmd] listening on /run/user/1000/corefarm.sock (local slots: 8, helpers: buildbox1:7700=16, buildbox2:7700=16, tls: no)
 
 By default ``corefarmd`` uses all your local cores first (``--local-slots``)
 and sends the overflow to helpers.
@@ -79,7 +79,13 @@ Pick a parallelism level that matches all slots combined (here 8 + 16 + 16):
    $ corefarm run -- make -j40
 
 ``corefarm run`` (Linux) intercepts every compiler call made by the build, so
-neither the build files nor ``CC`` need to change. On macOS and Windows, or if
+neither the build files nor ``CC`` need to change. That includes cross
+compilers called by absolute path, such as an ``arm-none-eabi-gcc`` from an
+SDK unpacked in your home directory: their installation is exported to the
+helpers automatically. With helpers available, ``corefarm run`` also sets
+``MAKEFLAGS`` and ``CMAKE_BUILD_PARALLEL_LEVEL`` to all slots combined
+unless you set them, so ``make`` and ``cmake --build`` work without ``-j``;
+``ninja`` still needs ``-j 40``. On macOS and Windows, or if
 you prefer to be explicit, use the wrapper:
 
 .. code-block:: console
@@ -96,7 +102,7 @@ you prefer to be explicit, use the wrapper:
    [corefarmd] local src/main.c 212ms
    [corefarmd] remote buildbox1:7700 exec src/parser.c 340ms (served 12 KiB)
    [corefarmd] remote buildbox2:7700 exec src/lexer.c 298ms (served 9 KiB)
-   [corefarmd] fallback src/gen.c: job used /home/me/other/x.h, which is not exported (add --export to allow it)
+   [corefarmd] fallback src/gen.c: job used /home/me/other/x.h, which is not exported; add `exports = ["~/other"]` to [daemon] in /home/me/.config/corefarm/config.toml and restart corefarmd, or build with `corefarm run --export ~/other`
 
 * ``local``: ran on your machine.
 * ``remote ... exec``: ran in the helper's sandbox. ``served`` is how much
@@ -104,7 +110,8 @@ you prefer to be explicit, use the wrapper:
   ships your toolchain (tens to hundreds of MB, once); later builds only ship
   changed sources.
 * ``remote ... compile``: preprocessed here, compiled on the helper.
-* ``fallback``: the job ran locally, and the message says why.
+* ``fallback``: the job ran locally, and the message says why (and, for
+  files that aren't exported, what to add to the configuration file).
 
 Set ``COREFARM_VERBOSE=1`` to have the wrapper print fallback reasons in your
 build output, too.
@@ -115,6 +122,7 @@ Next steps
 * Secure the farm with mutual TLS: :doc:`security`.
 * Run the daemon and helpers as services: :doc:`configuration/services`.
 * Let jobs read headers outside your project: :option:`corefarmd --export`.
+* Several repositories side by side: :ref:`project-root`.
 * Reuse results of identical compiles: :doc:`cache`.
 * Manage helpers centrally, with a web UI: :doc:`configuration/corefarm-coordinator`
   and :doc:`examples/team-farm`.

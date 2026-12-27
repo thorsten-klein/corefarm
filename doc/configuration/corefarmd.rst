@@ -46,10 +46,21 @@ Options
 .. option:: --export DIR
 
    Let sandboxed jobs read ``DIR`` (recursively), in addition to the system
-   directories and the project. Repeatable. Use it for SDKs, toolchains or
-   shared header trees outside your project, for example
-   ``--export /home/me/sdk``. See :ref:`export-policy`. Replaces the
-   ``exports`` list from the configuration file.
+   directories, the project and the compiler's own installation (found
+   automatically, see :ref:`export-policy`). Repeatable. Use it for shared
+   header trees or tools outside your project, for example
+   ``--export /home/me/sdk``. Replaces the ``exports`` list from the
+   configuration file. A single build can add directories with ``corefarm
+   run --export`` or :envvar:`COREFARM_EXPORT`.
+
+   When a job needs an unexported path, ``corefarmd`` names the exact line
+   to add to the configuration file, and later jobs that would fail the same
+   way run locally right away (see :doc:`../troubleshooting`).
+
+The configuration file's ``[daemon]`` section has three more settings
+without a command line option: ``auto_export_toolchain`` (default ``true``;
+see :ref:`export-policy`), and ``project_markers`` and ``detect_workspace``,
+which decide what a job's :ref:`project <project-root>` is.
 
 .. option:: --tls DIR
 

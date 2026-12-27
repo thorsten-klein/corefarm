@@ -20,6 +20,26 @@ Environment variables
    ``[daemon] remote_tools``. ``corefarm run --exec`` and ``corefarm tasks``
    set it. Example: ``COREFARM_EXEC=protoc:flatc``.
 
+.. envvar:: COREFARM_EXPORT
+
+   Extra directories remote jobs of this build may read, colon-separated.
+   ``~`` and ``$VAR`` are expanded. The wrappers send them to ``corefarmd``
+   with each exec job, adding to its own exports. ``corefarm run --export
+   DIR`` appends to it.
+
+.. envvar:: COREFARM_PROJECT_ROOT
+
+   The :ref:`project <project-root>` of this build's jobs, instead of the
+   detected one. Used only when it contains the job's working directory; never
+   your home directory or ``/``.
+
+.. envvar:: MAKEFLAGS
+
+   Set by ``corefarm run`` for the build to ``-jN``, together with
+   ``CMAKE_BUILD_PARALLEL_LEVEL=N``, ``N`` being ``corefarmd``'s local plus
+   helper slots. Only when ``corefarmd`` has helpers and the variable is
+   unset.
+
 .. envvar:: COREFARM_ALLOW_NETWORK
 
    Used by ``corefarm``. When set to anything but empty or ``0``, exec-mode

@@ -29,25 +29,51 @@ Only ``local`` lines
    default). Start it with ``--listen 0.0.0.0:7700``.
 
 Jobs aren't intercepted with ``corefarm run``
-   The build tool may be statically linked, or clear the environment. Use the
-   wrapper (``CC="corefarm gcc"``) instead. Check which names are intercepted
-   with ``--intercept``.
+   The summary then says ``no compiler calls were intercepted`` and lists the
+   intercepted names. By default every C/C++ compiler name is intercepted
+   wherever it is installed, including cross compilers called by absolute
+   path (``/opt/sdk/bin/arm-none-eabi-gcc``). A compiler with another name
+   needs ``--intercept @compilers,NAME``. The build tool may also be
+   statically linked, or clear the environment: use the wrapper
+   (``CC="corefarm gcc"``) instead.
+
+Almost everything runs locally although helpers are idle
+   corefarmd fills its local slots first, so a build needs more parallel jobs
+   than local slots to use helpers. ``corefarm run`` sets ``MAKEFLAGS=-jN``
+   and ``CMAKE_BUILD_PARALLEL_LEVEL=N`` (local plus helper slots) unless they
+   are set, which covers ``make`` and ``cmake --build``. Tools that pick their
+   own default, such as ``ninja`` or a meta build tool calling it, need
+   ``-j N`` on their command line; the summary says so when no more jobs than
+   local slots ever ran at once::
+
+      [corefarm] hint: never more than 8 jobs ran at once, so the 6 helper slots stayed idle; build with -j 14 (...)
 
 Fallback messages
 -----------------
 
-``job used <path>, which is not exported``
+``job used <path>, which is not exported; add `exports = ["<dir>"]` ...``
    A sandboxed job read an existing file outside the project, the system
-   directories and ``--export`` dirs. Typical causes: headers or SDKs in your
-   home directory, compiler wrappers in ``~/bin``, a ``PATH`` entry in your
-   home directory that contains the tool. Export the directory with
-   :option:`corefarmd --export`, or move it into the project.
+   directories, the compiler's installation and the exported directories.
+   Typical causes: headers in your home directory, compiler wrappers in
+   ``~/bin``, a ``PATH`` entry in your home directory that contains the tool,
+   a toolchain that ``auto_export_toolchain`` didn't find. The message names
+   the line to add to the :doc:`configuration file
+   <configuration/config-file>` (restart ``corefarmd`` afterwards), or use
+   ``corefarm run --export DIR`` / :envvar:`COREFARM_EXPORT` for one build.
+   When the path is in another repository of your workspace, the message
+   also suggests marking the workspace root with ``.corefarm-root`` (see
+   :ref:`project-root`).
+
+   corefarmd remembers the failure: later jobs with the same compiler (when
+   the path belongs to its installation), or with an argument pointing into
+   the same directory, run locally right away instead of trying a helper
+   first. The memory ends when the path is exported or corefarmd restarts.
 
 ``output <path> is outside project <dir>``
    The job wrote outside its :ref:`project <project-root>`, for example
-   ``-o ../build/x.o`` with the build directory next to the source tree. Put a
-   ``.git`` marker (an empty directory is enough) in a common parent of
-   sources and build directory, so both are in the same project.
+   ``-o ../build/x.o`` with the build directory next to the source tree. Put
+   an empty ``.corefarm-root`` file in a common parent of sources and build
+   directory, so both are in the same project (see :ref:`project-root`).
 
 ``<arg> is in a directory private to each machine, outside the project``
    An argument refers to ``/tmp`` or ``/dev/shm`` outside the job's

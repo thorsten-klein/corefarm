@@ -97,7 +97,38 @@ only serves:
   ``/lib64``, ``/libx32``, ``/opt``, ``/nix/store``, ``/etc/alternatives``,
   ``/etc/ld.so.cache``, ``/etc/ld.so.conf``, ``/etc/ld.so.conf.d``,
 * the job's :ref:`project <project-root>`,
-* directories given with :option:`corefarmd --export`.
+* the installation of the compiler the job runs (``[daemon]
+  auto_export_toolchain``, on by default), see below,
+* directories given with :option:`corefarmd --export` or ``[daemon]
+  exports``, and those the build adds with ``corefarm run --export`` or
+  :envvar:`COREFARM_EXPORT` (they reach ``corefarmd`` through its private
+  socket, so only from your own user).
+
+**The compiler's installation.** When an exec job runs a compiler (by file
+name: ``gcc``, ``arm-none-eabi-g++``, ``clang-18``, ...), ``corefarmd`` also
+serves:
+
+* the program as called, and each symlink on the way to the real file;
+* its installation prefix: the nearest parent of the real file's directory
+  (up to four levels) that holds ``bin/`` plus ``lib/``, ``lib64/``,
+  ``libexec/`` or ``include/``; failing that, the parent of a ``bin/``
+  directory holding the compiler (``~/sdk-1.0/arm-none-eabi/bin/arm-none-eabi-gcc``
+  → ``~/sdk-1.0/arm-none-eabi``);
+* the directories the compiler names itself: ``-print-sysroot``, and the
+  ``install:`` and ``programs:`` lines of ``-print-search-dirs``.
+
+Of these, only directories owned by you or by root are served, never ``/``,
+your home directory or its parents, nor ``/etc``, ``/var``, ``/tmp``,
+``/home`` and similar top-level directories. ``corefarmd`` logs what it
+exports the first time it sees a compiler:
+
+.. code-block:: text
+
+   [corefarmd] toolchain /home/me/sdk-1.0/arm-none-eabi/bin/arm-none-eabi-gcc: exporting /home/me/sdk-1.0/arm-none-eabi, /usr/lib/gcc/x86_64-linux-gnu/12
+
+Toolchain directories are treated like system directories while the daemon
+runs: helpers may cache their metadata. Restart ``corefarmd`` after changing
+a toolchain in place.
 
 Parent directories of these (such as ``/home/me`` above a project in
 ``/home/me/src/app``) can be listed so paths resolve, but their other entries
@@ -109,7 +140,7 @@ these directories, its remote result is discarded and the job runs locally:
 
 .. code-block:: text
 
-   [corefarmd] fallback src/a.c: job used /home/me/.local/include/x.h, which is not exported (add --export to allow it)
+   [corefarmd] fallback src/a.c: job used /home/me/.local/include/x.h, which is not exported; add `exports = ["~/.local"]` to [daemon] in /home/me/.config/corefarm/config.toml and restart corefarmd, or build with `corefarm run --export ~/.local`
 
 Looking up names that *don't* exist is harmless and keeps the job remote. That
 matters for search paths: a compiler probing ``-I`` directories for a header,

@@ -181,10 +181,12 @@ prints a summary:
 
 .. code-block:: text
 
-   [corefarm-helper] MSVC toolchains: clang-cl 17.0.6
    [corefarm-helper] GCC toolchain: gcc 12.3.0 for x86_64-linux-gnu ((Ubuntu 12.3.0-1ubuntu1~22.04) 12.3.0, C/C++) at /usr/bin/gcc
    [corefarm-helper] GCC toolchain: arm-none-eabi-gcc 12.2.1 for arm-none-eabi ((Example SDK 1.0) 12.2.1 20221205, C/C++) at /opt/sdk-1.0/bin/arm-none-eabi-gcc
-   [corefarm-helper] listening on 0.0.0.0:7700 (slots: 16, sandbox: yes, network: isolated, tls: yes)
+   [corefarm-helper] listening on 0.0.0.0:7700 (slots: 16, sandbox: yes, network: isolated, tls: yes, msvc: clang-cl 17.0.6)
+
+``msvc`` lists the MSVC-compatible compilers found, and is left out when there
+are none.
 
 ``network`` is ``isolated`` by default and ``on request`` with
 :option:`--allow-network`. It then logs one line per job:

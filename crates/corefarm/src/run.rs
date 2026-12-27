@@ -9,7 +9,7 @@ use std::process::Command;
 
 pub const USAGE: &str = "\
 usage: corefarm <program> [args...]
-       corefarm run [--intercept PROG,...] [--exec PROG,...] -- <command> [args...]
+       corefarm run [--intercept PROG,...] [--exec PROG,...] [--export DIR] -- <command> [args...]
        corefarm tasks FILE [-j N] [--keep-going]
        corefarm cache [stats|clear]
        corefarm cache serve --listen ADDR --dir DIR [OPTIONS]
@@ -19,12 +19,18 @@ each source of a /c invocation becomes its own job; installed as cl.exe, corefar
 \"corefarm cl\".
 
 run (Linux) starts <command> with process interception:
-  --intercept PROG,...  programs to route through corefarm (default: cc,c++,gcc,g++,clang,clang++
-                        and versioned variants found in PATH)
+  --intercept PROG,...  programs to route through corefarm (default: @compilers, i.e. every
+                        cc, c++, gcc, g++, clang, clang++ with any target prefix or version
+                        suffix, such as arm-none-eabi-gcc or gcc-12, wherever it is installed)
   --exec PROG,...       non-compiler programs that may run remotely in the sandbox; they are
                         intercepted too. Only list deterministic tools that read files and write
                         files, nothing else (code generators, compilers for other languages).
                         Adds to [daemon] remote_tools from the config file.
+  --export DIR          let remote jobs of this build read DIR too (adds to COREFARM_EXPORT);
+                        repeatable
+
+When corefarmd has helpers, run sets MAKEFLAGS=-jN and CMAKE_BUILD_PARALLEL_LEVEL=N (unless
+already set) to its local plus helper slots.
 
 tasks runs the commands described in a TOML task file, in dependency order and in parallel,
 each through corefarmd (see corefarm tasks --help).
@@ -34,6 +40,8 @@ cache shows or clears the local result cache; cache serve runs a shared cache se
 
 Environment:
   COREFARM_SOCKET    corefarmd endpoint
+  COREFARM_EXPORT    extra directories remote jobs may read, colon-separated
+  COREFARM_PROJECT_ROOT  project root to use instead of the detected one
   COREFARM_CACHE     1: reuse results of identical compiles (key: compiler, options, preprocessed source)
   COREFARM_CACHE_DIR, COREFARM_CACHE_SIZE (MB)
   COREFARM_CACHE_REMOTE  shared cache server, http(s)://host:port
@@ -49,7 +57,9 @@ Environment:
 
   COREFARM_SUMMARY   0: no build summary at the end of corefarm run";
 
-const DEFAULT_COMPILERS: &[&str] = &["cc", "c++", "gcc", "g++", "clang", "clang++"];
+/// Intercept list entry for every compiler name `is_compiler_name` accepts,
+/// matched by the shim wherever the program lives.
+pub const ALL_COMPILERS: &str = "@compilers";
 
 pub fn main(args: &[std::ffi::OsString]) -> i32 {
     match run(args) {
@@ -61,44 +71,29 @@ pub fn main(args: &[std::ffi::OsString]) -> i32 {
     }
 }
 
-/// Compiler names to intercept: the defaults plus versioned ones in PATH (gcc-12, clang-17, ...).
-fn default_intercepts() -> Vec<String> {
-    let mut names: Vec<String> = DEFAULT_COMPILERS.iter().map(ToString::to_string).collect();
-    if let Some(path) = std::env::var_os("PATH") {
-        for dir in std::env::split_paths(&path) {
-            let Ok(entries) = std::fs::read_dir(dir) else { continue };
-            for e in entries.flatten() {
-                let name = e.file_name().to_string_lossy().into_owned();
-                if corefarm_proto::is_compiler_name(&name) && !names.contains(&name) {
-                    names.push(name);
-                }
-            }
-        }
-    }
-    names
-}
-
 fn split_list(v: &str) -> Vec<String> {
     v.split([',', ':']).filter(|s| !s.is_empty()).map(String::from).collect()
 }
 
-fn run(args: &[std::ffi::OsString]) -> anyhow::Result<i32> {
+/// Options of `corefarm run`.
+#[derive(Debug, Default, PartialEq)]
+struct Options {
+    intercept: Option<Vec<String>>,
+    exec: Vec<String>,
+    exports: Vec<String>,
+    command: Vec<String>,
+}
+
+fn parse(args: &[String]) -> anyhow::Result<Options> {
     use anyhow::{Context, bail};
-    let args: Vec<String> =
-        args.iter().map(|a| a.to_str().map(String::from)).collect::<Option<_>>().context("non-UTF-8 argument")?;
-    let mut intercept: Option<Vec<String>> = None;
-    let mut exec: Vec<String> = Vec::new();
+    let mut o = Options::default();
     let mut i = 0;
     while i < args.len() {
+        let value = || args.get(i + 1).with_context(|| format!("{} needs a value", args[i]));
         match args[i].as_str() {
-            "--intercept" => {
-                intercept = Some(split_list(args.get(i + 1).context("--intercept needs a value")?));
-                i += 2;
-            }
-            "--exec" => {
-                exec.extend(split_list(args.get(i + 1).context("--exec needs a value")?));
-                i += 2;
-            }
+            "--intercept" => o.intercept = Some(split_list(value()?)),
+            "--exec" => o.exec.extend(split_list(value()?)),
+            "--export" => o.exports.push(value()?.clone()),
             "--" => {
                 i += 1;
                 break;
@@ -106,11 +101,59 @@ fn run(args: &[std::ffi::OsString]) -> anyhow::Result<i32> {
             a if a.starts_with('-') => bail!("unknown option {a}\n{USAGE}"),
             _ => break,
         }
+        i += 2;
     }
-    let command = &args[i..];
-    if command.is_empty() {
+    o.command = args[i..].to_vec();
+    if o.command.is_empty() {
         bail!("no command given\n{USAGE}");
     }
+    Ok(o)
+}
+
+/// `COREFARM_EXPORT` for the build: the existing value plus `--export` dirs,
+/// made absolute (relative to where `corefarm run` was started).
+fn export_env(extra: &[String]) -> Option<String> {
+    let mut list: Vec<String> = std::env::var("COREFARM_EXPORT").ok().into_iter().filter(|v| !v.is_empty()).collect();
+    for e in extra {
+        let p = std::path::PathBuf::from(corefarm_proto::config::expand(e));
+        let abs = std::path::absolute(&p).unwrap_or(p);
+        list.push(abs.display().to_string());
+    }
+    (!list.is_empty()).then(|| list.join(":"))
+}
+
+/// The slots corefarmd can use, or `None` without a daemon.
+fn capacity() -> Option<crate::summary::Capacity> {
+    use corefarm_proto::{DaemonMsg, StubMsg, ipc, read_frame, write_frame};
+    let mut sock = ipc::connect(&ipc::default_endpoint()).ok()?;
+    write_frame(&mut sock, &StubMsg::Capacity).ok()?;
+    match read_frame(&mut sock).ok()? {
+        DaemonMsg::Capacity { local, remote } => Some(crate::summary::Capacity { local, remote }),
+        _ => None,
+    }
+}
+
+/// `MAKEFLAGS` and `CMAKE_BUILD_PARALLEL_LEVEL` for local plus helper slots,
+/// unless the user set them. Nothing without helpers: the tools' defaults fit.
+fn parallel_env(cap: Option<crate::summary::Capacity>) -> Vec<(&'static str, String)> {
+    let Some(cap) = cap.filter(|c| c.remote > 0) else { return Vec::new() };
+    let n = cap.local + cap.remote;
+    let unset = |k: &str| std::env::var_os(k).is_none_or(|v| v.is_empty());
+    let mut out = Vec::new();
+    if unset("MAKEFLAGS") {
+        out.push(("MAKEFLAGS", format!("-j{n}")));
+    }
+    if unset("CMAKE_BUILD_PARALLEL_LEVEL") {
+        out.push(("CMAKE_BUILD_PARALLEL_LEVEL", n.to_string()));
+    }
+    out
+}
+
+fn run(args: &[std::ffi::OsString]) -> anyhow::Result<i32> {
+    use anyhow::Context;
+    let args: Vec<String> =
+        args.iter().map(|a| a.to_str().map(String::from)).collect::<Option<_>>().context("non-UTF-8 argument")?;
+    let Options { intercept, mut exec, exports, command } = parse(&args)?;
 
     // The allow list from the config file: these tools may go to helpers,
     // so they have to be intercepted. Everything else runs locally.
@@ -119,7 +162,7 @@ fn run(args: &[std::ffi::OsString]) -> anyhow::Result<i32> {
             exec.push(t);
         }
     }
-    let mut names = intercept.unwrap_or_else(default_intercepts);
+    let mut names = intercept.unwrap_or_else(|| vec![ALL_COMPILERS.to_owned()]);
     for e in &exec {
         if !names.contains(e) {
             names.push(e.clone());
@@ -133,6 +176,7 @@ fn run(args: &[std::ffi::OsString]) -> anyhow::Result<i32> {
         _ => shim.display().to_string(),
     };
     let summary = crate::summary::SummaryFile::create();
+    let cap = capacity();
     let mut cmd = Command::new(&command[0]);
     cmd.args(&command[1..])
         .env("LD_PRELOAD", preload)
@@ -140,6 +184,15 @@ fn run(args: &[std::ffi::OsString]) -> anyhow::Result<i32> {
         .env("COREFARM_INTERCEPT", names.join(":"))
         .env("COREFARM_EXEC", exec.join(":"))
         .env_remove(crate::NESTED_ENV);
+    if let Some(v) = export_env(&exports) {
+        cmd.env("COREFARM_EXPORT", v);
+    }
+    for (k, v) in parallel_env(cap) {
+        if std::env::var_os("COREFARM_VERBOSE").is_some() {
+            eprintln!("[corefarm] {k}={v}");
+        }
+        cmd.env(k, v);
+    }
     match &summary {
         Some(f) => cmd.env(crate::summary::FILE_ENV, f.path()),
         None => cmd.env_remove(crate::summary::FILE_ENV),
@@ -147,7 +200,8 @@ fn run(args: &[std::ffi::OsString]) -> anyhow::Result<i32> {
     let started = std::time::Instant::now();
     let status = cmd.status().with_context(|| format!("run {}", command[0]))?;
     if let Some(f) = summary {
-        eprintln!("{}", f.summary().render(started.elapsed()));
+        let ctx = crate::summary::Context { capacity: cap, intercepted: names };
+        eprintln!("{}", f.summary().render_with(started.elapsed(), &ctx));
     }
     Ok(corefarm_proto::exit_code(status))
 }
@@ -189,9 +243,39 @@ mod shim {
 mod tests {
     use super::*;
 
+    fn v(a: &[&str]) -> Vec<String> {
+        a.iter().map(ToString::to_string).collect()
+    }
+
     #[test]
     fn list_parsing() {
         assert_eq!(split_list("a,b:c,,"), vec!["a", "b", "c"]);
-        assert!(default_intercepts().contains(&"gcc".to_string()));
+    }
+
+    #[test]
+    fn option_parsing() {
+        let o = parse(&v(&["--export", "/sdk", "--intercept", "gcc,cc", "--", "make", "-j4"])).unwrap();
+        assert_eq!(o.exports, ["/sdk"]);
+        assert_eq!(o.intercept, Some(v(&["gcc", "cc"])));
+        assert_eq!(o.command, ["make", "-j4"]);
+        assert_eq!(parse(&v(&["ninja"])).unwrap().command, ["ninja"]);
+        assert!(parse(&v(&["--export"])).is_err());
+        assert!(parse(&v(&["--bogus", "x"])).is_err());
+        assert!(parse(&v(&["--"])).is_err());
+    }
+
+    #[test]
+    fn parallelism_only_with_helpers() {
+        use crate::summary::Capacity;
+        assert!(parallel_env(None).is_empty());
+        assert!(parallel_env(Some(Capacity { local: 8, remote: 0 })).is_empty());
+        let env = parallel_env(Some(Capacity { local: 8, remote: 6 }));
+        // Whatever the test environment sets is kept.
+        if std::env::var_os("MAKEFLAGS").is_none() {
+            assert!(env.contains(&("MAKEFLAGS", "-j14".to_string())));
+        }
+        if std::env::var_os("CMAKE_BUILD_PARALLEL_LEVEL").is_none() {
+            assert!(env.contains(&("CMAKE_BUILD_PARALLEL_LEVEL", "14".to_string())));
+        }
     }
 }

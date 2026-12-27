@@ -2,7 +2,8 @@
 //!
 //! A sandboxed job sees the initiator's whole tree as its root, but
 //! `corefarmd` only serves paths under *export roots*: system directories,
-//! the job's project root and anything given with `--export`. Ancestors of a
+//! the job's project root (see `workspace.rs`), the compiler's installation
+//! (`toolchain.rs`) and anything given with `--export` or `COREFARM_EXPORT`. Ancestors of a
 //! root (`/`, `/home`, ...) can be listed, but only show children that lead to
 //! a root; other children are listed as `Denied`.
 //!
@@ -67,19 +68,6 @@ pub fn normalize(path: &str) -> Option<PathBuf> {
         }
     }
     Some(out)
-}
-
-/// The project a working directory belongs to: the nearest ancestor holding
-/// `.git`, else the directory itself.
-pub fn project_root(cwd: &Path) -> PathBuf {
-    let mut dir = Some(cwd);
-    while let Some(d) = dir {
-        if d.join(".git").exists() {
-            return d.to_path_buf();
-        }
-        dir = d.parent();
-    }
-    cwd.to_path_buf()
 }
 
 pub struct Exports {
@@ -489,17 +477,6 @@ mod tests {
         assert_eq!(e.classify(Path::new("/home/u/project2")), Access::Denied);
         assert_eq!(e.classify(Path::new("/usrx")), Access::Denied);
         assert_eq!(e.classify(Path::new("/etc/shadow")), Access::Denied);
-    }
-
-    #[test]
-    fn project_root_finds_git() {
-        let base = std::env::temp_dir().join(format!("corefarm-proj-{}", std::process::id()));
-        let sub = base.join("a/b");
-        fs::create_dir_all(&sub).unwrap();
-        assert_eq!(project_root(&sub), sub, "no .git: cwd itself");
-        fs::create_dir(base.join(".git")).unwrap();
-        assert_eq!(project_root(&sub), base);
-        let _ = fs::remove_dir_all(&base);
     }
 
     #[test]

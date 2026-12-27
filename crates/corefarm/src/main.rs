@@ -85,6 +85,7 @@ fn main() {
     }
     // SAFETY: still single-threaded.
     unsafe { std::env::set_var(NESTED_ENV, "1") };
+    summary::mark_start();
 
     let miss = match prepare_cache(&argv) {
         Ok(Prepared::Done(code)) => exit(code),
@@ -714,6 +715,16 @@ fn ids() -> (u32, u32, u32) {
     (0, 0, 0o022)
 }
 
+/// Per-build settings for corefarmd: `COREFARM_PROJECT_ROOT` and
+/// `COREFARM_EXPORT` (colon-separated), with `~` and variables expanded.
+fn job_scope() -> corefarm_proto::JobScope {
+    use corefarm_proto::config::expand;
+    let project = std::env::var("COREFARM_PROJECT_ROOT").ok().filter(|p| !p.is_empty()).map(|p| expand(&p));
+    let exports =
+        std::env::var("COREFARM_EXPORT").unwrap_or_default().split(':').filter(|s| !s.is_empty()).map(expand).collect();
+    corefarm_proto::JobScope { project, exports }
+}
+
 fn remote_exec(sock: &mut LocalStream, argv: &[String]) -> Result<Outcome> {
     let (program, args) = argv.split_first().expect("argv checked non-empty");
     let Some(abs) = resolve_program(program) else {
@@ -736,7 +747,7 @@ fn remote_exec(sock: &mut LocalStream, argv: &[String]) -> Result<Outcome> {
         project: String::new(),
         allow_network: allow_network(),
     };
-    write_frame(sock, &StubMsg::Exec(job))?;
+    write_frame(sock, &StubMsg::ExecScoped { job, scope: job_scope() })?;
     let msg = match await_reply(sock, argv)? {
         Reply::Msg(msg) => msg,
         Reply::Raced(code) => return Ok(Outcome::Raced(code)),
