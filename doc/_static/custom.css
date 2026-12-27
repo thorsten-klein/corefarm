@@ -1,0 +1,4 @@
+/* Wider content area for tables and diagrams. */
+.wy-nav-content { max-width: 960px; }
+/* Keep ASCII diagrams from wrapping. */
+.highlight-text pre { white-space: pre; overflow-x: auto; }

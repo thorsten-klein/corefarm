@@ -1,0 +1,57 @@
+name: Docs
+
+on:
+  push:
+    branches: [develop]
+  pull_request:
+  workflow_dispatch:
+
+concurrency:
+  group: ${{ github.workflow }}-${{ github.ref }}
+  cancel-in-progress: true
+
+permissions:
+  contents: read
+
+jobs:
+  build:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v7
+
+      - uses: actions/setup-python@v7
+        with:
+          python-version: "3.12"
+
+      - name: Install Sphinx
+        run: python -m pip install --quiet --only-binary :all: --require-hashes -r doc/requirements-lock.txt
+
+      - name: Build HTML
+        run: sphinx-build -W --keep-going -b html doc doc/_build/html
+
+      - uses: actions/upload-artifact@v7
+        with:
+          name: docs-html
+          path: doc/_build/html
+
+  deploy:
+    if: github.event_name != 'pull_request' && github.ref == 'refs/heads/develop'
+    needs: build
+    runs-on: ubuntu-latest
+    permissions:
+      contents: write
+    steps:
+      - uses: actions/download-artifact@v8
+        with:
+          name: docs-html
+          path: html
+
+      - name: Publish to gh-pages
+        uses: peaceiris/actions-gh-pages@v4
+        with:
+          github_token: ${{ secrets.GITHUB_TOKEN }}
+          publish_branch: gh-pages
+          publish_dir: html
+          force_orphan: true
+          enable_jekyll: false
+          commit_message: "docs: ${{ github.sha }}"

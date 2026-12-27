@@ -1,0 +1,167 @@
+How it works
+============
+
+Components
+----------
+
+.. list-table::
+   :header-rows: 1
+   :widths: 18 14 68
+
+   * - Binary
+     - Runs on
+     - Role
+   * - ``corefarm``
+     - initiator
+     - Compiler wrapper (``corefarm gcc ...``) and interceptor
+       (``corefarm run -- make``). Asks ``corefarmd`` for a slot and runs the
+       job locally or remotely.
+   * - ``corefarmd``
+     - initiator
+     - Scheduler daemon, one per user. Hands out local slots first, then
+       helper slots. Serves files to sandboxed jobs, checks their results,
+       handles failures.
+   * - ``corefarm-helper``
+     - helper
+     - Runs jobs: sandboxed (exec mode) or as plain compiles in a scratch
+       directory (compile mode).
+
+The *initiator* is the machine where the build runs. A machine can be both an
+initiator and a helper.
+
+Lifecycle of a job
+------------------
+
+1. The build tool starts a compiler. With ``corefarm run`` an ``LD_PRELOAD``
+   library turns ``gcc -c a.c -o a.o`` into ``corefarm gcc -c a.c -o a.o``;
+   with the wrapper, your build files already say so.
+2. ``corefarm`` decides whether the job *can* be distributed (a compile with
+   ``-c`` or ``-S``, or a program listed with ``--exec``) and which modes are
+   possible. Anything else, such as linking, runs locally right away.
+3. ``corefarm`` asks ``corefarmd`` for a slot. ``corefarmd`` answers with a
+   free local slot, or a helper slot and the mode to use, or makes the job
+   wait until a slot frees up.
+4. The job runs. The result (exit code, stdout, stderr, written files) is
+   applied on the initiator exactly as if the job had run locally.
+5. If anything goes wrong on the way, ``corefarmd`` answers *fallback* and
+   ``corefarm`` runs the job locally.
+
+Exec mode (Linux)
+-----------------
+
+The helper runs your original command, unchanged, inside a sandbox whose root
+file system is *your machine's*, served on demand:
+
+.. code-block:: text
+
+    initiator (your machine)                       helper
+   ┌──────────────────────────────────────┐       ┌───────────────────────────────────────┐
+   │ corefarm run -- make -j64            │       │ corefarm-helper                       │
+   │  └─ gcc -c a.c -o a.o  (intercepted) │       │  └─ sandbox: user + mount namespace   │
+   │       │ 1. ask for a slot            │       │      /      overlayfs                 │
+   │       ▼                              │       │       ├─ upper: tmpfs (job's writes)  │
+   │     corefarmd ── 2. job: argv, env, ─┼──────▶│       └─ lower: FUSE view of the      │
+   │       │          cwd                 │       │          initiator's files            │
+   │       │                              │       │      3. gcc -c a.c -o a.o             │
+   │       │◀─ 4. stat/readdir/read ──────┼───────┼─ (misses only; content cache by      │
+   │       │   (exported paths only)      │       │     BLAKE3 hash)                      │
+   │     5. apply written files ◀─────────┼───────┼─ changed files, exit code, output    │
+   └──────────────────────────────────────┘       └───────────────────────────────────────┘
+
+* **No toolchain on helpers.** The sandbox runs *your* compiler, assembler and
+  libraries, so results are byte-identical to a local build, even with
+  different distributions on helper and initiator.
+* **Lazy.** Only files the job actually opens are transferred. A typical C
+  compile touches a few hundred files.
+* **Cached by content.** Every file is identified by its BLAKE3 hash. A helper
+  stores each file once in its content cache (``--cache-size``) and serves all
+  later jobs, from any initiator, from there. Metadata of system directories
+  (``/usr`` and friends) is also cached per daemon session.
+* **Writes are captured.** All writes go to a throwaway overlay. After the job,
+  the helper sends back created, changed and deleted files; ``corefarmd``
+  checks them (see :ref:`export-policy`) and ``corefarm`` applies them.
+* **Compressed.** File contents are compressed with zstd on the wire.
+
+Requirements: initiator and helper are Linux on the same CPU architecture, and
+the helper supports unprivileged user namespaces, FUSE and overlayfs (see
+:ref:`sandbox-requirements`).
+
+Compile mode (any OS)
+---------------------
+
+The initiator preprocesses the source (``gcc -E``), the helper compiles the
+preprocessed file with *its own* compiler and returns the object file:
+
+.. code-block:: text
+
+    initiator                                      helper
+   ┌────────────────────────────────────────────┐ ┌────────────────────────┐
+   │ corefarm gcc -c a.c -o a.o                 │ │ corefarm-helper        │
+   │   1. preprocess locally (gcc -E)           │ │                        │
+   │   2. send preprocessed source ─────────────┼▶│ 3. gcc -c input.i      │
+   │   5. write a.o ◀───────────────────────────┼─┼─ 4. object + output    │
+   └────────────────────────────────────────────┘ └────────────────────────┘
+
+Used for macOS and Windows, mixed-OS pools, and helpers without sandbox
+support. The helper needs the same compiler (and version) as the initiator, or
+clang, which can compile for any target (see :doc:`examples/mixed-os`).
+Dependency files (``-MD``, ``-MMD``) are written during local preprocessing.
+
+These run locally in compile mode: linking and anything without ``-c``,
+``-E``, ``-M``, ``-MM``, ``-fsyntax-only``, ``-x <lang>``, response files
+(``@file``), ``-save-temps``, and host-dependent flags such as
+``-march=native``.
+
+Choosing a mode
+---------------
+
+``corefarmd`` probes every helper at startup and periodically afterwards. Each
+helper reports its platform, slot count and whether it can sandbox. For each
+job:
+
+* **exec** if the job allows it, the helper can sandbox, and the helper has
+  the same OS and architecture as the initiator;
+* otherwise **compile** if the job is a compile;
+* otherwise the job waits for another helper or runs locally.
+
+``COREFARM_NO_EXEC=1`` disables exec mode on the initiator.
+
+Scheduling
+----------
+
+* **Local first.** ``--local-slots`` jobs run on your machine before any job
+  goes to a helper. ``--local-slots 0`` sends everything to helpers.
+* **Then helpers** with free slots, preferring the one with the most free slots.
+* **Wait** when all slots are busy. Make's ``-j`` should roughly match the sum
+  of all slots.
+* **Unreachable helpers** are skipped for 30 seconds and re-probed in the
+  background.
+* **No helper at all?** If no local slots are configured and no capable helper
+  is reachable, jobs run locally anyway instead of waiting forever.
+
+Fallbacks
+---------
+
+corefarm prefers a correct local build over a fast broken one. A job falls
+back to local execution when:
+
+* ``corefarmd`` isn't running (silent, unless ``COREFARM_VERBOSE`` is set),
+* the helper is unreachable, rejects the job or times out (``--timeout``),
+* the job used an existing file that isn't exported, or wrote outside the
+  project (exec mode),
+* an argument points into a directory that is private to the sandbox, such as
+  ``-o /tmp/x.o``.
+
+Compile *errors* are not a fallback reason: the helper's diagnostics and exit
+code are passed through, just as a local compiler would report them.
+
+.. _project-root:
+
+The project
+-----------
+
+``corefarmd`` derives the *project* of each job from its working directory:
+the nearest ancestor that contains a ``.git`` entry (a directory or a file, so
+submodules and worktrees work). If there is none, the working directory itself
+is the project. Sandboxed jobs may read and write inside the project; see
+:ref:`export-policy`.
