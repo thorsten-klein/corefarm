@@ -39,7 +39,7 @@ pub fn main(args: &[std::ffi::OsString]) -> i32 {
 
 /// Compiler names to intercept: the defaults plus versioned ones in PATH (gcc-12, clang-17, ...).
 fn default_intercepts() -> Vec<String> {
-    let mut names: Vec<String> = DEFAULT_COMPILERS.iter().map(|s| s.to_string()).collect();
+    let mut names: Vec<String> = DEFAULT_COMPILERS.iter().map(ToString::to_string).collect();
     if let Some(path) = std::env::var_os("PATH") {
         for dir in std::env::split_paths(&path) {
             let Ok(entries) = std::fs::read_dir(dir) else { continue };

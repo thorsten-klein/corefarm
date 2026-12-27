@@ -36,7 +36,8 @@ def test_run_intercept_list_limits_interception(farm, project, needs_linux, need
     # Only C++ compiles are intercepted.
     farm.run([farm.wrapper(), "run", "--intercept", "g++,c++", "--", "make", "-s", "-j4"], cwd=project)
     remote = farm.daemon.lines("remote")
-    assert len(remote) == 1 and "shape.cpp" in remote[0], farm.logs()
+    assert len(remote) == 1, farm.logs()
+    assert "shape.cpp" in remote[0]
 
 
 def test_run_propagates_exit_status(farm, project, needs_linux):

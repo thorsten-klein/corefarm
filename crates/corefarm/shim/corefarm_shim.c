@@ -52,16 +52,22 @@ static int should_intercept(const char *path) {
     }
 }
 
-/* [stub, path, argv[1], ..., NULL]; caller frees (exec failure only). */
+/* [stub, path, argv[1], ..., NULL]; caller frees (exec failure only).
+ * The stub and path strings are copied into the same allocation, so one
+ * free() releases everything and no const qualifier has to be cast away. */
 static char **rewrite_argv(const char *path, char *const argv[]) {
+    const char *stub = stub_path();
     size_t n = 0;
     while (argv && argv[n])
         n++;
-    char **out = malloc((n + 3) * sizeof(char *));
+    size_t stub_len = strlen(stub) + 1, path_len = strlen(path) + 1;
+    size_t array = (n + 3) * sizeof(char *);
+    char **out = malloc(array + stub_len + path_len);
     if (!out)
         return NULL;
-    out[0] = (char *)stub_path();
-    out[1] = (char *)path;
+    char *strings = (char *)out + array;
+    out[0] = memcpy(strings, stub, stub_len);
+    out[1] = memcpy(strings + stub_len, path, path_len);
     size_t j = 2;
     for (size_t i = 1; i < n; i++)
         out[j++] = argv[i];

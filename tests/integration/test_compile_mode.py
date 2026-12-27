@@ -24,7 +24,8 @@ def test_compile_error_is_reported_not_retried(compile_farm, project):
     (project / "src" / "math.c").write_text("int broken( {\n")
     r = compile_farm.make(project, check=False)
     assert r.returncode != 0
-    assert "math.c" in r.stderr and "error" in r.stderr
+    assert "math.c" in r.stderr
+    assert "error" in r.stderr
     # The helper's diagnostics reach the user; nothing falls back to a local rerun.
     assert not compile_farm.daemon.lines("fallback")
 

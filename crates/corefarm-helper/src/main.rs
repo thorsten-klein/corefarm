@@ -17,7 +17,10 @@
 //! this machine run jobs. With `--tls DIR`, only initiators holding a
 //! certificate from the farm's CA are accepted (see `corefarmd gen-certs`).
 
+// Only exec mode (Linux) uses these; their unit tests run everywhere.
+#[cfg_attr(not(target_os = "linux"), allow(dead_code, unused_imports))]
 mod cas;
+#[cfg_attr(not(target_os = "linux"), allow(dead_code, unused_imports))]
 mod proxy;
 #[cfg(target_os = "linux")]
 mod sandbox;
@@ -134,6 +137,8 @@ struct CompilerInfo {
     is_clang: bool,
 }
 
+// The exec-mode fields are unused on other platforms.
+#[cfg_attr(not(target_os = "linux"), allow(dead_code))]
 struct Shared {
     slots: Slots,
     slot_count: usize,

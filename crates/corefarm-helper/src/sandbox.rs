@@ -225,7 +225,7 @@ fn has_xattr(path: &Path, name: &str) -> bool {
 /// Turns the overlay's upper dir into a list of changes.
 pub fn collect(dir: &Path, rel: &str, out: &mut Vec<Output>) -> Result<()> {
     let mut entries: Vec<_> = fs::read_dir(dir)?.flatten().collect();
-    entries.sort_by_key(|e| e.file_name());
+    entries.sort_by_key(fs::DirEntry::file_name);
     for e in entries {
         let name = e.file_name().to_string_lossy().into_owned();
         let path = e.path();

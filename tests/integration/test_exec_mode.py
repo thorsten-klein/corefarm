@@ -65,7 +65,8 @@ def test_unexported_include_falls_back(exec_farm, home_project, reference_output
     exec_farm.make(home_project, f"CFLAGS=-O2 -I{outside} -include extra.h")
     assert app_output(home_project) == reference_output
     falls = exec_farm.daemon.lines("fallback")
-    assert len(falls) == NSRC and all("not exported" in l for l in falls), exec_farm.logs()
+    assert len(falls) == NSRC, exec_farm.logs()
+    assert all("not exported" in l for l in falls), exec_farm.logs()
     assert not exec_farm.daemon.jobs("exec")
 
 
@@ -94,7 +95,8 @@ def test_output_outside_project_falls_back(exec_farm, home_project):
     exec_farm.run([exec_farm.wrapper(), "gcc", "-Iinclude", "-c", "src/math.c", "-o", str(out)], cwd=home_project)
     assert out.exists()
     falls = exec_farm.daemon.lines("fallback")
-    assert len(falls) == 1 and "outside project" in falls[0], exec_farm.logs()
+    assert len(falls) == 1, exec_farm.logs()
+    assert "outside project" in falls[0]
 
 
 def test_output_in_private_tmp_falls_back(exec_farm, home_project, tmp_path):
@@ -102,7 +104,8 @@ def test_output_in_private_tmp_falls_back(exec_farm, home_project, tmp_path):
     exec_farm.run([exec_farm.wrapper(), "gcc", "-Iinclude", "-c", "src/math.c", "-o", str(out)], cwd=home_project)
     assert out.exists()
     falls = exec_farm.daemon.lines("fallback")
-    assert len(falls) == 1 and "private to the sandbox" in falls[0], exec_farm.logs()
+    assert len(falls) == 1, exec_farm.logs()
+    assert "private to the sandbox" in falls[0]
 
 
 def test_arbitrary_command_changes_are_applied(exec_farm, home_project):
