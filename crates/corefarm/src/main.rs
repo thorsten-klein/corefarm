@@ -246,6 +246,12 @@ fn verbose() -> bool {
     std::env::var_os("COREFARM_VERBOSE").is_some()
 }
 
+/// `COREFARM_ALLOW_NETWORK=1`: this job asks for network access in the
+/// sandbox. Helpers grant it only when their own `allow_network` is on.
+fn allow_network() -> bool {
+    std::env::var("COREFARM_ALLOW_NETWORK").is_ok_and(|v| !v.is_empty() && v != "0")
+}
+
 /// Programs (by file name) the user asked to distribute besides compilers.
 fn extra_programs() -> Vec<String> {
     std::env::var("COREFARM_EXEC")
@@ -445,6 +451,7 @@ fn remote_exec(sock: &mut LocalStream, program: &str, args: &[String]) -> Result
         session: 0,
         immutable: Vec::new(),
         project: String::new(),
+        allow_network: allow_network(),
     };
     write_frame(sock, &StubMsg::Exec(job))?;
     match read_frame(sock)? {

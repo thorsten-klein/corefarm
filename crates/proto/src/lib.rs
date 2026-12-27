@@ -27,6 +27,7 @@ use std::process::ExitStatus;
 use anyhow::{Context, Result, bail};
 use serde::{Deserialize, Serialize, de::DeserializeOwned};
 
+pub mod chunk;
 pub mod config;
 #[cfg(feature = "tls")]
 pub mod tls;
@@ -36,7 +37,7 @@ pub mod tls;
 pub const PAUSED_PREFIX: &str = "paused: ";
 
 /// Bumped on any incompatible change to the helper protocol.
-pub const PROTOCOL_VERSION: u32 = 3;
+pub const PROTOCOL_VERSION: u32 = 4;
 
 /// Upper bound for a single frame. Protects against garbage length headers.
 const MAX_FRAME: usize = 1 << 30;
@@ -173,6 +174,10 @@ pub struct ExecJob {
     pub immutable: Vec<String>,
     /// The job's project root on the initiator; outputs may only land below it.
     pub project: String,
+    /// The initiator asks for network access. The sandbox otherwise runs the
+    /// job in its own network namespace with only loopback; the helper grants
+    /// the request only if its own `allow_network` setting permits it.
+    pub allow_network: bool,
 }
 
 #[derive(Serialize, Deserialize, Debug, Clone, Copy, PartialEq, Eq)]
@@ -255,6 +260,18 @@ pub enum FsRequest {
         path: String,
         hash: Option<Digest>,
     },
+    /// Block list of a large file (see [`chunk`]). `hash` is the whole-file
+    /// hash from `Stat`; the reply fails with `ESTALE` if it changed.
+    Blocks {
+        path: String,
+        hash: Digest,
+    },
+    /// Some blocks of a file. Each must still hash to the given value, or the
+    /// reply fails with `ESTALE`.
+    ReadBlocks {
+        path: String,
+        blocks: Vec<chunk::BlockRange>,
+    },
 }
 
 /// Errors are `errno` values.
@@ -263,6 +280,9 @@ pub enum FsReply {
     Stat(Result<Meta, i32>),
     ReadDir(Result<Vec<(String, Meta)>, i32>),
     Read(Result<Blob, i32>),
+    Blocks(Result<Vec<chunk::BlockRef>, i32>),
+    /// One blob per requested block, in request order.
+    ReadBlocks(Result<Vec<Blob>, i32>),
 }
 
 /// A file system change made by a sandboxed job, applied on the initiator.
@@ -682,11 +702,13 @@ mod tests {
             session: 7,
             immutable: vec!["/usr".into()],
             project: "/src".into(),
+            allow_network: true,
         };
         let mut buf = Vec::new();
         write_frame(&mut buf, &HelperRequest::Exec { version: PROTOCOL_VERSION, job }).unwrap();
         let back: HelperRequest = read_frame(&mut buf.as_slice()).unwrap();
-        assert!(matches!(back, HelperRequest::Exec { job, .. } if job.argv[0] == "/usr/bin/gcc" && job.session == 7));
+        assert!(matches!(back, HelperRequest::Exec { job, .. }
+            if job.argv[0] == "/usr/bin/gcc" && job.session == 7 && job.allow_network));
 
         let ev = ExecEvent::Done(ExecResult {
             exit_code: 0,

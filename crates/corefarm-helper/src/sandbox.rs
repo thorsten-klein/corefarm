@@ -14,6 +14,12 @@
 //!   root/tmp                        private tmpfs
 //! ```
 //!
+//! Unless the job may use the network (see `proxy::network_allowed`), it also
+//! gets a network namespace of its own in which only loopback is up: it can
+//! talk to itself on 127.0.0.1, but not to the helper's network, the
+//! internet, or services listening on the helper's own loopback. If that
+//! namespace can't be created, the job fails instead of running unisolated.
+//!
 //! The command runs chrooted into `root`, in the initiator's working directory,
 //! without privileges (`no_new_privs`, capabilities dropped by `execve` since
 //! the job's uid is not 0). Every file it writes lands in `rw/upper`; those
@@ -121,6 +127,32 @@ pub fn enter_namespaces() -> Result<(u32, u32)> {
     Ok((uid, gid))
 }
 
+/// Moves this process into a new network namespace and brings its loopback
+/// interface up. Needs the capabilities gained with the user namespace, so
+/// it comes after [`enter_namespaces`].
+pub fn isolate_network() -> Result<()> {
+    check(unsafe { libc::unshare(libc::CLONE_NEWNET) }, "unshare(net)")?;
+    loopback_up().context("bring up loopback")
+}
+
+/// `ip link set lo up`, with the classic interface ioctls: a new network
+/// namespace starts with `lo` down, and tools rightly expect 127.0.0.1.
+fn loopback_up() -> Result<()> {
+    let fd = unsafe { libc::socket(libc::AF_INET, libc::SOCK_DGRAM | libc::SOCK_CLOEXEC, 0) };
+    if fd < 0 {
+        bail!("socket: {}", std::io::Error::last_os_error());
+    }
+    let sock = unsafe { OwnedFd::from_raw_fd(fd) };
+    let fd = std::os::fd::AsRawFd::as_raw_fd(&sock);
+    let mut req: libc::ifreq = unsafe { std::mem::zeroed() };
+    for (dst, src) in req.ifr_name.iter_mut().zip(b"lo\0") {
+        *dst = *src as libc::c_char;
+    }
+    check(unsafe { libc::ioctl(fd, libc::SIOCGIFFLAGS as _, &mut req) }, "SIOCGIFFLAGS lo")?;
+    unsafe { req.ifr_ifru.ifru_flags |= (libc::IFF_UP | libc::IFF_RUNNING) as libc::c_short };
+    check(unsafe { libc::ioctl(fd, libc::SIOCSIFFLAGS as _, &req) }, "SIOCSIFFLAGS lo")
+}
+
 fn run(link: &Arc<Link>, jobdir: &Path, job: &ExecJob) -> Result<ExecResult> {
     if job.argv.is_empty() || !job.argv[0].starts_with('/') || !job.cwd.starts_with('/') {
         bail!("argv[0] and cwd must be absolute");
@@ -133,6 +165,9 @@ fn run(link: &Arc<Link>, jobdir: &Path, job: &ExecJob) -> Result<ExecResult> {
     }
 
     let (uid, gid) = enter_namespaces()?;
+    if !job.allow_network {
+        isolate_network().context("network isolation")?;
+    }
 
     // FUSE: the initiator's tree.
     let fuse = fs::OpenOptions::new().read(true).write(true).open("/dev/fuse").context("open /dev/fuse")?;
@@ -259,8 +294,9 @@ pub fn collect(dir: &Path, rel: &str, out: &mut Vec<Output>) -> Result<()> {
 }
 
 /// `corefarm-helper sandbox-probe <dir>`: checks that this machine allows
-/// everything `run` needs, without running a job. Exit code 0 means yes.
-/// The caller removes `dir` afterwards.
+/// everything `run` needs, without running a job. Exit code 0 means yes, 2
+/// that all but the network namespace works. The caller removes `dir`
+/// afterwards.
 pub fn probe(dir: &Path) -> ! {
     let r = (|| -> Result<()> {
         let (lower, rw, root) = (dir.join("lower"), dir.join("rw"), dir.join("root"));
@@ -288,11 +324,15 @@ pub fn probe(dir: &Path) -> ! {
             Ok(())
         })()
     })();
-    match r {
+    if let Err(e) = r {
+        let _ = writeln!(std::io::stderr(), "{e:#}");
+        std::process::exit(1)
+    }
+    match isolate_network() {
         Ok(()) => std::process::exit(0),
         Err(e) => {
             let _ = writeln!(std::io::stderr(), "{e:#}");
-            std::process::exit(1)
+            std::process::exit(2)
         }
     }
 }

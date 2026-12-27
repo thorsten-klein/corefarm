@@ -16,6 +16,7 @@
 //! exports = ["/home/me/sdk"]
 //! tls = "/home/me/.config/corefarm/tls"
 //! timeout = 600
+//! allow_network = false
 //!
 //! [helper]
 //! listen = "0.0.0.0:7700"
@@ -23,6 +24,7 @@
 //! coordinator = "coord:7690"
 //! schedule = ["18:00-08:00"]
 //! max_load = 0.8
+//! allow_network = false
 //!
 //! [cache]
 //! enabled = true
@@ -57,6 +59,9 @@ pub struct DaemonConfig {
     pub exports: Vec<PathBuf>,
     pub tls: Option<PathBuf>,
     pub timeout: Option<u64>,
+    /// Ask helpers to give this initiator's exec jobs network access.
+    /// Granted only by helpers whose own `allow_network` is on.
+    pub allow_network: Option<bool>,
 }
 
 #[derive(Deserialize, Debug, Default, Clone, PartialEq)]
@@ -81,6 +86,9 @@ pub struct HelperConfig {
     /// Stop taking jobs while the machine's load per CPU, not counting the
     /// helper's own jobs, is above this value (e.g. 0.8).
     pub max_load: Option<f64>,
+    /// Let exec jobs whose initiator asks for it use the network. Off: every
+    /// job runs in its own network namespace with only loopback.
+    pub allow_network: Option<bool>,
 }
 
 #[derive(Deserialize, Debug, Default, Clone, PartialEq)]
@@ -181,6 +189,7 @@ mod tests {
             slots = 4
             schedule = ["18:00-08:00"]
             max_load = 0.8
+            allow_network = true
             [cache]
             enabled = true
             size_mb = 100
@@ -193,6 +202,8 @@ mod tests {
         assert_eq!(c.daemon.helpers, ["a:7700=16", "b:7700"]);
         assert_eq!(c.helper.schedule, ["18:00-08:00"]);
         assert_eq!(c.helper.max_load, Some(0.8));
+        assert_eq!(c.helper.allow_network, Some(true));
+        assert_eq!(c.daemon.allow_network, None);
         assert_eq!(c.cache.enabled, Some(true));
         assert_eq!(c.coordinator.ui.as_deref(), Some("127.0.0.1:7680"));
     }

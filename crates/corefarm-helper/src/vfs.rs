@@ -6,6 +6,12 @@
 //! and lookups are answered from the parent directory's listing, so a missing
 //! header costs no round trip once its directory is known.
 //!
+//! Large files (see `corefarm_proto::chunk`) are not fetched on open: the
+//! file system gets their block list and fetches blocks as reads touch them,
+//! a few blocks ahead when reads are sequential. Reads, including the page
+//! faults of mmap'ed files, are assembled from the blocks in the content
+//! store.
+//!
 //! `/proc`, `/dev`, `/sys` and `/tmp` are empty placeholder directories: the
 //! sandbox mounts the helper's own versions over them.
 
@@ -13,10 +19,12 @@ use std::collections::HashMap;
 use std::ffi::OsStr;
 use std::fs::File;
 use std::os::unix::fs::FileExt;
+use std::sync::atomic::{AtomicUsize, Ordering};
 use std::sync::{Arc, Mutex};
 use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
-use corefarm_proto::{ExecJob, FileKind, FsRequest, Meta};
+use corefarm_proto::chunk::{BlockRange, BlockRef, CHUNK_THRESHOLD, block_offsets, covering};
+use corefarm_proto::{Digest, ExecJob, FileKind, FsRequest, Meta};
 use fuser::{
     Errno, FileAttr, FileHandle, FileType, Filesystem, FopenFlags, Generation, INodeNo, LockOwner, OpenAccMode,
     OpenFlags, ReplyAttr, ReplyData, ReplyDirectory, ReplyEmpty, ReplyEntry, ReplyOpen, Request,
@@ -30,6 +38,61 @@ use crate::sandbox::Link;
 const TTL: Duration = Duration::from_secs(3600);
 const EACCES: i32 = 13;
 const EIO: i32 = 5;
+/// Blocks fetched beyond the ones a sequential read needs, in the same
+/// request, so the next reads find their blocks local.
+const READ_AHEAD: usize = 2;
+const MAX_BLOCKS_PER_FETCH: usize = 8;
+/// No previous read on a handle.
+const NO_BLOCK: usize = usize::MAX;
+
+/// A large file read block by block.
+struct Chunked {
+    path: String,
+    blocks: Vec<BlockRef>,
+    /// `block_offsets(blocks)`.
+    offsets: Vec<u64>,
+}
+
+impl Chunked {
+    fn new(path: String, blocks: Vec<BlockRef>) -> Self {
+        Chunked { path, offsets: block_offsets(&blocks), blocks }
+    }
+
+    fn range(&self, i: usize) -> BlockRange {
+        BlockRange { offset: self.offsets[i], len: self.blocks[i].len, hash: self.blocks[i].hash }
+    }
+
+    /// Blocks to have locally for a read touching `need`: with read-ahead
+    /// when the read continues where the last one on this handle was.
+    fn wanted(&self, need: &std::ops::Range<usize>, last: usize) -> std::ops::Range<usize> {
+        let sequential = need.start == 0 || (last != NO_BLOCK && (need.start == last || need.start == last + 1));
+        let end = if sequential { (need.end + READ_AHEAD).min(self.blocks.len()) } else { need.end };
+        need.start..end
+    }
+}
+
+enum Handle {
+    Whole(File),
+    Chunked { file: Arc<Chunked>, last: AtomicUsize },
+}
+
+/// Bytes `[offset, offset + size)` of a file made of blocks, clipped to its
+/// end. `read_block(i, at, buf)` fills `buf` from block `i` at offset `at`.
+fn assemble(
+    offsets: &[u64],
+    offset: u64,
+    size: u64,
+    mut read_block: impl FnMut(usize, u64, &mut [u8]) -> Result<(), i32>,
+) -> Result<Vec<u8>, i32> {
+    let total = *offsets.last().unwrap_or(&0);
+    let end = offset.saturating_add(size).min(total);
+    let mut buf = vec![0u8; end.saturating_sub(offset) as usize];
+    for i in covering(offsets, offset, size) {
+        let (s, e) = (offset.max(offsets[i]), end.min(offsets[i + 1]));
+        read_block(i, s - offsets[i], &mut buf[(s - offset) as usize..(e - offset) as usize])?;
+    }
+    Ok(buf)
+}
 
 /// Placeholders for the helper's own mounts. `/tmp` comes from the initiator
 /// instead when the project lives there.
@@ -65,8 +128,12 @@ struct State {
     inos: HashMap<String, u64>,
     meta: HashMap<String, Result<Meta, i32>>,
     dirs: HashMap<String, Result<Vec<(String, Meta)>, i32>>,
-    open: HashMap<u64, Arc<File>>,
+    open: HashMap<u64, Arc<Handle>>,
     next_fh: u64,
+    /// Block lists of large files opened during this job, by path.
+    chunked: HashMap<String, Arc<Chunked>>,
+    /// Local paths (in the content store) of blocks fetched for this job.
+    blocks: HashMap<Digest, String>,
 }
 
 pub struct Vfs {
@@ -217,7 +284,7 @@ impl Vfs {
         }
     }
 
-    fn open_file(&self, path: &str) -> Result<File, i32> {
+    fn open_file(&self, path: &str) -> Result<Handle, i32> {
         let mut m = self.stat(path)?;
         if m.kind != FileKind::File {
             return Err(EACCES);
@@ -226,11 +293,90 @@ impl Vfs {
             // Listings carry no hashes; a direct stat does.
             m = self.stat_remote(path)?;
         }
+        if let (Some(hash), true) = (m.hash, m.size >= CHUNK_THRESHOLD) {
+            return self.open_chunked(path, hash);
+        }
         match self.call(FsRequest::Read { path: path.to_owned(), hash: m.hash }) {
-            Some(ParentMsg::File(Ok(local))) => File::open(local).map_err(|_| EIO),
+            Some(ParentMsg::File(Ok(local))) => File::open(local).map(Handle::Whole).map_err(|_| EIO),
             Some(ParentMsg::File(Err(e))) => Err(e),
             _ => Err(EIO),
         }
+    }
+
+    fn open_chunked(&self, path: &str, hash: Digest) -> Result<Handle, i32> {
+        let cached = self.st.lock().unwrap().chunked.get(path).cloned();
+        let file = match cached {
+            Some(f) => f,
+            None => match self.call(FsRequest::Blocks { path: path.to_owned(), hash }) {
+                Some(ParentMsg::Blocks(Ok(blocks))) => {
+                    let f = Arc::new(Chunked::new(path.to_owned(), blocks));
+                    self.st.lock().unwrap().chunked.insert(path.to_owned(), Arc::clone(&f));
+                    f
+                }
+                // Stored whole already.
+                Some(ParentMsg::File(Ok(local))) => return File::open(local).map(Handle::Whole).map_err(|_| EIO),
+                Some(ParentMsg::Blocks(Err(e)) | ParentMsg::File(Err(e))) => return Err(e),
+                _ => return Err(EIO),
+            },
+        };
+        Ok(Handle::Chunked { file, last: AtomicUsize::new(NO_BLOCK) })
+    }
+
+    /// Makes sure blocks `want` of `file` are local, fetching the missing
+    /// ones in one request.
+    fn fetch_blocks(&self, file: &Chunked, want: std::ops::Range<usize>) -> Result<(), i32> {
+        let missing: Vec<usize> = {
+            let st = self.st.lock().unwrap();
+            want.filter(|&i| !st.blocks.contains_key(&file.blocks[i].hash)).collect()
+        };
+        // corefarmd caps blocks per request; reads span a few at most anyway.
+        for group in missing.chunks(MAX_BLOCKS_PER_FETCH) {
+            let req = FsRequest::ReadBlocks {
+                path: file.path.clone(),
+                blocks: group.iter().map(|&i| file.range(i)).collect(),
+            };
+            match self.call(req) {
+                Some(ParentMsg::BlockFiles(Ok(paths))) if paths.len() == group.len() => {
+                    let mut st = self.st.lock().unwrap();
+                    for (&i, p) in group.iter().zip(paths) {
+                        st.blocks.insert(file.blocks[i].hash, p);
+                    }
+                }
+                Some(ParentMsg::BlockFiles(Err(e))) => return Err(e),
+                _ => return Err(EIO),
+            }
+        }
+        Ok(())
+    }
+
+    /// Reads from one local block. A block evicted from the content store
+    /// since it was fetched is fetched again, once.
+    fn read_block(&self, file: &Chunked, i: usize, at: u64, buf: &mut [u8]) -> Result<(), i32> {
+        for attempt in 0..2 {
+            let local = self.st.lock().unwrap().blocks.get(&file.blocks[i].hash).cloned();
+            let Some(local) = local else {
+                self.fetch_blocks(file, i..i + 1)?;
+                continue;
+            };
+            match File::open(&local) {
+                Ok(f) => return f.read_exact_at(buf, at).map_err(|_| EIO),
+                Err(_) if attempt == 0 => {
+                    self.st.lock().unwrap().blocks.remove(&file.blocks[i].hash);
+                }
+                Err(_) => break,
+            }
+        }
+        Err(EIO)
+    }
+
+    fn read_chunked(&self, file: &Chunked, last: &AtomicUsize, offset: u64, size: u64) -> Result<Vec<u8>, i32> {
+        let need = covering(&file.offsets, offset, size);
+        if need.is_empty() {
+            return Ok(Vec::new());
+        }
+        let prev = last.swap(need.end - 1, Ordering::Relaxed);
+        self.fetch_blocks(file, file.wanted(&need, prev))?;
+        assemble(&file.offsets, offset, size, |i, at, buf| self.read_block(file, i, at, buf))
     }
 }
 
@@ -247,6 +393,19 @@ fn trace(line: &str) {
             let _ = writeln!(f, "{line}");
         }
     }
+}
+
+fn read_whole(f: &File, offset: u64, size: u32, reply: ReplyData) {
+    let mut buf = vec![0u8; size as usize];
+    let mut n = 0;
+    while n < buf.len() {
+        match f.read_at(&mut buf[n..], offset + n as u64) {
+            Ok(0) => break,
+            Ok(k) => n += k,
+            Err(e) => return reply.error(e.into()),
+        }
+    }
+    reply.data(&buf[..n]);
 }
 
 pub fn is_denied(m: &Meta) -> bool {
@@ -318,17 +477,14 @@ impl Filesystem for Vfs {
         _lock: Option<LockOwner>,
         reply: ReplyData,
     ) {
-        let Some(f) = self.st.lock().unwrap().open.get(&fh.0).cloned() else { return reply.error(Errno::EBADF) };
-        let mut buf = vec![0u8; size as usize];
-        let mut n = 0;
-        while n < buf.len() {
-            match f.read_at(&mut buf[n..], offset + n as u64) {
-                Ok(0) => break,
-                Ok(k) => n += k,
-                Err(e) => return reply.error(e.into()),
-            }
+        let Some(h) = self.st.lock().unwrap().open.get(&fh.0).cloned() else { return reply.error(Errno::EBADF) };
+        match &*h {
+            Handle::Whole(f) => read_whole(f, offset, size, reply),
+            Handle::Chunked { file, last } => match self.read_chunked(file, last, offset, u64::from(size)) {
+                Ok(data) => reply.data(&data),
+                Err(e) => reply.error(errno(e)),
+            },
         }
-        reply.data(&buf[..n]);
     }
 
     fn release(
@@ -387,5 +543,46 @@ mod tests {
         assert_eq!(split("/"), None);
         assert_eq!(split("/usr"), Some(("/", "usr")));
         assert_eq!(split("/usr/include/stdio.h"), Some(("/usr/include", "stdio.h")));
+    }
+
+    fn blocks_of(parts: &[&[u8]]) -> Vec<BlockRef> {
+        parts.iter().map(|p| BlockRef { len: p.len() as u32, hash: corefarm_proto::digest(p) }).collect()
+    }
+
+    #[test]
+    fn partial_reads_assemble_across_blocks() {
+        let parts: [&[u8]; 3] = [b"0123456789", b"abcdefghijklmnopqrst", b"ABCDEFGHIJ"];
+        let whole: Vec<u8> = parts.concat();
+        let offsets = block_offsets(&blocks_of(&parts));
+        let read = |offset: u64, size: u64| {
+            let mut touched = Vec::new();
+            let data = assemble(&offsets, offset, size, |i, at, buf| {
+                touched.push(i);
+                buf.copy_from_slice(&parts[i][at as usize..at as usize + buf.len()]);
+                Ok(())
+            })
+            .unwrap();
+            (data, touched)
+        };
+        for (offset, size) in [(0, 40), (0, 1), (5, 10), (9, 2), (10, 20), (29, 5), (35, 100), (40, 4), (12, 0)] {
+            let end = (offset + size).min(40) as usize;
+            let expected = if (offset as usize) < end { &whole[offset as usize..end] } else { &[][..] };
+            assert_eq!(read(offset, size).0, expected, "read({offset}, {size})");
+        }
+        assert_eq!(read(12, 3).1, [1], "a read inside one block touches only that block");
+        assert_eq!(read(8, 25).1, [0, 1, 2]);
+    }
+
+    #[test]
+    fn read_ahead_only_for_sequential_reads() {
+        let parts: Vec<Vec<u8>> = (0..10u8).map(|i| vec![i; 100]).collect();
+        let refs: Vec<&[u8]> = parts.iter().map(Vec::as_slice).collect();
+        let f = Chunked::new("/f".into(), blocks_of(&refs));
+        assert_eq!(f.wanted(&(0..1), NO_BLOCK), 0..3, "start of file");
+        assert_eq!(f.wanted(&(5..6), NO_BLOCK), 5..6, "random access");
+        assert_eq!(f.wanted(&(5..6), 4), 5..8, "continues the last read");
+        assert_eq!(f.wanted(&(5..6), 5), 5..8, "same block again");
+        assert_eq!(f.wanted(&(5..6), 1), 5..6, "jumped");
+        assert_eq!(f.wanted(&(9..10), 8), 9..10, "clipped at the end");
     }
 }

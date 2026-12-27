@@ -58,6 +58,8 @@ usage: corefarm-helper [OPTIONS]
   --tls DIR           require mutual TLS; uses DIR/ca.pem, DIR/helper.pem, DIR/helper.key
   --timeout SECS      max run time of one job (default: 600)
   --no-sandbox        never run Exec jobs (only preprocessed compiles)
+  --allow-network     let Exec jobs use the network when their initiator asks for it
+                      (default: each job gets its own network namespace with only loopback)
   --coordinator ADDR  register with a coordinator (host:port) and follow its settings
   --name NAME         name shown in the coordinator (default: host name)
   --advertise ADDR    address initiators should use (default: as seen by the coordinator)
@@ -80,6 +82,7 @@ struct Config {
     advertise: Option<String>,
     schedule: Vec<control::Window>,
     max_load: Option<f64>,
+    allow_network: bool,
 }
 
 /// Defaults, overridden by the config file's `[helper]` section, overridden
@@ -100,6 +103,7 @@ fn parse_args(args: Vec<String>) -> Result<Config> {
         advertise: file.advertise,
         schedule,
         max_load: file.max_load,
+        allow_network: file.allow_network.unwrap_or(false),
     };
     let mut cli_schedule = Vec::new();
     let mut it = args.into_iter();
@@ -121,6 +125,7 @@ fn parse_args(args: Vec<String>) -> Result<Config> {
             "--tls" => cfg.tls = Some(value()?.into()),
             "--timeout" => cfg.timeout = Duration::from_secs(value()?.parse().context("--timeout")?),
             "--no-sandbox" => cfg.no_sandbox = true,
+            "--allow-network" => cfg.allow_network = true,
             "-h" | "--help" => {
                 println!("{USAGE}");
                 exit(0);
@@ -166,10 +171,15 @@ struct Shared {
     workdir: PathBuf,
     compilers: Mutex<HashMap<String, Option<CompilerInfo>>>,
     sandbox: bool,
+    /// Whether jobs can get their own network namespace (see `sandbox.rs`).
+    netns: bool,
+    allow_network: bool,
     cas: Cas,
     meta: MetaCache,
     timeout: Duration,
     tls: Option<Arc<rustls::ServerConfig>>,
+    /// File transfer of all exec jobs since start, for the log.
+    transfer: Mutex<proxy::Transfer>,
 }
 
 impl Shared {
@@ -317,15 +327,29 @@ fn handle_exec(sh: &Shared, peer: &str, conn: &mut dyn Conn, version: u32, job: 
     if let Err(why) = sh.control.check() {
         return reject(conn, format!("{PAUSED_PREFIX}{why}"));
     }
+    let network = proxy::network_allowed(sh.allow_network, job.allow_network);
+    if !network && !sh.netns {
+        // Fail closed: never run a job that should be isolated without isolation.
+        return reject(conn, "network isolation is not available on this helper".into());
+    }
     #[cfg(target_os = "linux")]
     {
         let _slot = sh.control.slots.acquire();
         let start = Instant::now();
         let label = job.label.clone();
-        match proxy::run_exec(conn, &sh.cas, &sh.meta, &sh.workdir, job, sh.timeout) {
+        let job = corefarm_proto::ExecJob { allow_network: network, ..job };
+        let mut stats = proxy::Transfer::default();
+        let r = proxy::run_exec(conn, &sh.cas, &sh.meta, &sh.workdir, job, sh.timeout, &mut stats);
+        let total = {
+            let mut t = sh.transfer.lock().unwrap();
+            t.add(&stats);
+            t.summary()
+        };
+        match r {
             Ok(summary) => eprintln!("[corefarm-helper] {peer} exec {summary} {}ms", start.elapsed().as_millis()),
             Err(e) => eprintln!("[corefarm-helper] {peer} exec {label} failed: {e:#}"),
         }
+        eprintln!("[corefarm-helper] total since start: {total}");
         Ok(())
     }
     #[cfg(not(target_os = "linux"))]
@@ -365,8 +389,18 @@ fn handle_conn(sh: &Shared, s: TcpStream) -> Result<()> {
     }
 }
 
+/// What the sandbox can do on this machine.
+#[derive(Debug, PartialEq, Eq)]
+struct SandboxSupport {
+    /// Jobs can get their own network namespace.
+    netns: bool,
+}
+
+/// Exit code of `sandbox-probe` when everything but the network namespace works.
+const PROBE_NO_NETNS: i32 = 2;
+
 /// Whether this machine can run `Exec` jobs, with the reason if not.
-fn detect_sandbox(cfg: &Config) -> Result<(), String> {
+fn detect_sandbox(cfg: &Config) -> Result<SandboxSupport, String> {
     if cfg.no_sandbox {
         return Err("disabled by --no-sandbox".into());
     }
@@ -381,10 +415,27 @@ fn detect_sandbox(cfg: &Config) -> Result<(), String> {
     fs::create_dir_all(&dir).map_err(|e| e.to_string())?;
     let out = Command::new("/proc/self/exe").arg("sandbox-probe").arg(&dir).stdin(Stdio::null()).output();
     let _ = fs::remove_dir_all(&dir);
-    match out {
-        Ok(o) if o.status.success() => Ok(()),
-        Ok(o) => Err(String::from_utf8_lossy(&o.stderr).trim().to_owned()),
-        Err(e) => Err(e.to_string()),
+    let o = out.map_err(|e| e.to_string())?;
+    let why = String::from_utf8_lossy(&o.stderr).trim().to_owned();
+    match o.status.code() {
+        Some(0) => Ok(SandboxSupport { netns: true }),
+        Some(PROBE_NO_NETNS) => sandbox_without_netns(cfg, &why),
+        _ => Err(why),
+    }
+}
+
+/// Without network namespaces, only jobs allowed on the network could run.
+/// If this helper never allows that, no exec job could, so exec mode is off
+/// (initiators then send compile jobs instead of getting a refusal per job).
+fn sandbox_without_netns(cfg: &Config, why: &str) -> Result<SandboxSupport, String> {
+    if cfg.allow_network {
+        eprintln!(
+            "[corefarm-helper] WARNING: network isolation unavailable ({why}); only exec jobs whose \
+             initiator asks for network access will run"
+        );
+        Ok(SandboxSupport { netns: false })
+    } else {
+        Err(format!("network isolation unavailable: {why}"))
     }
 }
 
@@ -409,20 +460,21 @@ fn run() -> Result<()> {
         Some(dir) => Some(corefarm_proto::tls::server_config(&corefarm_proto::tls::TlsFiles::in_dir(dir, "helper"))?),
         None => None,
     };
-    let sandbox = match detect_sandbox(&cfg) {
-        Ok(()) => true,
+    let (sandbox, netns) = match detect_sandbox(&cfg) {
+        Ok(s) => (true, s.netns),
         Err(why) => {
             eprintln!("[corefarm-helper] exec jobs disabled: {why}");
-            false
+            (false, false)
         }
     };
     let cas = Cas::open(cfg.workdir.join("cas"), cfg.cache_mb * 1024 * 1024)?;
     let listener = TcpListener::bind(&cfg.listen).with_context(|| format!("bind {}", cfg.listen))?;
     let local = listener.local_addr()?;
     eprintln!(
-        "[corefarm-helper] listening on {local} (slots: {}, sandbox: {}, tls: {})",
+        "[corefarm-helper] listening on {local} (slots: {}, sandbox: {}, network: {}, tls: {})",
         cfg.slots,
         if sandbox { "yes" } else { "no" },
+        if cfg.allow_network { "on request" } else { "isolated" },
         if tls.is_some() { "yes" } else { "no" },
     );
     if !local.ip().is_loopback() && tls.is_none() {
@@ -469,10 +521,13 @@ fn run() -> Result<()> {
         workdir: cfg.workdir,
         compilers: Mutex::new(HashMap::new()),
         sandbox,
+        netns,
+        allow_network: cfg.allow_network,
         cas,
         meta: MetaCache::new(Duration::from_secs(600), 500_000),
         timeout: cfg.timeout,
         tls,
+        transfer: Mutex::default(),
     });
     for conn in listener.incoming() {
         let s = match conn {
@@ -548,10 +603,13 @@ mod tests {
             workdir: workdir.clone(),
             compilers: Mutex::new(HashMap::new()),
             sandbox: false,
+            netns: false,
+            allow_network: false,
             cas: Cas::open(workdir.join("cas"), 1 << 30).unwrap(),
             meta: MetaCache::new(Duration::from_secs(1), 10),
             timeout: Duration::from_secs(60),
             tls: None,
+            transfer: Mutex::default(),
         };
         if shared.compiler_info("clang").is_none() {
             eprintln!("clang not found, skipping");
