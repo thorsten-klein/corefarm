@@ -21,6 +21,8 @@
 #[cfg_attr(not(target_os = "linux"), allow(dead_code, unused_imports))]
 mod cas;
 mod control;
+mod endpoint;
+mod local;
 #[cfg_attr(not(target_os = "linux"), allow(dead_code, unused_imports))]
 mod proxy;
 #[cfg(target_os = "linux")]
@@ -50,6 +52,8 @@ use crate::proxy::MetaCache;
 
 const USAGE: &str = "\
 usage: corefarm-helper [OPTIONS]
+       corefarm-helper status | pause [--for DURATION] | resume   (see corefarm-helper status --help)
+       corefarm-helper service install | uninstall | start | stop   (Windows)
 
   --listen ADDR       TCP address to listen on (default: 127.0.0.1:7700)
   --slots N           concurrent jobs (default: number of CPUs)
@@ -64,8 +68,11 @@ usage: corefarm-helper [OPTIONS]
   --schedule HH:MM-HH:MM
                       only take jobs in this daily window (local time); repeatable
   --max-load X        pause while the machine's load per CPU (not counting own jobs) exceeds X
+  --control PATH      local control endpoint for status/pause/resume
+                      (default: control.sock, on Windows control.addr, in --workdir)
   --config FILE       config file (default: $COREFARM_CONFIG, ~/.config/corefarm/config.toml,
-                      /etc/corefarm/config.toml); options override it";
+                      /etc/corefarm/config.toml); options override it
+  --service           run as a Windows service (set by `service install`)";
 
 struct Config {
     listen: String,
@@ -80,6 +87,7 @@ struct Config {
     advertise: Option<String>,
     schedule: Vec<control::Window>,
     max_load: Option<f64>,
+    control: PathBuf,
 }
 
 /// Defaults, overridden by the config file's `[helper]` section, overridden
@@ -100,7 +108,9 @@ fn parse_args(args: Vec<String>) -> Result<Config> {
         advertise: file.advertise,
         schedule,
         max_load: file.max_load,
+        control: PathBuf::new(),
     };
+    let mut control = None;
     let mut cli_schedule = Vec::new();
     let mut it = args.into_iter();
     while let Some(a) = it.next() {
@@ -121,6 +131,7 @@ fn parse_args(args: Vec<String>) -> Result<Config> {
             "--tls" => cfg.tls = Some(value()?.into()),
             "--timeout" => cfg.timeout = Duration::from_secs(value()?.parse().context("--timeout")?),
             "--no-sandbox" => cfg.no_sandbox = true,
+            "--control" => control = Some(PathBuf::from(value()?)),
             "-h" | "--help" => {
                 println!("{USAGE}");
                 exit(0);
@@ -138,6 +149,7 @@ fn parse_args(args: Vec<String>) -> Result<Config> {
     if !cli_schedule.is_empty() {
         cfg.schedule = cli_schedule;
     }
+    cfg.control = control.unwrap_or_else(|| endpoint::default_path(&cfg.workdir));
     Ok(cfg)
 }
 
@@ -283,6 +295,7 @@ fn handle_compile(sh: &Shared, peer: &str, version: u32, job: CompileJob) -> Hel
     } else {
         let target_args = sh.target_args(&job).unwrap_or_default();
         let _slot = sh.control.slots.acquire();
+        let _job = sh.control.track(peer, &format!("compile {}", job.source));
         let start = Instant::now();
         match execute(&sh.workdir, &job, &target_args) {
             Ok(res) => {
@@ -320,6 +333,7 @@ fn handle_exec(sh: &Shared, peer: &str, conn: &mut dyn Conn, version: u32, job: 
     #[cfg(target_os = "linux")]
     {
         let _slot = sh.control.slots.acquire();
+        let _job = sh.control.track(peer, &format!("exec {}", job.label));
         let start = Instant::now();
         let label = job.label.clone();
         match proxy::run_exec(conn, &sh.cas, &sh.meta, &sh.workdir, job, sh.timeout) {
@@ -388,8 +402,8 @@ fn detect_sandbox(cfg: &Config) -> Result<(), String> {
     }
 }
 
-fn run() -> Result<()> {
-    let mut args = std::env::args().skip(1).peekable();
+fn run(args: Vec<String>) -> Result<()> {
+    let mut args = args.into_iter().peekable();
     match args.peek().map(String::as_str) {
         #[cfg(target_os = "linux")]
         Some("sandbox") => {
@@ -400,6 +414,11 @@ fn run() -> Result<()> {
         Some("sandbox-probe") => {
             let dir = args.nth(1).context("sandbox-probe needs a directory")?;
             sandbox::probe(Path::new(&dir));
+        }
+        Some(cmd @ ("status" | "pause" | "resume")) => {
+            let cmd = cmd.to_owned();
+            let rest = args.skip(1).collect();
+            return local::client(&cmd, rest, |rest| parse_args(rest).map(|c| c.control));
         }
         _ => {}
     }
@@ -464,6 +483,12 @@ fn run() -> Result<()> {
         }
         None => control::spawn_monitor(Arc::clone(&control)),
     }
+    // Not fatal: the helper is useful without local status and pause.
+    let info = local::Info { name: cfg.name.clone(), listen: local.to_string(), sandbox };
+    match local::serve(Arc::clone(&control), info, &cfg.control) {
+        Ok(()) => eprintln!("[corefarm-helper] control endpoint: {}", cfg.control.display()),
+        Err(e) => eprintln!("[corefarm-helper] no control endpoint (status/pause/resume unavailable): {e:#}"),
+    }
     let shared = Arc::new(Shared {
         control: Arc::clone(&control),
         workdir: cfg.workdir,
@@ -492,8 +517,14 @@ fn run() -> Result<()> {
     Ok(())
 }
 
+const SERVICE: corefarm_proto::service::Service = corefarm_proto::service::Service {
+    name: "corefarm-helper",
+    display_name: "corefarm helper",
+    description: "Runs compile jobs for corefarm builds on this machine's idle cores.",
+};
+
 fn main() {
-    if let Err(e) = run() {
+    if let Err(e) = corefarm_proto::service::main(&SERVICE, std::env::args().skip(1).collect(), run) {
         eprintln!("corefarm-helper: {e:#}");
         exit(1);
     }

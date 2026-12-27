@@ -35,6 +35,7 @@ usage: corefarm-coordinator [OPTIONS]
   --state FILE     where settings made in the UI are kept
                    (default: ~/.local/state/corefarm/coordinator.json)
   --config FILE    config file ([coordinator] section); options override it
+  --service        run as a Windows service (set by `corefarm-coordinator service install`)
   -h, --help       show this help
   -V, --version    show the version";
 
@@ -323,8 +324,8 @@ fn percent_decode(s: &str) -> String {
     String::from_utf8_lossy(&out).into_owned()
 }
 
-fn run() -> Result<()> {
-    let cfg = parse_args(std::env::args().skip(1).collect())?;
+fn run(args: Vec<String>) -> Result<()> {
+    let cfg = parse_args(args)?;
     let tls = match &cfg.tls {
         Some(dir) => Some(corefarm_proto::tls::server_config(&corefarm_proto::tls::TlsFiles::in_dir(dir, "helper"))?),
         None => None,
@@ -385,8 +386,15 @@ fn run() -> Result<()> {
     Ok(())
 }
 
+const SERVICE: corefarm_proto::service::Service = corefarm_proto::service::Service {
+    name: "corefarm-coordinator",
+    display_name: "corefarm coordinator",
+    description: "Finds corefarm helpers, applies their settings and serves the farm's web UI.",
+};
+
 fn main() {
-    if let Err(e) = run() {
+    // Also handles `service install|uninstall|start|stop` and `--service` (Windows).
+    if let Err(e) = corefarm_proto::service::main(&SERVICE, std::env::args().skip(1).collect(), run) {
         eprintln!("corefarm-coordinator: {e:#}");
         exit(1);
     }

@@ -28,6 +28,8 @@ use anyhow::{Context, Result, bail};
 use serde::{Deserialize, Serialize, de::DeserializeOwned};
 
 pub mod config;
+#[cfg(feature = "service")]
+pub mod service;
 #[cfg(feature = "tls")]
 pub mod tls;
 
