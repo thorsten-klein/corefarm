@@ -51,11 +51,15 @@ Layout
 .. code-block:: text
 
    crates/
-     proto/             wire protocol, TLS, transport, shared helpers
-     corefarm/          wrapper (args.rs: what can be distributed), `run`, LD_PRELOAD shim
+     proto/             wire protocol, TLS, transport, config file (config.rs), shared helpers
+     corefarm/          wrapper (args.rs: what can be distributed), result cache (cache.rs),
+                        `run`, LD_PRELOAD shim
      corefarmd/         initiator daemon: scheduler (sched.rs), export policy (exports.rs)
      corefarm-helper/   helper: content cache (cas.rs), sandbox (sandbox.rs),
-                        FUSE view (vfs.rs), sandbox <-> daemon relay (proxy.rs)
+                        FUSE view (vfs.rs), sandbox <-> daemon relay (proxy.rs),
+                        runtime control and schedules (control.rs)
+     coordinator/       corefarm-coordinator: farm state (state.rs), web UI and JSON API
+                        (http.rs, ui.html)
    tests/
      integration/       pytest suite
      smoke.py           portable smoke test
@@ -81,6 +85,14 @@ Connections:
   probes; ``Compile`` and ``Exec`` jobs. During an exec job the helper sends
   file requests (``Stat``, ``ReadDir``, ``Read``) and ``corefarmd`` answers
   them, until the helper sends ``Done``.
+* ``corefarm`` → ``corefarmd``: ``CacheHit`` reports a result cache hit.
+* ``corefarm-helper`` ↔ ``corefarm-coordinator``: TCP, optionally mutual TLS.
+  ``HelperHello``, then ``HelperStatus`` every 2 seconds, answered with
+  ``HelperSettings`` (enabled, slots).
+* ``corefarmd`` ↔ ``corefarm-coordinator``: TCP, optionally mutual TLS.
+  ``DaemonHello``, then ``DaemonPoll`` (carrying finished jobs) every 2
+  seconds, answered with ``Helpers`` (usable helpers and the per-initiator
+  limit).
 * Inside the helper, each exec job runs in a child process
   (``corefarm-helper sandbox <dir>``) that talks to its parent over a pipe.
 

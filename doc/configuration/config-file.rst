@@ -1,0 +1,276 @@
+Configuration file
+==================
+
+You don't need a configuration file. Every setting has a default, and every
+program can be configured completely on the command line. A file is handy
+for settings you'd otherwise repeat in service units or shell profiles, or to
+configure a machine once for all users.
+
+One file holds the settings of all programs, each in its own section:
+
+.. list-table::
+   :header-rows: 1
+   :widths: 20 30 50
+
+   * - Section
+     - Read by
+     - Settings for
+   * - ``[daemon]``
+     - ``corefarmd``
+     - the initiator daemon, see :doc:`corefarmd`
+   * - ``[helper]``
+     - ``corefarm-helper``
+     - the helper, see :doc:`corefarm-helper`
+   * - ``[cache]``
+     - ``corefarm``
+     - the result cache, see :doc:`../cache`
+   * - ``[coordinator]``
+     - ``corefarm-coordinator``
+     - the coordinator, see :doc:`corefarm-coordinator`
+
+Each program reads only its own section, so the same file can be shared by
+all programs on a machine.
+
+Where it is read from
+---------------------
+
+The first file that exists wins; corefarm never merges several files:
+
+1. the file named by :envvar:`COREFARM_CONFIG`. If it is set, no other file
+   is considered,
+2. the user's file: ``$XDG_CONFIG_HOME/corefarm/config.toml``, else
+   ``~/.config/corefarm/config.toml`` (Windows: ``%APPDATA%\corefarm\config.toml``),
+3. ``/etc/corefarm/config.toml`` (Unix only).
+
+``corefarmd``, ``corefarm-helper`` and ``corefarm-coordinator`` also accept
+``--config FILE``, which replaces this lookup.
+
+Precedence
+----------
+
+Command line options override the file, and the file overrides the built-in
+defaults. For list settings, the command line *replaces* the list from the
+file instead of adding to it:
+
+* ``corefarmd --helper ...`` replaces ``[daemon] helpers``,
+* ``corefarmd --export ...`` replaces ``[daemon] exports``,
+* ``corefarm-helper --schedule ...`` replaces ``[helper] schedule``.
+
+For the result cache, the ``COREFARM_CACHE*`` environment variables override
+the ``[cache]`` section.
+
+Errors
+------
+
+The file uses `TOML <https://toml.io>`_. Unknown sections and keys are
+errors, so a typo such as ``local_slot`` is reported instead of being
+silently ignored.
+
+* ``corefarmd``, ``corefarm-helper`` and ``corefarm-coordinator`` refuse to
+  start if the file can't be read or is invalid, or if
+  :envvar:`COREFARM_CONFIG` names a file that doesn't exist.
+* ``corefarm`` (the wrapper) ignores a broken file and uses its defaults, so
+  a bad file never breaks a build.
+
+Paths are used as written: ``~`` and environment variables are not expanded,
+and relative paths are relative to the program's working directory. Use
+absolute paths.
+
+Example
+-------
+
+Every setting, with the default where there is one. All of them are
+optional; a real file usually needs a handful.
+
+.. code-block:: toml
+
+   [daemon]
+   # socket = "/run/user/1000/corefarm.sock"   # see corefarmd --socket
+   local_slots = 8                             # default: number of CPUs
+   helpers = ["buildbox1:7700=16", "buildbox2:7700"]   # host:port[=slots], default slots 4
+   coordinator = "coord.example.com:7690"
+   exports = ["/home/me/sdk"]
+   tls = "/home/me/.config/corefarm/tls"
+   timeout = 600
+
+   [helper]
+   listen = "0.0.0.0:7700"                     # default: 127.0.0.1:7700
+   slots = 16                                  # default: number of CPUs
+   workdir = "/var/lib/corefarm"               # default: $TMPDIR/corefarm-helper
+   cache_size_mb = 10240
+   tls = "/etc/corefarm/tls"
+   timeout = 600
+   no_sandbox = false
+   coordinator = "coord.example.com:7690"
+   name = "build1"                             # default: host name
+   advertise = "build1.example.com:7700"
+   schedule = ["18:00-08:00"]                  # default: always
+   max_load = 0.8                              # default: no limit
+
+   [cache]
+   enabled = true                              # default: false
+   dir = "/home/me/.cache/corefarm/results"
+   size_mb = 5120
+
+   [coordinator]
+   listen = "0.0.0.0:7690"
+   ui = "127.0.0.1:7680"
+   tls = "/etc/corefarm/tls"
+   state = "/var/lib/corefarm/coordinator.json"
+
+Reference
+---------
+
+``[daemon]``
+~~~~~~~~~~~~
+
+.. list-table::
+   :header-rows: 1
+   :widths: 18 22 60
+
+   * - Key
+     - Type
+     - Same as
+   * - ``socket``
+     - string
+     - :option:`corefarmd --socket`. ``corefarm`` reads it too, so the
+       wrapper finds the daemon. :envvar:`COREFARM_SOCKET` takes precedence
+       for both.
+   * - ``local_slots``
+     - integer
+     - :option:`corefarmd --local-slots`
+   * - ``helpers``
+     - list of strings
+     - :option:`corefarmd --helper`, one ``host:port[=slots]`` per entry
+   * - ``coordinator``
+     - string
+     - :option:`corefarmd --coordinator`
+   * - ``exports``
+     - list of paths
+     - :option:`corefarmd --export`. Each directory must exist.
+   * - ``tls``
+     - path
+     - :option:`corefarmd --tls`
+   * - ``timeout``
+     - integer (seconds)
+     - :option:`corefarmd --timeout`
+
+``[helper]``
+~~~~~~~~~~~~
+
+.. list-table::
+   :header-rows: 1
+   :widths: 18 22 60
+
+   * - Key
+     - Type
+     - Same as
+   * - ``listen``
+     - string
+     - :option:`corefarm-helper --listen`
+   * - ``slots``
+     - integer
+     - :option:`corefarm-helper --slots`
+   * - ``workdir``
+     - path
+     - :option:`corefarm-helper --workdir`
+   * - ``cache_size_mb``
+     - integer (MB)
+     - :option:`corefarm-helper --cache-size`
+   * - ``tls``
+     - path
+     - :option:`corefarm-helper --tls`
+   * - ``timeout``
+     - integer (seconds)
+     - :option:`corefarm-helper --timeout`
+   * - ``no_sandbox``
+     - boolean
+     - :option:`corefarm-helper --no-sandbox`
+   * - ``coordinator``
+     - string
+     - :option:`corefarm-helper --coordinator`
+   * - ``name``
+     - string
+     - :option:`corefarm-helper --name`
+   * - ``advertise``
+     - string
+     - :option:`corefarm-helper --advertise`
+   * - ``schedule``
+     - list of strings
+     - :option:`corefarm-helper --schedule`, one ``HH:MM-HH:MM`` window per
+       entry
+   * - ``max_load``
+     - number
+     - :option:`corefarm-helper --max-load`
+
+``[cache]``
+~~~~~~~~~~~
+
+.. list-table::
+   :header-rows: 1
+   :widths: 18 22 60
+
+   * - Key
+     - Type
+     - Same as
+   * - ``enabled``
+     - boolean
+     - :envvar:`COREFARM_CACHE`. Default: ``false``.
+   * - ``dir``
+     - path
+     - :envvar:`COREFARM_CACHE_DIR`
+   * - ``size_mb``
+     - integer (MB)
+     - :envvar:`COREFARM_CACHE_SIZE`. Default: 5120.
+
+``[coordinator]``
+~~~~~~~~~~~~~~~~~
+
+.. list-table::
+   :header-rows: 1
+   :widths: 18 22 60
+
+   * - Key
+     - Type
+     - Same as
+   * - ``listen``
+     - string
+     - :option:`corefarm-coordinator --listen`
+   * - ``ui``
+     - string
+     - :option:`corefarm-coordinator --ui`
+   * - ``tls``
+     - path
+     - :option:`corefarm-coordinator --tls`
+   * - ``state``
+     - path
+     - :option:`corefarm-coordinator --state`
+
+Examples
+--------
+
+A developer's ``~/.config/corefarm/config.toml``, so that ``corefarmd`` needs
+no options and every build uses the result cache:
+
+.. code-block:: toml
+
+   [daemon]
+   coordinator = "coord.example.com:7690"
+   tls = "/home/alice/.config/corefarm/tls"
+
+   [cache]
+   enabled = true
+
+A workstation's ``/etc/corefarm/config.toml``, donating four cores outside
+office hours:
+
+.. code-block:: toml
+
+   [helper]
+   listen = "0.0.0.0:7700"
+   slots = 4
+   workdir = "/var/lib/corefarm"
+   tls = "/etc/corefarm/tls"
+   coordinator = "coord.example.com:7690"
+   schedule = ["18:00-08:00"]
+   max_load = 0.5
