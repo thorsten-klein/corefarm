@@ -342,7 +342,7 @@ fn prepare_cache(argv: &[OsString]) -> Result<Prepared> {
     let Some(plan) = args::analyze(program, &rest).filter(cache::cacheable) else { return Ok(Prepared::Skip) };
     let Some(path) = resolve_program(program) else { return Ok(Prepared::Skip) };
     let id = cache::compiler_id(&path, &plan.target_args)?;
-    let (plan, argv) = with_base_dirs(&settings, program, rest, plan, &id);
+    let (plan, argv) = with_base_dirs(&settings, program, &rest, plan, &id);
 
     let pre = Command::new(program)
         .args(&plan.preprocess_args)
