@@ -76,7 +76,8 @@ def test_doctor_json_without_daemon(bin_dir, tmp_path):
     assert code == 1
     assert report["ok"] is False
     daemon = find(report, "corefarmd is not running")
-    assert daemon and daemon[0]["level"] == "fail"
+    assert daemon
+    assert daemon[0]["level"] == "fail"
     assert daemon[0]["fix"]
 
 
@@ -87,7 +88,8 @@ def test_doctor_with_helper_is_ok(farm, bin_dir, tmp_path):
     code, report = doctor_json(bin_dir, env)
     assert code == 0, json.dumps(report, indent=1)
     helper = find(report, f"helper {h.addr}")
-    assert helper and helper[0]["level"] == "ok"
+    assert helper
+    assert helper[0]["level"] == "ok"
     assert find(report, "running: pid ")
 
 
@@ -106,7 +108,8 @@ def test_doctor_without_helpers_says_how_to_add_them(farm, bin_dir, tmp_path):
     code, report = doctor_json(bin_dir, env)
     assert code == 1
     check = find(report, "no helpers and no coordinator")
-    assert check and any("helpers = " in f for f in check[0]["fix"])
+    assert check
+    assert any("helpers = " in f for f in check[0]["fix"])
 
 
 def test_doctor_command_reports_unexported_files(farm, bin_dir, tmp_path, needs_make):
