@@ -1,6 +1,6 @@
 name: Build
 
-# Builds corefarmd, corefarm (initiator) and corefarm-helper for every platform.
+# Builds corefarmd, corefarm (initiator), corefarm-helper and corefarm-coordinator for every platform.
 # All builds speak the same wire protocol (see crates/proto), so any initiator
 # works with any helper. Tags matching v* also publish a GitHub release.
 
@@ -60,7 +60,7 @@ jobs:
           ext=""
           [[ "${{ matrix.target }}" == *windows* ]] && ext=".exe"
           mkdir -p "dist/$name"
-          for b in corefarmd corefarm corefarm-helper; do
+          for b in corefarmd corefarm corefarm-helper corefarm-coordinator; do
             cp "target/${{ matrix.target }}/release/$b$ext" "dist/$name/"
           done
           cp README.md "dist/$name/"
