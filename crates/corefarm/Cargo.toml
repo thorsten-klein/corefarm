@@ -8,10 +8,12 @@ repository.workspace = true
 
 [dependencies]
 anyhow.workspace = true
-corefarm-proto.workspace = true
+corefarm-proto = { workspace = true, features = ["tls"] }
 bincode.workspace = true
 blake3 = "1"
+rustls = { version = "0.23", default-features = false }
 serde.workspace = true
+toml = { version = "1", default-features = false, features = ["parse", "serde", "std"] }
 
 [target.'cfg(unix)'.dependencies]
 libc = "0.2"
