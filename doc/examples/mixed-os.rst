@@ -66,7 +66,8 @@ With LLVM installed (``clang.exe`` on ``PATH``):
    > ninja -C build -j40
 
 MinGW gcc works as well, but only with helpers that have the same MinGW gcc.
-MSVC ``cl.exe`` is not supported yet.
+For MSVC ``cl.exe`` and ``clang-cl``, see :doc:`visual-studio`: any helper
+with ``clang-cl`` can compile for them.
 
 Same compiler versions
 ----------------------

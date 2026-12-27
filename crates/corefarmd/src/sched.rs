@@ -8,6 +8,7 @@
 use std::sync::{Condvar, Mutex};
 use std::time::{Duration, Instant};
 
+use corefarm_proto::msvc::{ToolchainKind, ToolchainNeed};
 use corefarm_proto::{HelperEntry, HelperInfo, Mode, Modes, Platform};
 
 pub const HELPER_DOWN_FOR: Duration = Duration::from_secs(30);
@@ -46,6 +47,25 @@ impl Helper {
 
     fn is_up(&self, now: Instant) -> bool {
         !self.retired && self.info.is_some() && self.down_until.is_none_or(|t| t <= now)
+    }
+
+    /// The MSVC toolchain this helper would compile a job with, if any.
+    fn toolchain_for(&self, need: &ToolchainNeed) -> Option<ToolchainKind> {
+        need.pick(&self.info.as_ref()?.toolchains)
+    }
+
+    /// Like `mode_for`, but MSVC jobs also need a suitable toolchain.
+    fn mode_for_need(
+        &self,
+        modes: Modes,
+        need: Option<&ToolchainNeed>,
+        local: &Platform,
+        now: Instant,
+    ) -> Option<Mode> {
+        if need.is_some_and(|n| self.toolchain_for(n).is_none()) {
+            return None;
+        }
+        self.mode_for(modes, local, now)
     }
 
     /// The mode this helper would run a job in, if any.
@@ -94,7 +114,13 @@ impl Scheduler {
         }
     }
 
+    #[cfg(test)]
     pub fn acquire(&self, modes: Modes) -> Slot {
+        self.acquire_with(modes, None)
+    }
+
+    /// `acquire` for a job that only helpers meeting `need` can compile.
+    pub fn acquire_with(&self, modes: Modes, need: Option<&ToolchainNeed>) -> Slot {
         let mut st = self.state.lock().unwrap();
         loop {
             let now = Instant::now();
@@ -109,13 +135,13 @@ impl Scheduler {
                 .enumerate()
                 .filter(|_| room)
                 .filter(|(_, h)| h.free() > 0)
-                .filter_map(|(i, h)| h.mode_for(modes, &self.platform, now).map(|m| (i, m, h.free())))
+                .filter_map(|(i, h)| h.mode_for_need(modes, need, &self.platform, now).map(|m| (i, m, h.free())))
                 .max_by_key(|&(_, _, free)| free);
             if let Some((i, mode, _)) = best {
                 st.helpers[i].running += 1;
                 return Slot::Remote(i, mode);
             }
-            let any_capable = st.helpers.iter().any(|h| h.mode_for(modes, &self.platform, now).is_some());
+            let any_capable = st.helpers.iter().any(|h| h.mode_for_need(modes, need, &self.platform, now).is_some());
             if self.local_total == 0 && !any_capable {
                 return Slot::Unmetered;
             }
@@ -145,6 +171,11 @@ impl Scheduler {
         st.helpers[i].down_until = None;
         drop(st);
         self.cv.notify_all();
+    }
+
+    /// The MSVC toolchain helper `i` offers for `need`.
+    pub fn helper_toolchain(&self, i: usize, need: &ToolchainNeed) -> Option<ToolchainKind> {
+        self.state.lock().unwrap().helpers[i].toolchain_for(need)
     }
 
     pub fn helper_addr(&self, i: usize) -> String {
@@ -236,7 +267,7 @@ mod tests {
     }
 
     fn info(sandbox: bool, platform: Platform) -> HelperInfo {
-        HelperInfo { version: 2, platform, sandbox, slots: 2 }
+        HelperInfo { version: 2, platform, sandbox, slots: 2, toolchains: Vec::new() }
     }
 
     fn helper(slots: usize, i: Option<HelperInfo>) -> Helper {
@@ -354,6 +385,26 @@ mod tests {
         assert!(!t.is_finished(), "limit reached");
         s.release(first);
         assert!(matches!(t.join().unwrap(), Slot::Remote(_, _)));
+    }
+
+    #[test]
+    fn msvc_jobs_need_a_toolchain() {
+        use corefarm_proto::msvc::Toolchain;
+        let mut with_clang_cl = info(false, linux());
+        with_clang_cl.toolchains =
+            vec![Toolchain { kind: ToolchainKind::ClangCl, version: "17.0.6".into(), target: String::new() }];
+        let s = Scheduler::new(0, vec![helper(1, Some(info(true, linux()))), helper(1, Some(with_clang_cl))], linux());
+        let need = ToolchainNeed {
+            target: "x86_64-pc-windows-msvc19.38.33135".into(),
+            cl_version: Some("19.38.33135".into()),
+            clang_cl: true,
+        };
+        assert_eq!(s.acquire_with(COMPILE_ONLY, Some(&need)), Slot::Remote(1, Mode::Compile));
+        assert_eq!(s.helper_toolchain(1, &need), Some(ToolchainKind::ClangCl));
+        assert_eq!(s.helper_toolchain(0, &need), None);
+        // No helper has a matching cl.exe: run locally instead of waiting.
+        let strict = ToolchainNeed { clang_cl: false, ..need };
+        assert_eq!(s.acquire_with(COMPILE_ONLY, Some(&strict)), Slot::Unmetered, "nobody has cl.exe");
     }
 
     #[test]

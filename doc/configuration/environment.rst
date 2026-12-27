@@ -72,6 +72,37 @@ Environment variables
    Used by ``corefarm``. CA certificate that signed an ``https`` shared
    cache server's certificate. Overrides ``[cache] remote_ca``. Default:
    ``ca.pem`` in the ``[daemon] tls`` directory.
+.. envvar:: COREFARM_MSVC_CLANG_CL
+
+   Used by ``corefarm``. Set to ``0`` to compile ``cl.exe`` jobs only on
+   helpers with exactly the same ``cl.exe``, never with ``clang-cl``.
+   Default: ``clang-cl`` may stand in. See :doc:`../examples/visual-studio`.
+
+.. envvar:: COREFARM_MSVC_PCH
+
+   Used by ``corefarm``. ``expand``: distribute sources that use a
+   precompiled header (``/Yu``) by compiling them without it. Default: such
+   sources compile locally.
+
+.. envvar:: COREFARM_MSVC_ZI
+
+   Used by ``corefarm``. ``z7``: compile ``/ZI`` (edit and continue) sources
+   with ``/Z7`` and distribute them. Default: such sources compile locally.
+
+.. envvar:: COREFARM_MSVC_JOBS
+
+   Used by ``corefarm``. How many sources of one ``cl`` invocation are
+   compiled at once. Default: twice the number of CPUs.
+
+.. envvar:: COREFARM_CL
+
+   Used by ``corefarm`` when it runs as ``cl.exe``. The real ``cl.exe``.
+   Default: the first ``cl.exe`` in ``PATH`` other than the running binary.
+
+.. envvar:: COREFARM_CLANG_CL
+
+   Used by ``corefarm`` when it runs as ``clang-cl.exe``. The real
+   ``clang-cl``. Default: as for :envvar:`COREFARM_CL`.
 
 .. envvar:: COREFARM_CONFIG
 

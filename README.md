@@ -38,7 +38,8 @@ make -j64 CC="corefarm gcc" CXX="corefarm g++"   # any OS: explicit wrapper
 - **No toolchain on helpers (Linux).** Jobs run in a sandbox on the helper that
   sees your machine's compiler, headers and sources, fetched on demand and cached.
 - **Cross-platform.** Linux, macOS and Windows binaries all speak the same protocol.
-  Any helper with clang can compile for any initiator's target.
+  Any helper with clang can compile for any initiator's target, MSVC (`cl.exe`)
+  included, via `clang-cl` ([Visual Studio guide](https://thorsten-klein.github.io/corefarm/examples/visual-studio.html)).
 - **One place to steer the farm.** An optional [coordinator](#coordinator-and-web-ui)
   finds helpers for you, shows builds in a web UI, and lets you change donated
   cores, schedules and limits at runtime.

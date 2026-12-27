@@ -455,6 +455,7 @@ mod tests {
                 platform: corefarm_proto::Platform::current(),
                 sandbox: false,
                 slots: 8,
+                toolchains: Vec::new(),
             },
         );
         assert_eq!(c.handle_http(&post("/api/helpers/h1", r#"{"slots": 2}"#, true)).status, 200);

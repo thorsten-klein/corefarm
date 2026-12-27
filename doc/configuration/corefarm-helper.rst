@@ -113,6 +113,18 @@ Options
 
    Run under the Windows service manager. ``corefarm-helper service install``
    sets it; don't use it yourself.
+.. option:: --clang-cl PATH
+
+   ``clang-cl`` for MSVC compile jobs, or ``none`` to take none. Default:
+   ``clang-cl`` from ``PATH``, else the newest ``clang-cl-NN`` (as Debian
+   and Ubuntu install it). See :doc:`../examples/visual-studio`.
+
+.. option:: --cl PATH
+
+   ``cl.exe`` for MSVC compile jobs, or ``none``. Default: ``cl.exe`` from
+   ``PATH`` on Windows (start the helper from a Developer Command Prompt);
+   none elsewhere. It only gets jobs from initiators with the same
+   ``cl.exe`` version and target architecture.
 
 .. option:: --config FILE
 
@@ -132,10 +144,12 @@ Startup
 -------
 
 At startup the helper probes whether it can sandbox jobs (see
-:ref:`sandbox-requirements`) and prints one summary line:
+:ref:`sandbox-requirements`) and which MSVC-compatible compilers it has, and
+prints a summary:
 
 .. code-block:: text
 
+   [corefarm-helper] MSVC toolchains: clang-cl 17.0.6
    [corefarm-helper] listening on 0.0.0.0:7700 (slots: 16, sandbox: yes, network: isolated, tls: yes)
 
 ``network`` is ``isolated`` by default and ``on request`` with
@@ -278,7 +292,7 @@ Disk usage
 
 * ``DIR/cas``: the content cache, bounded by :option:`--cache-size`. It holds
   small files whole and blocks of large files, both named by their hash.
-* ``DIR/job-*``, ``DIR/sandbox-*``: one scratch directory per running job,
+* ``DIR/job-*``, ``DIR/msvc-*``, ``DIR/sandbox-*``: one scratch directory per running job,
   removed afterwards.
 
 Several initiators

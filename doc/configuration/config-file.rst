@@ -114,6 +114,8 @@ optional; a real file usually needs a handful.
    schedule = ["18:00-08:00"]                  # default: always
    max_load = 0.8                              # default: no limit
    allow_network = false                       # grant network access on request
+   clang_cl = "/usr/bin/clang-cl-18"           # default: search PATH; "none" to disable
+   cl = "none"                                 # default: cl.exe from PATH (Windows)
 
    [cache]
    enabled = true                              # default: false
@@ -227,6 +229,12 @@ Reference
    * - ``allow_network``
      - boolean
      - :option:`corefarm-helper --allow-network`
+   * - ``clang_cl``
+     - string
+     - :option:`corefarm-helper --clang-cl`
+   * - ``cl``
+     - string
+     - :option:`corefarm-helper --cl`
 
 ``[cache]``
 ~~~~~~~~~~~

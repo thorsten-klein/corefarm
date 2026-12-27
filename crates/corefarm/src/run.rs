@@ -14,7 +14,9 @@ usage: corefarm <program> [args...]
        corefarm cache [stats|clear]
        corefarm cache serve --listen ADDR --dir DIR [OPTIONS]
 
-Wrapper mode runs one program through corefarmd (CC=\"corefarm gcc\").
+Wrapper mode runs one program through corefarmd (CC=\"corefarm gcc\"). With cl or clang-cl,
+each source of a /c invocation becomes its own job; installed as cl.exe, corefarm acts as
+\"corefarm cl\".
 
 run (Linux) starts <command> with process interception:
   --intercept PROG,...  programs to route through corefarm (default: cc,c++,gcc,g++,clang,clang++
@@ -38,7 +40,12 @@ Environment:
   COREFARM_CACHE_TOKEN   bearer token for it; COREFARM_CACHE_REMOTE_READ_ONLY=1: never upload
   COREFARM_CACHE_REMOTE_CA  CA certificate of an https server
   COREFARM_VERBOSE   explain local fallbacks
-  COREFARM_NO_EXEC   never use sandboxed remote execution";
+  COREFARM_NO_EXEC   never use sandboxed remote execution
+  COREFARM_MSVC_CLANG_CL=0  compile cl.exe jobs only on helpers with the same cl.exe
+  COREFARM_MSVC_PCH=expand  distribute /Yu sources without the precompiled header
+  COREFARM_MSVC_ZI=z7       distribute /ZI sources, compiled with /Z7
+  COREFARM_MSVC_JOBS        parallel jobs per cl invocation (default: 2 x CPUs)
+  COREFARM_CL, COREFARM_CLANG_CL  the real compiler when installed as cl.exe / clang-cl.exe";
 
 const DEFAULT_COMPILERS: &[&str] = &["cc", "c++", "gcc", "g++", "clang", "clang++"];
 

@@ -34,7 +34,8 @@ No toolchain on helpers (Linux)
 
 Cross-platform
    Linux, macOS and Windows binaries all speak the same protocol. Any helper
-   with clang can compile for any initiator's target.
+   with clang can compile for any initiator's target, MSVC included
+   (:doc:`examples/visual-studio`).
 
 One place to steer the farm
    An optional :doc:`coordinator <configuration/corefarm-coordinator>` finds
@@ -88,6 +89,7 @@ More than compiles
    examples/build-systems
    examples/team-farm
    examples/mixed-os
+   examples/visual-studio
    examples/code-generators
    examples/ci
 

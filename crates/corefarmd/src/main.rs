@@ -243,12 +243,15 @@ impl Daemon {
         })();
         match r {
             Ok(info) if info.version == PROTOCOL_VERSION => {
+                let msvc: Vec<String> =
+                    info.toolchains.iter().map(|t| format!(", {} {}", t.kind.driver(), t.version)).collect();
                 eprintln!(
-                    "[corefarmd] helper {addr}: {}/{}, sandbox: {}, slots: {}",
+                    "[corefarmd] helper {addr}: {}/{}, sandbox: {}, slots: {}{}",
                     info.platform.os,
                     info.platform.arch,
                     if info.sandbox { "yes" } else { "no" },
-                    info.slots
+                    info.slots,
+                    msvc.concat()
                 );
                 self.sched.set_info(i, info);
             }
@@ -359,8 +362,9 @@ impl Daemon {
     }
 
     fn handle_stub(&self, mut s: LocalStream) -> Result<()> {
-        let (label, modes) = match read_frame(&mut s)? {
-            StubMsg::Acquire { label, modes } => (label, modes),
+        let (label, modes, need) = match read_frame(&mut s)? {
+            StubMsg::Acquire { label, modes } => (label, modes, None),
+            StubMsg::AcquireMsvc { label, modes, need } => (label, modes, Some(need)),
             StubMsg::CacheHit { label } => {
                 eprintln!("[corefarmd] cached {label}");
                 self.report(&label, JobOutcome::Cached, Instant::now(), 0);
@@ -368,7 +372,7 @@ impl Daemon {
             }
             other => bail!("expected Acquire, got {other:?}"),
         };
-        let guard = SlotGuard { sched: &self.sched, slot: self.sched.acquire(modes) };
+        let guard = SlotGuard { sched: &self.sched, slot: self.sched.acquire_with(modes, need.as_ref()) };
         let start = Instant::now();
 
         match guard.slot {
@@ -384,7 +388,13 @@ impl Daemon {
                 write_frame(&mut s, &DaemonMsg::RunRemote(mode))?;
                 let mut served = 0;
                 let reply = match (mode, read_frame(&mut s)) {
-                    (Mode::Compile, Ok(StubMsg::Compile(job))) => self.compile_remote(i, &label, job, start),
+                    (Mode::Compile, Ok(StubMsg::Compile(mut job))) => {
+                        // MSVC jobs: tell the helper which of its toolchains matched.
+                        if let Some(kind) = need.as_ref().and_then(|n| self.sched.helper_toolchain(i, n)) {
+                            job.compiler = kind.driver().to_owned();
+                        }
+                        self.compile_remote(i, &label, job, start)
+                    }
                     (Mode::Exec, Ok(StubMsg::Exec(job))) => self.exec_remote(i, &label, job, start, &mut served),
                     // Stub exited without sending a job, e.g. preprocessing failed.
                     (_, Err(_)) => return Ok(()),

@@ -97,6 +97,11 @@ pub struct HelperConfig {
     /// Let exec jobs whose initiator asks for it use the network. Off: every
     /// job runs in its own network namespace with only loopback.
     pub allow_network: Option<bool>,
+    /// `clang-cl` for MSVC compile jobs: a path, or `"none"`. Default: search `PATH`.
+    pub clang_cl: Option<String>,
+    /// `cl.exe` for MSVC compile jobs: a path, or `"none"`. Default: search
+    /// `PATH` (Windows only).
+    pub cl: Option<String>,
 }
 
 #[derive(Deserialize, Debug, Default, Clone, PartialEq)]

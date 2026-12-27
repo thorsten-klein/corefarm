@@ -5,6 +5,7 @@
 //! corefarm run [--intercept a,b] -- <cmd...>   run a build with interception (Linux)
 //! corefarm tasks FILE [-j N]                   run the commands of a task file
 //! corefarm cache [stats|clear|serve]           local result cache, shared cache server
+//! corefarm cl [args...]                        MSVC driver, see `msvc` (also: installed as cl.exe)
 //! ```
 //!
 //! As a wrapper (`CC="corefarm gcc"`, or via the interception shim), it asks
@@ -21,6 +22,7 @@ mod args;
 mod cache;
 mod cache_server;
 mod http;
+mod msvc;
 mod outputs;
 mod remote;
 mod run;
@@ -51,6 +53,10 @@ enum Outcome {
 }
 
 fn main() {
+    // Installed as cl.exe / clang-cl.exe (MSBuild's CLToolPath).
+    if let Some(code) = msvc::masquerade() {
+        exit(code);
+    }
     let argv: Vec<OsString> = std::env::args_os().skip(1).collect();
     match argv.first().and_then(|a| a.to_str()) {
         None | Some("-h" | "--help") => {
@@ -65,6 +71,9 @@ fn main() {
         Some("tasks") => exit(tasks::main(&argv[1..])),
         Some("cache") => exit(cache_cmd(&argv[1..])),
         _ => {}
+    }
+    if argv[0].to_str().is_some_and(msvc::is_driver) {
+        exit(msvc::main(&argv));
     }
     // SAFETY: still single-threaded.
     unsafe { std::env::set_var(NESTED_ENV, "1") };
@@ -210,13 +219,19 @@ impl CacheMiss {
         let (stdout, stderr) = CAPTURE.lock().unwrap().take().unwrap_or_default();
         let data = cache::encode(&cache::Entry { object: Blob::pack(&object), stdout, stderr })?;
         self.cache.put_raw(&self.key, &data)?;
-        if let Some(r) = self.remote.as_ref().filter(|r| !r.read_only() && !r.backing_off()) {
-            match r.put(&self.key, &data) {
-                Ok(()) => self.cache.count(cache::Counter::Upload),
-                Err(e) => remote_error(&self.cache, "upload", &e),
-            }
-        }
+        upload(&self.cache, self.remote.as_ref(), &self.key, &data);
         Ok(())
+    }
+}
+
+/// Uploads an encoded entry to the shared cache unless it is read-only or
+/// backing off. Failures only count; they never fail the build.
+pub(crate) fn upload(cache: &cache::Cache, remote: Option<&remote::Remote>, key: &Digest, data: &[u8]) {
+    if let Some(r) = remote.filter(|r| !r.read_only() && !r.backing_off()) {
+        match r.put(key, data) {
+            Ok(()) => cache.count(cache::Counter::Upload),
+            Err(e) => remote_error(cache, "upload", &e),
+        }
     }
 }
 
@@ -228,7 +243,7 @@ fn remote_error(cache: &cache::Cache, what: &str, e: &anyhow::Error) {
 }
 
 /// The shared cache client, if one is configured and usable.
-fn open_remote(settings: &cache::Settings) -> Option<remote::Remote> {
+pub(crate) fn open_remote(settings: &cache::Settings) -> Option<remote::Remote> {
     let r = settings.remote.as_ref()?;
     match remote::Remote::new(r, &settings.dir) {
         Ok(remote) => Some(remote),
@@ -243,7 +258,11 @@ fn open_remote(settings: &cache::Settings) -> Option<remote::Remote> {
 
 /// Looks a key up locally, then in the shared cache. Shared hits are kept
 /// locally, so the next build doesn't need the network.
-fn lookup(cache: &cache::Cache, remote: Option<&remote::Remote>, key: &Digest) -> Option<(cache::Entry, bool)> {
+pub(crate) fn lookup(
+    cache: &cache::Cache,
+    remote: Option<&remote::Remote>,
+    key: &Digest,
+) -> Option<(cache::Entry, bool)> {
     if let Some(hit) = cache.get(key) {
         return Some((hit, false));
     }

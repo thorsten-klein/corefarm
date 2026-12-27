@@ -170,6 +170,26 @@ These run locally in compile mode: linking and anything without ``-c``,
 (``@file``), ``-save-temps``, and host-dependent flags such as
 ``-march=native``.
 
+MSVC compiles
+~~~~~~~~~~~~~
+
+``cl.exe`` and ``clang-cl`` compiles use compile mode too, with a few
+differences (details in :doc:`examples/visual-studio`):
+
+* ``corefarm`` parses ``cl``-style options and response files, and splits an
+  invocation with several sources into one job per source.
+* Preprocessing (``cl /E``) runs locally with the original options, so
+  ``/showIncludes`` output appears as usual.
+* ``/Zi`` is compiled as ``/Z7``: debug info goes into the object instead of
+  a PDB shared by all compiles, which only works on one machine.
+* Helpers report which MSVC-compatible compilers they have. ``corefarmd``
+  sends a job only to a helper with exactly the initiator's ``cl.exe``
+  version and architecture, or with ``clang-cl``, which compiles for the
+  initiator's target and ``cl.exe`` version
+  (``--target=x86_64-pc-windows-msvc19.38.33135``).
+* A failed remote compile is redone locally, and that result counts, since
+  the helper may have used a different compiler than the initiator.
+
 Choosing a mode
 ---------------
 
@@ -180,7 +200,8 @@ job:
 
 * **exec** if the job allows it, the helper can sandbox, and the helper has
   the same OS and architecture as the initiator;
-* otherwise **compile** if the job is a compile;
+* otherwise **compile** if the job is a compile (for MSVC compiles, only on
+  helpers with a fitting ``cl.exe`` or ``clang-cl``);
 * otherwise the job waits for another helper or runs locally.
 
 ``COREFARM_NO_EXEC=1`` disables exec mode on the initiator.
@@ -220,7 +241,9 @@ back to local execution when:
   ``-o /tmp/x.o``.
 
 Compile *errors* are not a fallback reason: the helper's diagnostics and exit
-code are passed through, just as a local compiler would report them.
+code are passed through, just as a local compiler would report them. MSVC
+compiles are the exception: they are compiled again locally after a remote
+error (see above).
 
 .. _project-root:
 
