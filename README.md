@@ -110,11 +110,10 @@ Download the archive for your platform from the
 |---|---|
 | Linux x86_64 (static) | `corefarm-<version>-x86_64-unknown-linux-musl.tar.gz` |
 | Linux aarch64 (static) | `corefarm-<version>-aarch64-unknown-linux-musl.tar.gz` |
-| macOS Apple Silicon | `corefarm-<version>-aarch64-apple-darwin.tar.gz` |
-| macOS Intel | `corefarm-<version>-x86_64-apple-darwin.tar.gz` |
 | Windows x86_64 | `corefarm-<version>-x86_64-pc-windows-msvc.zip` |
 
-Each archive contains all three binaries. Put them on your `PATH`.
+Each archive contains all three binaries. Put them on your `PATH`. On macOS,
+build from source.
 
 ### From source
 
