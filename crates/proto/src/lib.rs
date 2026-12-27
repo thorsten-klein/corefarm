@@ -29,6 +29,8 @@ use serde::{Deserialize, Serialize, de::DeserializeOwned};
 
 pub mod chunk;
 pub mod config;
+#[cfg(feature = "service")]
+pub mod service;
 #[cfg(feature = "tls")]
 pub mod tls;
 

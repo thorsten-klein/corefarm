@@ -8,6 +8,8 @@ repository.workspace = true
 
 [features]
 tls = ["dep:rustls", "dep:rcgen"]
+# Windows service support for the daemons (`service.rs`); parsing only elsewhere.
+service = ["dep:windows-service", "dep:windows-sys"]
 
 [dependencies]
 anyhow.workspace = true
@@ -18,3 +20,7 @@ toml = { version = "1", default-features = false, features = ["parse", "serde", 
 zstd = { version = "0.13", default-features = false }
 rustls = { version = "0.23", default-features = false, features = ["ring", "std", "tls12", "logging"], optional = true }
 rcgen = { version = "0.14", default-features = false, features = ["ring", "pem", "crypto"], optional = true }
+
+[target.'cfg(windows)'.dependencies]
+windows-service = { version = "0.8", optional = true }
+windows-sys = { version = "0.61", optional = true, features = ["Win32_Foundation", "Win32_System_Console"] }

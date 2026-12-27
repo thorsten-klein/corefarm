@@ -135,6 +135,18 @@ Each archive contains all four binaries. Put them on your `PATH`.
 `corefarm-coordinator` is only needed on one machine, and only if you use a
 coordinator. On macOS, build from source.
 
+Releases also contain `.deb` and `.rpm` packages for both Linux
+architectures (binaries, systemd units, example `/etc/corefarm/config.toml`;
+no service is started), an `install.sh` that downloads and verifies the
+archive for your machine, and `install-service.ps1` in the Windows archive
+to run helpers as Windows services:
+
+```sh
+curl -fsSL https://github.com/thorsten-klein/corefarm/releases/latest/download/install.sh | sh
+```
+
+See the [installation guide](https://thorsten-klein.github.io/corefarm/installation.html).
+
 ### From source
 
 ```sh
@@ -271,11 +283,17 @@ and no helper is reachable, jobs run locally anyway instead of waiting.
 | `--advertise ADDR` | as seen by the coordinator | Address initiators should use to reach this helper |
 | `--schedule HH:MM-HH:MM` | always | Only take jobs in this daily window (local time). Repeatable; `18:00-08:00` wraps around midnight. |
 | `--max-load X` | | Pause while the machine's load per CPU, not counting own jobs, is above `X` |
+| `--control PATH` | `control.sock` in `--workdir` | Local endpoint for `status`, `pause`, `resume` |
 | `--config FILE` | | Config file to read instead of the default one |
 
-A paused helper (outside its schedule, too busy, disabled in the coordinator)
-finishes running jobs and rejects new ones; initiators run those locally and
-skip the helper for 30 seconds.
+A paused helper (outside its schedule, too busy, disabled in the coordinator,
+paused locally) finishes running jobs and rejects new ones; initiators run
+those locally and skip the helper for 30 seconds.
+
+On the helper machine itself, `corefarm-helper status` shows slots, running
+jobs and the coordinator connection, and `corefarm-helper pause --for 2h` /
+`resume` take the cores back for a while. On Windows, `corefarm-helper
+service install` runs the helper as a service.
 
 #### Sandbox requirements
 

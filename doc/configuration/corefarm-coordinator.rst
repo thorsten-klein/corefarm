@@ -25,6 +25,7 @@ already know, and helpers keep serving jobs.
 .. code-block:: text
 
    corefarm-coordinator [OPTIONS]
+   corefarm-coordinator service install | uninstall | start | stop     (Windows)
 
 Options
 -------
@@ -61,6 +62,15 @@ Options
    Read the ``[coordinator]`` section of this file instead of the default
    configuration file. Options on the command line override it. See
    :doc:`config-file`.
+
+.. option:: --service
+
+   Run under the Windows service manager; set by ``service install``. The
+   ``service`` subcommands work as for the helper (see
+   :ref:`helper-windows-service`): the service is called
+   ``corefarm-coordinator`` and logs to
+   ``C:\ProgramData\corefarm\log\corefarm-coordinator.log``. On Linux,
+   use the systemd unit (:doc:`services`).
 
 .. option:: -h, --help
 

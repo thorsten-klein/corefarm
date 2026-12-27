@@ -2,7 +2,9 @@ name: Build
 
 # Builds corefarmd, corefarm (initiator), corefarm-helper and corefarm-coordinator for every platform.
 # All builds speak the same wire protocol (see crates/proto), so any initiator
-# works with any helper. Tags matching v* also publish a GitHub release.
+# works with any helper. The Linux builds are also packaged as .deb and .rpm
+# (packaging/linux). Tags matching v* also publish a GitHub release with a
+# SHA256SUMS file, which packaging/install.sh verifies.
 
 on:
   push:
@@ -64,6 +66,14 @@ jobs:
             cp "target/${{ matrix.target }}/release/$b$ext" "dist/$name/"
           done
           cp README.md "dist/$name/"
+          if [[ -n "$ext" ]]; then
+            cp packaging/windows/install-service.ps1 "dist/$name/"
+          else
+            # For packaging/install.sh --helper / --coordinator.
+            mkdir "dist/$name/systemd"
+            cp packaging/linux/systemd/*.service "dist/$name/systemd/"
+            cp packaging/linux/config.toml "dist/$name/config.toml.example"
+          fi
           cd dist
           if [[ -n "$ext" ]]; then
             7z a -tzip "$name.zip" "$name" >/dev/null
@@ -72,6 +82,11 @@ jobs:
           fi
           rm -rf "$name"
           ls -l
+
+      # Same script as for local builds; downloads a pinned, checksummed nfpm.
+      - name: Linux packages (.deb, .rpm)
+        if: contains(matrix.target, 'musl')
+        run: packaging/linux/build-packages.sh ${{ matrix.target }} dist
 
       - uses: actions/upload-artifact@v7
         with:
@@ -87,13 +102,19 @@ jobs:
     permissions:
       contents: write
     steps:
+      - uses: actions/checkout@v7
+
       - uses: actions/download-artifact@v8
         with:
           path: dist
           merge-multiple: true
 
+      # install.sh is published with each release so that a pinned version
+      # installs with the matching script.
       - name: Checksums
-        run: cd dist && sha256sum * > SHA256SUMS && cat SHA256SUMS
+        run: |
+          cp packaging/install.sh dist/
+          cd dist && sha256sum * > SHA256SUMS && cat SHA256SUMS
 
       - uses: softprops/action-gh-release@v3
         with:
