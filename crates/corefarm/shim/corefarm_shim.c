@@ -60,7 +60,8 @@ static char **rewrite_argv(const char *path, char *const argv[]) {
     size_t n = 0;
     while (argv && argv[n])
         n++;
-    size_t stub_len = strlen(stub) + 1, path_len = strlen(path) + 1;
+    size_t stub_len = strlen(stub) + 1;
+    size_t path_len = strlen(path) + 1;
     size_t array = (n + 3) * sizeof(char *);
     char **out = malloc(array + stub_len + path_len);
     if (!out)
