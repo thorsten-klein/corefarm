@@ -93,6 +93,13 @@ Environment variables
    cache server's certificate. Overrides ``[cache] remote_ca``. Default:
    ``ca.pem`` in the ``[daemon] tls`` directory.
 
+.. envvar:: COREFARM_CACHE_BASEDIR
+
+   Used by ``corefarm``. Base directories for the result cache, separated by
+   ``:`` (``;`` on Windows): checkouts and SDK installs whose location
+   shouldn't matter for cache hits. Overrides ``[cache] base_dir``. See
+   :ref:`base-dir`.
+
 .. envvar:: COREFARM_MSVC_CLANG_CL
 
    Used by ``corefarm``. Set to ``0`` to compile ``cl.exe`` jobs only on

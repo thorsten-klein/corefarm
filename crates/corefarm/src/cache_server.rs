@@ -15,6 +15,8 @@
 //! Access is controlled by bearer tokens: one set may read, another may read
 //! and write. Typically developers get a read token and CI a write token, so
 //! only builds from a trusted pipeline land in the cache everybody uses.
+//! Over HTTPS, a client certificate from the farm CA (not revoked) can stand
+//! in for a token; `--cert-access` says how much it allows.
 
 use std::ffi::OsString;
 use std::io::{BufRead, BufReader};
@@ -36,8 +38,13 @@ usage: corefarm cache serve --listen ADDR --dir DIR [OPTIONS]
   --listen ADDR            address to listen on (e.g. 0.0.0.0:7710)
   --dir DIR                where entries are stored
   --max-size MB            size limit; least recently used entries go first (default: 5120)
-  --tls DIR                serve HTTPS with DIR/helper.pem and DIR/helper.key (corefarmd gen-certs);
-                           clients verify it against DIR/ca.pem
+  --tls DIR                serve HTTPS with DIR/helper.pem and DIR/helper.key (corefarm certs
+                           init/issue); clients verify it against DIR/ca.pem. Clients may also
+                           present a certificate from that CA instead of a token
+  --cert-access LEVEL      what a client certificate from the farm CA allows: none, read or
+                           write (default: read)
+  --revoked FILE           refuse client certificates listed in FILE (default: DIR/revoked.txt;
+                           re-read when it changes)
   --read-token-file FILE   tokens (one per line) that may download; without it anyone may
   --write-token-file FILE  tokens (one per line) that may upload and download; without it
                            nobody can upload";
@@ -101,10 +108,39 @@ fn read_tokens(path: &Path) -> Result<Vec<String>> {
     Ok(tokens)
 }
 
+/// What a valid client certificate allows on its own.
+#[derive(Clone, Copy, Debug, Default, PartialEq)]
+pub enum CertAccess {
+    None,
+    #[default]
+    Read,
+    Write,
+}
+
+impl CertAccess {
+    fn parse(s: &str) -> Result<CertAccess> {
+        match s {
+            "none" => Ok(CertAccess::None),
+            "read" => Ok(CertAccess::Read),
+            "write" => Ok(CertAccess::Write),
+            other => bail!("--cert-access {other}: expected none, read or write"),
+        }
+    }
+
+    fn allows(self, write: bool) -> bool {
+        match self {
+            CertAccess::None => false,
+            CertAccess::Read => !write,
+            CertAccess::Write => true,
+        }
+    }
+}
+
 pub struct Server {
     cache: Cache,
     tokens: Tokens,
     max_entry: u64,
+    cert_access: CertAccess,
 }
 
 /// What a request gets back.
@@ -127,14 +163,22 @@ fn with_body(body: Vec<u8>) -> Reply {
 impl Server {
     pub fn new(dir: PathBuf, max_bytes: u64, tokens: Tokens) -> Server {
         Server {
-            cache: Cache::new(Settings { dir, max_bytes, remote: None }),
+            cache: Cache::new(Settings { dir, max_bytes, remote: None, base_dirs: Default::default() }),
             tokens,
             max_entry: MAX_ENTRY.min(max_bytes),
+            cert_access: CertAccess::default(),
         }
     }
 
     /// Answers one request whose head was read; the body (if any) follows in `body`.
+    #[cfg(test)]
     pub fn respond(&self, head: &Head, body: &mut dyn BufRead) -> Reply {
+        self.respond_to(head, body, false)
+    }
+
+    /// Like `respond`; `cert` says whether the client presented a valid
+    /// certificate from the farm CA.
+    pub fn respond_to(&self, head: &Head, body: &mut dyn BufRead, cert: bool) -> Reply {
         let Ok((method, path)) = head.request_line() else { return reply(400) };
         if path == "/health" && matches!(method, "GET" | "HEAD") {
             return with_body(b"ok\n".to_vec());
@@ -146,7 +190,8 @@ impl Server {
             "PUT" => true,
             _ => return reply(405),
         };
-        if let Some(status) = self.tokens.check(write, head.bearer()) {
+        let by_cert = cert && self.cert_access.allows(write);
+        if let Some(status) = self.tokens.check(write, head.bearer()).filter(|_| !by_cert) {
             if write {
                 self.discard_body(head, body);
             }
@@ -190,8 +235,9 @@ impl Server {
         }
     }
 
-    /// Serves one connection: a single request, then close.
-    fn serve(&self, conn: Box<dyn Conn>, peer: &str) -> Result<()> {
+    /// Serves one connection: a single request, then close. `cert` names the
+    /// client's certificate, if it presented one.
+    fn serve(&self, conn: Box<dyn Conn>, peer: &str, cert: Option<&str>) -> Result<()> {
         let mut r = BufReader::new(conn);
         let head = match http::read_head(&mut r) {
             Ok(h) => h,
@@ -200,8 +246,9 @@ impl Server {
                 return Err(e);
             }
         };
-        let rep = self.respond(&head, &mut r);
-        eprintln!("[corefarm cache] {peer} {} {} {}", short(&head.start), rep.status, rep.len);
+        let rep = self.respond_to(&head, &mut r, cert.is_some());
+        let who = cert.map(|c| format!(" {c}")).unwrap_or_default();
+        eprintln!("[corefarm cache] {peer}{who} {} {} {}", short(&head.start), rep.status, rep.len);
         http::write_response(r.get_mut(), rep.status, rep.len, &rep.body)
     }
 }
@@ -223,6 +270,8 @@ struct Options {
     dir: PathBuf,
     max_mb: u64,
     tls: Option<PathBuf>,
+    revoked: Option<PathBuf>,
+    cert_access: CertAccess,
     read_tokens: Option<PathBuf>,
     write_tokens: Option<PathBuf>,
 }
@@ -232,6 +281,7 @@ fn parse_args(args: &[OsString]) -> Result<Options> {
         args.iter().map(|a| a.to_str().map(String::from)).collect::<Option<_>>().context("non-UTF-8 argument")?;
     let (mut listen, mut dir, mut max_mb) = (None, None, cache::DEFAULT_SIZE_MB);
     let (mut tls, mut read_tokens, mut write_tokens) = (None, None, None);
+    let (mut revoked, mut cert_access) = (None, CertAccess::default());
     let mut it = args.iter();
     while let Some(a) = it.next() {
         let mut value = || it.next().cloned().with_context(|| format!("{a} needs a value"));
@@ -240,6 +290,8 @@ fn parse_args(args: &[OsString]) -> Result<Options> {
             "--dir" => dir = Some(PathBuf::from(value()?)),
             "--max-size" => max_mb = value()?.parse().context("--max-size")?,
             "--tls" => tls = Some(PathBuf::from(value()?)),
+            "--revoked" => revoked = Some(PathBuf::from(value()?)),
+            "--cert-access" => cert_access = CertAccess::parse(&value()?)?,
             "--read-token-file" => read_tokens = Some(PathBuf::from(value()?)),
             "--write-token-file" => write_tokens = Some(PathBuf::from(value()?)),
             other => bail!("unknown argument {other}\n{USAGE}"),
@@ -250,6 +302,8 @@ fn parse_args(args: &[OsString]) -> Result<Options> {
         dir: dir.context("--dir is required")?,
         max_mb,
         tls,
+        revoked,
+        cert_access,
         read_tokens,
         write_tokens,
     })
@@ -277,7 +331,8 @@ fn run(args: &[OsString]) -> Result<()> {
     };
     let tls = match &o.tls {
         Some(d) => {
-            Some(corefarm_proto::tls::server_config_no_client_auth(&d.join("helper.pem"), &d.join("helper.key"))?)
+            let files = corefarm_proto::tls::TlsFiles::in_dir(d, "helper").with_revoked(o.revoked.clone());
+            Some(corefarm_proto::tls::server_config_optional_client_auth(&files)?)
         }
         None => None,
     };
@@ -289,10 +344,12 @@ fn run(args: &[OsString]) -> Result<()> {
         o.dir.display(),
         o.max_mb,
         if tls.is_some() { "yes" } else { "no" },
-        if tokens.read.is_some() { "token" } else { "anyone" },
-        if tokens.write.is_empty() { "nobody" } else { "token" },
+        if tokens.read.is_none() { "anyone" } else { who_may(true, tls.is_some() && o.cert_access.allows(false)) },
+        who_may(!tokens.write.is_empty(), tls.is_some() && o.cert_access.allows(true)),
     );
-    let server = Arc::new(Server::new(o.dir, o.max_mb * 1024 * 1024, tokens));
+    let mut server = Server::new(o.dir, o.max_mb * 1024 * 1024, tokens);
+    server.cert_access = o.cert_access;
+    let server = Arc::new(server);
     let active = Arc::new(AtomicUsize::new(0));
     for conn in listener.incoming() {
         match conn {
@@ -301,6 +358,16 @@ fn run(args: &[OsString]) -> Result<()> {
         }
     }
     Ok(())
+}
+
+/// For the startup line: who may read or write.
+fn who_may(token: bool, cert: bool) -> &'static str {
+    match (token, cert) {
+        (true, true) => "token or certificate",
+        (true, false) => "token",
+        (false, true) => "certificate",
+        (false, false) => "nobody",
+    }
 }
 
 /// Decrements the connection count when a connection thread ends, however it ends.
@@ -332,14 +399,17 @@ fn spawn_connection(
     let server = Arc::clone(server);
     std::thread::spawn(move || {
         let _guard = guard;
-        let conn: Box<dyn Conn> = match &tls {
+        let (conn, cert): (Box<dyn Conn>, _) = match &tls {
             Some(cfg) => match corefarm_proto::tls::accept(cfg, sock) {
-                Ok(s) => Box::new(s),
+                Ok(s) => {
+                    let cert = corefarm_proto::tls::peer_label(&s.conn);
+                    (Box::new(s), cert)
+                }
                 Err(e) => return eprintln!("[corefarm cache] {peer}: {e:#}"),
             },
-            None => Box::new(sock),
+            None => (Box::new(sock), None),
         };
-        if let Err(e) = server.serve(conn, &peer) {
+        if let Err(e) = server.serve(conn, &peer, cert.as_deref()) {
             eprintln!("[corefarm cache] {peer}: {e:#}");
         }
     });
@@ -425,6 +495,30 @@ mod tests {
     }
 
     #[test]
+    fn client_certificates_stand_in_for_tokens() {
+        let dir = std::env::temp_dir().join(format!("corefarm-serve-cert-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        let mut server = Server::new(dir.clone(), 1 << 20, tokens(Some(&["r"]), &["w"]));
+        let key = "cd".repeat(32);
+        let ask = |server: &Server, text: &str, cert: bool| {
+            let mut r = text.as_bytes();
+            let head = http::read_head(&mut r).unwrap();
+            server.respond_to(&head, &mut r, cert).status
+        };
+        let get = format!("GET /v1/{key} HTTP/1.1\r\n\r\n");
+        let put = format!("PUT /v1/{key} HTTP/1.1\r\nContent-Length: 2\r\n\r\nok");
+        assert_eq!(ask(&server, &get, false), 401);
+        assert_eq!(ask(&server, &get, true), 404, "certificate may read");
+        assert_eq!(ask(&server, &put, true), 401, "but not write by default");
+        server.cert_access = CertAccess::Write;
+        assert_eq!(ask(&server, &put, true), 201);
+        server.cert_access = CertAccess::None;
+        assert_eq!(ask(&server, &get, true), 401);
+        assert!(CertAccess::parse("bogus").is_err());
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
     fn client_and_server_over_tcp() {
         use crate::cache::RemoteSettings;
         use crate::remote::Remote;
@@ -440,7 +534,13 @@ mod tests {
             }
         });
         let client = |token: Option<&str>| {
-            let s = RemoteSettings { url: url.clone(), token: token.map(String::from), read_only: false, ca: None };
+            let s = RemoteSettings {
+                url: url.clone(),
+                token: token.map(String::from),
+                read_only: false,
+                ca: None,
+                identity: None,
+            };
             Remote::new(&s, &dir.join("client")).unwrap()
         };
         let key = [7u8; 32];

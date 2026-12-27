@@ -6,16 +6,18 @@
 //! the DNS name [`SERVER_NAME`], which clients verify instead of the helper's
 //! address, so helpers can be reached by any IP or host name.
 
-use std::fs;
 use std::net::TcpStream;
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
 
 use anyhow::{Context, Result, bail};
+use rustls::client::WebPkiServerVerifier;
 use rustls::pki_types::pem::PemObject;
 use rustls::pki_types::{CertificateDer, PrivateKeyDer, ServerName};
 use rustls::server::WebPkiClientVerifier;
 use rustls::{ClientConfig, ClientConnection, RootCertStore, ServerConfig, ServerConnection, StreamOwned};
+
+use crate::revocation::{RevocationList, RevokingClientVerifier, RevokingServerVerifier};
 
 /// Name every helper certificate is issued for and every client verifies.
 pub const SERVER_NAME: &str = "corefarm-helper";
@@ -23,18 +25,40 @@ pub const SERVER_NAME: &str = "corefarm-helper";
 pub type ClientStream = StreamOwned<ClientConnection, TcpStream>;
 pub type ServerStream = StreamOwned<ServerConnection, TcpStream>;
 
-/// Paths of a CA certificate plus this side's certificate and key, all PEM.
+/// Paths of a CA certificate plus this side's certificate and key, all PEM,
+/// and the revocation list to enforce.
 #[derive(Clone, Debug)]
 pub struct TlsFiles {
     pub ca: PathBuf,
     pub cert: PathBuf,
     pub key: PathBuf,
+    /// Fingerprints of peer certificates to refuse (see [`crate::revocation`]).
+    /// The file may be missing (nothing revoked) or appear later.
+    pub revoked: Option<PathBuf>,
 }
 
 impl TlsFiles {
-    /// `<dir>/ca.pem`, `<dir>/<name>.pem`, `<dir>/<name>.key` as written by [`generate`].
+    /// `<dir>/ca.pem`, `<dir>/<name>.pem`, `<dir>/<name>.key` as written by
+    /// [`generate`], and `<dir>/revoked.txt`.
     pub fn in_dir(dir: &Path, name: &str) -> Self {
-        TlsFiles { ca: dir.join("ca.pem"), cert: dir.join(format!("{name}.pem")), key: dir.join(format!("{name}.key")) }
+        TlsFiles {
+            ca: dir.join("ca.pem"),
+            cert: dir.join(format!("{name}.pem")),
+            key: dir.join(format!("{name}.key")),
+            revoked: Some(dir.join(crate::pki::REVOKED_FILE)),
+        }
+    }
+
+    /// Uses `path` as the revocation list instead of the one in the directory.
+    pub fn with_revoked(mut self, path: Option<PathBuf>) -> Self {
+        if path.is_some() {
+            self.revoked = path;
+        }
+        self
+    }
+
+    fn revocation_list(&self) -> Result<Option<Arc<RevocationList>>> {
+        self.revoked.as_deref().map(RevocationList::open).transpose()
     }
 }
 
@@ -56,23 +80,53 @@ fn load(files: &TlsFiles) -> Result<(RootCertStore, Vec<CertificateDer<'static>>
     Ok((roots, certs, key))
 }
 
+/// Server requiring a client certificate signed by the CA and not revoked.
 pub fn server_config(files: &TlsFiles) -> Result<Arc<ServerConfig>> {
+    server_config_with(files, true)
+}
+
+/// Server accepting clients with or without a certificate. A certificate a
+/// client does present must be valid and not revoked; the application
+/// decides what clients without one may do (the cache server: tokens).
+pub fn server_config_optional_client_auth(files: &TlsFiles) -> Result<Arc<ServerConfig>> {
+    server_config_with(files, false)
+}
+
+fn server_config_with(files: &TlsFiles, mandatory: bool) -> Result<Arc<ServerConfig>> {
     let (roots, certs, key) = load(files)?;
-    let verifier =
-        WebPkiClientVerifier::builder_with_provider(Arc::new(roots), provider()).build().context("client verifier")?;
-    let config = ServerConfig::builder_with_provider(provider())
+    let builder = WebPkiClientVerifier::builder_with_provider(Arc::new(roots), provider());
+    let builder = if mandatory { builder } else { builder.allow_unauthenticated() };
+    let mut verifier: Arc<dyn rustls::server::danger::ClientCertVerifier> =
+        builder.build().context("client verifier")?;
+    if let Some(list) = files.revocation_list()? {
+        verifier = Arc::new(RevokingClientVerifier { inner: verifier, list });
+    }
+    let mut config = ServerConfig::builder_with_provider(provider())
         .with_safe_default_protocol_versions()?
         .with_client_cert_verifier(verifier)
         .with_single_cert(certs, key)
         .context("server certificate")?;
+    // A resumed session skips certificate verification, so a revoked
+    // client could keep connecting on an old session. Every connection does
+    // a full handshake instead; it costs about a millisecond.
+    config.session_storage = Arc::new(rustls::server::NoServerSessionStorage {});
+    config.send_tls13_tickets = 0;
     Ok(Arc::new(config))
 }
 
+/// Client presenting its certificate; refuses helpers whose certificate is
+/// revoked.
 pub fn client_config(files: &TlsFiles) -> Result<Arc<ClientConfig>> {
     let (roots, certs, key) = load(files)?;
+    let mut verifier: Arc<dyn rustls::client::danger::ServerCertVerifier> =
+        WebPkiServerVerifier::builder_with_provider(Arc::new(roots), provider()).build().context("server verifier")?;
+    if let Some(list) = files.revocation_list()? {
+        verifier = Arc::new(RevokingServerVerifier { inner: verifier, list });
+    }
     let config = ClientConfig::builder_with_provider(provider())
         .with_safe_default_protocol_versions()?
-        .with_root_certificates(roots)
+        .dangerous()
+        .with_custom_certificate_verifier(verifier)
         .with_client_auth_cert(certs, key)
         .context("client certificate")?;
     Ok(Arc::new(config))
@@ -89,25 +143,8 @@ fn load_roots(ca: &Path) -> Result<RootCertStore> {
     Ok(roots)
 }
 
-/// Server that authenticates itself only; clients prove who they are some
-/// other way (the shared result cache uses bearer tokens), so developers
-/// need no certificate of their own.
-pub fn server_config_no_client_auth(cert: &Path, key: &Path) -> Result<Arc<ServerConfig>> {
-    let certs = CertificateDer::pem_file_iter(cert)
-        .with_context(|| format!("read {}", cert.display()))?
-        .collect::<Result<Vec<_>, _>>()
-        .context("parse certificate")?;
-    let key = PrivateKeyDer::from_pem_file(key).with_context(|| format!("read {}", key.display()))?;
-    let config = ServerConfig::builder_with_provider(provider())
-        .with_safe_default_protocol_versions()?
-        .with_no_client_auth()
-        .with_single_cert(certs, key)
-        .context("server certificate")?;
-    Ok(Arc::new(config))
-}
-
-/// Client of a [`server_config_no_client_auth`] server: verifies the server
-/// against `ca`, presents no certificate.
+/// Client that verifies the server against `ca` and presents no
+/// certificate (the shared cache with bearer tokens).
 pub fn client_config_no_client_auth(ca: &Path) -> Result<Arc<ClientConfig>> {
     let config = ClientConfig::builder_with_provider(provider())
         .with_safe_default_protocol_versions()?
@@ -138,86 +175,23 @@ pub fn accept(config: &Arc<ServerConfig>, sock: TcpStream) -> Result<ServerStrea
 }
 
 /// Creates a farm CA plus certificates under `dir`:
-/// `ca.pem`/`ca.key`, `helper.pem`/`helper.key` and `initiator.pem`/`initiator.key`.
-/// Existing files are never overwritten.
+/// `ca.pem`/`ca.key`, `helper.pem`/`helper.key` and `initiator.pem`/`initiator.key`
+/// (see [`crate::pki::init`]). Existing files are never overwritten.
 pub fn generate(dir: &Path) -> Result<Vec<PathBuf>> {
-    use rcgen::{
-        BasicConstraints, CertificateParams, CertifiedIssuer, DnType, ExtendedKeyUsagePurpose, IsCa, KeyPair,
-        KeyUsagePurpose,
-    };
-
-    fs::create_dir_all(dir).with_context(|| format!("create {}", dir.display()))?;
-    let names = ["ca.pem", "ca.key", "helper.pem", "helper.key", "initiator.pem", "initiator.key"];
-    for n in names {
-        if dir.join(n).exists() {
-            bail!("{} already exists; refusing to overwrite", dir.join(n).display());
-        }
-    }
-
-    let mut ca_params = CertificateParams::new(Vec::<String>::new())?;
-    ca_params.distinguished_name.push(DnType::CommonName, "corefarm CA");
-    ca_params.is_ca = IsCa::Ca(BasicConstraints::Unconstrained);
-    ca_params.key_usages = vec![KeyUsagePurpose::KeyCertSign, KeyUsagePurpose::CrlSign];
-    let ca_key = KeyPair::generate()?;
-    let ca_key_pem = ca_key.serialize_pem();
-    let ca = CertifiedIssuer::self_signed(ca_params, ca_key)?;
-
-    let leaf = |cn: &str, purposes: Vec<ExtendedKeyUsagePurpose>| -> Result<(String, String)> {
-        let mut params = CertificateParams::new(vec![SERVER_NAME.to_string()])?;
-        params.distinguished_name.push(DnType::CommonName, cn);
-        params.key_usages = vec![KeyUsagePurpose::DigitalSignature];
-        params.extended_key_usages = purposes;
-        let key = KeyPair::generate()?;
-        let cert = params.signed_by(&key, &ca)?;
-        Ok((cert.pem(), key.serialize_pem()))
-    };
-    // Helpers serve initiators and are clients of the coordinator; the
-    // coordinator uses the helper certificate as well.
-    let (helper_pem, helper_key) =
-        leaf("corefarm helper", vec![ExtendedKeyUsagePurpose::ServerAuth, ExtendedKeyUsagePurpose::ClientAuth])?;
-    let (init_pem, init_key) = leaf("corefarm initiator", vec![ExtendedKeyUsagePurpose::ClientAuth])?;
-
-    let mut written = Vec::new();
-    for (name, content, secret) in [
-        ("ca.pem", ca.pem(), false),
-        ("ca.key", ca_key_pem, true),
-        ("helper.pem", helper_pem, false),
-        ("helper.key", helper_key, true),
-        ("initiator.pem", init_pem, false),
-        ("initiator.key", init_key, true),
-    ] {
-        let path = dir.join(name);
-        write_private(&path, content.as_bytes(), secret)?;
-        written.push(path);
-    }
-    Ok(written)
+    crate::pki::init(dir, &[], crate::pki::DEFAULT_DAYS)
 }
 
-fn write_private(path: &Path, data: &[u8], secret: bool) -> Result<()> {
-    #[cfg(unix)]
-    {
-        use std::io::Write;
-        use std::os::unix::fs::OpenOptionsExt;
-        let mode = if secret { 0o600 } else { 0o644 };
-        let mut f = fs::OpenOptions::new()
-            .write(true)
-            .create_new(true)
-            .mode(mode)
-            .open(path)
-            .with_context(|| format!("create {}", path.display()))?;
-        f.write_all(data)?;
-    }
-    #[cfg(not(unix))]
-    {
-        let _ = secret;
-        fs::write(path, data).with_context(|| format!("write {}", path.display()))?;
-    }
-    Ok(())
+/// Who the peer of a server connection is, from its certificate:
+/// `alice (initiator)`. `None` without a client certificate.
+pub fn peer_label(conn: &ServerConnection) -> Option<String> {
+    let cert = conn.peer_certificates()?.first()?;
+    crate::pki::info(cert.as_ref()).ok().map(|i| i.label())
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
+    use std::fs;
     use std::io::{Read, Write};
     use std::net::TcpListener;
 
@@ -279,5 +253,60 @@ mod tests {
         assert!(results[1].is_err());
         let _ = fs::remove_dir_all(&good);
         let _ = fs::remove_dir_all(&evil);
+    }
+
+    /// One handshake plus a 4-byte echo against `server`.
+    fn echo(server: &Arc<ServerConfig>, client: &Arc<ClientConfig>) -> (Result<()>, Result<Option<String>>) {
+        let listener = TcpListener::bind("127.0.0.1:0").unwrap();
+        let addr = listener.local_addr().unwrap();
+        let server = Arc::clone(server);
+        let srv = std::thread::spawn(move || {
+            let (sock, _) = listener.accept().unwrap();
+            accept(&server, sock).and_then(|mut s| {
+                let mut buf = [0u8; 4];
+                s.read_exact(&mut buf)?;
+                s.write_all(&buf)?;
+                s.flush()?;
+                Ok(peer_label(&s.conn))
+            })
+        });
+        let c = connect(client, TcpStream::connect(addr).unwrap()).and_then(|mut s| {
+            s.write_all(b"ping")?;
+            s.flush()?;
+            let mut b = [0u8; 4];
+            s.read_exact(&mut b)?;
+            Ok(())
+        });
+        (c, srv.join().unwrap())
+    }
+
+    #[test]
+    fn issued_initiators_and_revocation() {
+        use crate::pki::{self, Leaf, Role};
+        let ca = tmpdir("issue");
+        generate(&ca).unwrap();
+        let leaf = Leaf { role: Role::Initiator, name: "alice".into(), days: 5, sans: Vec::new() };
+        pki::issue(&ca, &leaf, &ca.join("alice")).unwrap();
+        let server = server_config(&TlsFiles::in_dir(&ca, "helper")).unwrap();
+        let alice = client_config(&TlsFiles::in_dir(&ca.join("alice"), "initiator")).unwrap();
+
+        let (c, s) = echo(&server, &alice);
+        c.unwrap();
+        assert_eq!(s.unwrap().as_deref(), Some("alice (initiator)"));
+
+        // Revoked in the CA directory, which is the helper's TLS directory
+        // here: the running server picks the list up.
+        pki::revoke(&ca, "alice").unwrap();
+        let (c, s) = echo(&server, &alice);
+        assert!(c.is_err() && s.is_err(), "revoked certificate must be refused: {c:?} {s:?}");
+        let first = client_config(&TlsFiles::in_dir(&ca, "initiator")).unwrap();
+        assert!(echo(&server, &first).0.is_ok(), "other certificates keep working");
+
+        // Clients refuse a revoked helper.
+        pki::revoke(&ca, "helper").unwrap();
+        let fresh = client_config(&TlsFiles::in_dir(&ca, "initiator")).unwrap();
+        let unchecked = server_config(&TlsFiles::in_dir(&ca, "helper").with_revoked(Some(ca.join("none")))).unwrap();
+        assert!(echo(&unchecked, &fresh).0.is_err());
+        let _ = fs::remove_dir_all(&ca);
     }
 }

@@ -38,10 +38,15 @@ use anyhow::{Context, Result, bail};
 use serde::{Deserialize, Serialize, de::DeserializeOwned};
 
 pub mod chunk;
+pub mod cli;
 pub mod config;
 pub mod failover;
 pub mod gcc;
 pub mod msvc;
+#[cfg(feature = "tls")]
+pub mod pki;
+#[cfg(feature = "tls")]
+pub mod revocation;
 #[cfg(feature = "service")]
 pub mod service;
 #[cfg(feature = "tls")]

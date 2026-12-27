@@ -49,6 +49,7 @@
 //! remote = "https://cache.example.com:7710"
 //! remote_token = "..."
 //! remote_read_only = true
+//! base_dir = ["~/work", "~/sdk-1.0"]   # or one string
 //!
 //! [coordinator]
 //! listen = "0.0.0.0:7690"
@@ -129,6 +130,8 @@ pub struct HelperConfig {
     pub workdir: Option<PathBuf>,
     pub cache_size_mb: Option<u64>,
     pub tls: Option<PathBuf>,
+    /// Revocation list (default: `revoked.txt` in the `tls` directory).
+    pub revoked: Option<PathBuf>,
     pub timeout: Option<u64>,
     pub no_sandbox: Option<bool>,
     /// One coordinator or several, tried in order.
@@ -178,6 +181,11 @@ pub struct CacheConfig {
     /// CA certificate that signed the cache server's certificate (`https`).
     /// Default: `ca.pem` in the `[daemon] tls` directory.
     pub remote_ca: Option<PathBuf>,
+    /// Directories (checkouts, SDKs) whose absolute paths don't matter for
+    /// cache hits: compiles get `-ffile-prefix-map=<dir>=.` and keys are
+    /// computed with the prefix removed, like ccache's `base_dir`.
+    #[serde(deserialize_with = "one_or_many")]
+    pub base_dir: Vec<String>,
 }
 
 #[derive(Deserialize, Debug, Default, Clone, PartialEq)]
@@ -186,6 +194,8 @@ pub struct CoordinatorConfig {
     pub listen: Option<String>,
     pub ui: Option<String>,
     pub tls: Option<PathBuf>,
+    /// Revocation list (default: `revoked.txt` in the `tls` directory).
+    pub revoked: Option<PathBuf>,
     pub state: Option<PathBuf>,
     /// Users and API tokens for the web UI; no file means no login.
     pub users: Option<PathBuf>,

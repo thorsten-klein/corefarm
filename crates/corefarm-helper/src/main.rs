@@ -68,6 +68,8 @@ usage: corefarm-helper [OPTIONS]
   --workdir DIR       scratch space and content cache (default: $TMPDIR/corefarm-helper)
   --cache-size MB     content cache limit (default: 10240)
   --tls DIR           require mutual TLS; uses DIR/ca.pem, DIR/helper.pem, DIR/helper.key
+  --revoked FILE      refuse certificates listed in FILE (default: DIR/revoked.txt from
+                      --tls; re-read when it changes)
   --timeout SECS      max run time of one job (default: 600)
   --no-sandbox        never run Exec jobs (only preprocessed compiles)
   --allow-network     let Exec jobs use the network when their initiator asks for it
@@ -98,6 +100,7 @@ struct Config {
     workdir: PathBuf,
     cache_mb: u64,
     tls: Option<PathBuf>,
+    revoked: Option<PathBuf>,
     timeout: Duration,
     no_sandbox: bool,
     coordinators: Vec<String>,
@@ -126,6 +129,7 @@ fn parse_args(args: Vec<String>) -> Result<Config> {
         workdir: file.workdir.unwrap_or_else(|| std::env::temp_dir().join("corefarm-helper")),
         cache_mb: file.cache_size_mb.unwrap_or(10240),
         tls: file.tls,
+        revoked: file.revoked,
         timeout: Duration::from_secs(file.timeout.unwrap_or(600)),
         no_sandbox: file.no_sandbox.unwrap_or(false),
         coordinators: corefarm_proto::failover::parse_list(&file.coordinator),
@@ -162,6 +166,7 @@ fn parse_args(args: Vec<String>) -> Result<Config> {
             "--workdir" => cfg.workdir = value()?.into(),
             "--cache-size" => cfg.cache_mb = value()?.parse().context("--cache-size")?,
             "--tls" => cfg.tls = Some(value()?.into()),
+            "--revoked" => cfg.revoked = Some(value()?.into()),
             "--timeout" => cfg.timeout = Duration::from_secs(value()?.parse().context("--timeout")?),
             "--no-sandbox" => cfg.no_sandbox = true,
             "--allow-network" => cfg.allow_network = true,
@@ -468,14 +473,23 @@ fn handle_exec(sh: &Shared, peer: &str, conn: &mut dyn Conn, version: u32, job: 
     }
 }
 
+/// The helper's certificate files, with `--revoked` if given.
+fn tls_files(dir: &Path, cfg: &Config) -> corefarm_proto::tls::TlsFiles {
+    corefarm_proto::tls::TlsFiles::in_dir(dir, "helper").with_revoked(cfg.revoked.clone())
+}
+
 fn handle_conn(sh: &Shared, s: TcpStream) -> Result<()> {
     s.set_nodelay(true)?;
-    let peer = s.peer_addr()?.to_string();
+    let mut peer = s.peer_addr()?.to_string();
     let mut conn: Box<dyn Conn> = match &sh.tls {
         Some(cfg) => {
             s.set_read_timeout(Some(Duration::from_secs(10)))?;
             let tls = corefarm_proto::tls::accept(cfg, s).with_context(|| format!("TLS from {peer}"))?;
             tls.sock.set_read_timeout(None)?;
+            // Logs and `status` show who sent a job, not just from where.
+            if let Some(who) = corefarm_proto::tls::peer_label(&tls.conn) {
+                peer = format!("{who} {peer}");
+            }
             Box::new(tls)
         }
         None => Box::new(s),
@@ -600,7 +614,7 @@ fn run(args: Vec<String>) -> Result<()> {
     }
     fs::create_dir_all(&cfg.workdir).with_context(|| format!("create {}", cfg.workdir.display()))?;
     let tls = match &cfg.tls {
-        Some(dir) => Some(corefarm_proto::tls::server_config(&corefarm_proto::tls::TlsFiles::in_dir(dir, "helper"))?),
+        Some(dir) => Some(corefarm_proto::tls::server_config(&tls_files(dir, &cfg))?),
         None => None,
     };
     let (sandbox, netns) = match detect_sandbox(&cfg) {
@@ -643,9 +657,7 @@ fn run(args: Vec<String>) -> Result<()> {
         control::spawn_monitor(Arc::clone(&control));
     } else {
         let tls = match &cfg.tls {
-            Some(dir) => {
-                Some(corefarm_proto::tls::client_config(&corefarm_proto::tls::TlsFiles::in_dir(dir, "helper"))?)
-            }
+            Some(dir) => Some(corefarm_proto::tls::client_config(&tls_files(dir, &cfg))?),
             None => None,
         };
         control::spawn_coordinator(

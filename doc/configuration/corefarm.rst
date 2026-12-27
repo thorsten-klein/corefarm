@@ -3,8 +3,9 @@ corefarm
 
 The client. It has two forms: a **wrapper** around one program, and ``run``,
 which intercepts programs in a whole build. ``corefarm tasks`` runs the
-commands of a task file, ``corefarm cache`` inspects the result cache, and
-``corefarm cache serve`` runs a shared cache server.
+commands of a task file, ``corefarm cache`` inspects the result cache,
+``corefarm cache serve`` runs a shared cache server, and ``corefarm certs``
+manages the farm's certificates.
 
 Wrapper
 -------
@@ -273,8 +274,21 @@ logs one line per request on stderr.
 .. option:: --tls DIR
 
    Serve HTTPS with ``DIR/helper.pem`` and ``DIR/helper.key`` (from
-   ``corefarmd gen-certs``). Clients verify the server against the farm CA
-   and present no certificate.
+   ``corefarm certs``). Clients verify the server against the farm CA. They
+   may present a certificate from that CA instead of a token, see
+   :option:`--cert-access`.
+
+.. option:: --cert-access LEVEL
+
+   What a valid, unrevoked client certificate from the farm CA allows on its
+   own: ``none``, ``read`` or ``write``. Default: ``read``. Tokens work
+   either way.
+
+.. option:: --revoked FILE
+
+   Refuse client certificates listed in ``FILE`` (see
+   :ref:`revoke-certs`). Default: ``revoked.txt`` in the :option:`--tls`
+   directory. Read again whenever it changes.
 
 .. option:: --read-token-file FILE
 
@@ -286,6 +300,55 @@ logs one line per request on stderr.
 
    Tokens that may upload (and download), one per line. Without it, nobody
    can upload.
+
+.. _certs-command:
+
+``certs``
+---------
+
+.. program:: corefarm certs
+
+.. code-block:: text
+
+   corefarm certs init DIR [--san HOST]... [--days N]
+   corefarm certs issue --ca DIR --role initiator|helper --name NAME [--out DIR] [--days N] [--san HOST]...
+   corefarm certs bundle --ca DIR --name NAME [-o OUT] [--coordinator HOST:PORT]... [--helper HOST:PORT[=SLOTS]]...
+                         [--cache URL] [--days N]
+   corefarm certs list DIR
+   corefarm certs revoke --ca DIR NAME|FINGERPRINT
+   corefarm certs show FILE
+
+The farm's certificate authority; see :doc:`../security` for the whole
+lifecycle.
+
+``init``
+   Creates a CA in ``DIR`` plus a first helper and a first initiator
+   certificate. ``corefarmd gen-certs DIR`` does the same.
+``issue``
+   Issues a certificate from the CA in ``--ca``: one per developer, CI
+   runner or helper, each with its own name. Writes ``ca.pem``,
+   ``<role>.pem`` and ``<role>.key`` to ``--out`` (default:
+   ``CA-DIR/NAME``), a directory ready for ``--tls``.
+``bundle``
+   Issues an initiator certificate and packs it with ``ca.pem`` and a
+   ``config.toml`` into a :ref:`join bundle <join-bundle>`.
+``list``
+   Lists the certificates the CA issued: name, role, expiry, fingerprint,
+   status.
+``revoke``
+   Adds all certificates with this name, or the one with this fingerprint,
+   to ``CA-DIR/revoked.txt``.
+``show``
+   Prints name, role, expiry, names and fingerprint of a certificate file.
+
+.. option:: --san HOST
+
+   Extra DNS name or IP address in a helper certificate, for standard HTTPS
+   clients. The name ``corefarm-helper`` is always included. Repeatable.
+
+.. option:: --days N
+
+   Validity in days. Default: 1095.
 
 Options
 -------
@@ -309,7 +372,7 @@ See :doc:`environment`. The important ones:
 * :envvar:`COREFARM_VERBOSE`: explain why jobs run locally,
 * :envvar:`COREFARM_EXEC`, :envvar:`COREFARM_NO_EXEC`: control exec mode,
 * :envvar:`COREFARM_CACHE`, :envvar:`COREFARM_CACHE_DIR`,
-  :envvar:`COREFARM_CACHE_SIZE`: the result cache,
+  :envvar:`COREFARM_CACHE_SIZE`, :envvar:`COREFARM_CACHE_BASEDIR`: the result cache,
 * :envvar:`COREFARM_CACHE_REMOTE`, :envvar:`COREFARM_CACHE_TOKEN`,
   :envvar:`COREFARM_CACHE_REMOTE_READ_ONLY`,
   :envvar:`COREFARM_CACHE_REMOTE_CA`: the shared cache.

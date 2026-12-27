@@ -69,6 +69,13 @@ Options
    certificate directory. Helpers and initiators then connect with their own
    ``--tls`` certificates. See :doc:`../security`.
 
+.. option:: --revoked FILE
+
+   Refuse peers whose certificate is listed in ``FILE`` (see
+   :ref:`revoke-certs`). Default: ``revoked.txt`` in the :option:`--tls`
+   directory; a missing file means nothing is revoked. Read again whenever
+   it changes, so no restart is needed.
+
 .. option:: --state FILE
 
    Where settings made in the UI are kept, so they survive restarts. Default:

@@ -42,6 +42,8 @@ usage: corefarm-coordinator [OPTIONS]
                      login, so keep it on loopback or behind a reverse proxy with authentication
   --users FILE       require a login for the UI and API; users and API tokens are in FILE
   --tls DIR          require mutual TLS on --listen; uses DIR/ca.pem, DIR/helper.pem, DIR/helper.key
+  --revoked FILE     refuse certificates listed in FILE (default: DIR/revoked.txt from --tls;
+                     re-read when it changes)
   --state FILE       where settings made in the UI are kept; history, utilization and audit
                      log are kept next to it (default: ~/.local/state/corefarm/coordinator.json)
   --scale-up CMD     run CMD when demand exceeds the offered slots (see [coordinator] scale_*)
@@ -59,6 +61,7 @@ struct Config {
     listen: String,
     ui: String,
     tls: Option<PathBuf>,
+    revoked: Option<PathBuf>,
     state: PathBuf,
     users: Option<PathBuf>,
     history_jobs: usize,
@@ -88,6 +91,7 @@ fn parse_args(args: Vec<String>) -> Result<Config> {
         listen: file.listen.unwrap_or_else(|| "0.0.0.0:7690".into()),
         ui: file.ui.unwrap_or_else(|| "127.0.0.1:7680".into()),
         tls: file.tls,
+        revoked: file.revoked,
         state: file.state.unwrap_or_else(default_state_file),
         users: file.users,
         history_jobs: file.history_jobs.unwrap_or(state::DEFAULT_HISTORY_JOBS),
@@ -106,6 +110,7 @@ fn parse_args(args: Vec<String>) -> Result<Config> {
             "--listen" => cfg.listen = value()?,
             "--ui" => cfg.ui = value()?,
             "--tls" => cfg.tls = Some(value()?.into()),
+            "--revoked" => cfg.revoked = Some(value()?.into()),
             "--state" => cfg.state = value()?.into(),
             "--users" => cfg.users = Some(value()?.into()),
             "--scale-up" => cfg.scale.up = Some(value()?),
@@ -176,7 +181,14 @@ impl Coordinator {
         // Helpers and initiators talk every few seconds; silence means gone.
         s.set_read_timeout(Some(Duration::from_secs(30)))?;
         let mut conn: Box<dyn Conn> = match &self.tls {
-            Some(cfg) => Box::new(corefarm_proto::tls::accept(cfg, s).with_context(|| format!("TLS from {peer}"))?),
+            Some(cfg) => {
+                let tls = corefarm_proto::tls::accept(cfg, s).with_context(|| format!("TLS from {peer}"))?;
+                // Names are chosen by the peers; the certificate says who it really is.
+                if let Some(who) = corefarm_proto::tls::peer_label(&tls.conn) {
+                    eprintln!("[coordinator] {peer}: certificate {who}");
+                }
+                Box::new(tls)
+            }
             None => Box::new(s),
         };
         match read_frame(&mut conn)? {
@@ -334,7 +346,11 @@ fn hash_password_cmd() -> Result<()> {
 
 /// `corefarm-coordinator gen-token NAME [ROLE]`.
 fn gen_token_cmd(name: Option<String>, role: Option<String>) -> Result<()> {
-    let name = name.context("gen-token needs a name")?;
+    if name.as_deref().is_some_and(corefarm_proto::cli::is_help) {
+        println!("usage: corefarm-coordinator gen-token NAME [admin|viewer]");
+        return Ok(());
+    }
+    let name = corefarm_proto::cli::positional("token name", name.as_deref()).context("gen-token NAME")?.to_owned();
     let role = role.unwrap_or_else(|| "viewer".into());
     if role != "admin" && role != "viewer" {
         bail!("role must be admin or viewer");
@@ -414,7 +430,8 @@ fn run(args: Vec<String>) -> Result<()> {
     let state = State::with_history(persisted, &cfg.state, cfg.history_jobs);
     let mut coord = Coordinator::new(state, cfg.state.clone(), users, cfg.scale.clone());
     if let Some(dir) = &cfg.tls {
-        coord.tls = Some(corefarm_proto::tls::server_config(&corefarm_proto::tls::TlsFiles::in_dir(dir, "helper"))?);
+        let files = corefarm_proto::tls::TlsFiles::in_dir(dir, "helper").with_revoked(cfg.revoked.clone());
+        coord.tls = Some(corefarm_proto::tls::server_config(&files)?);
     }
     let coord = Arc::new(coord);
 

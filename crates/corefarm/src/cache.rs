@@ -29,6 +29,7 @@ use corefarm_proto::{Blob, Digest, digest, digest_hex};
 use serde::{Deserialize, Serialize};
 
 use crate::args::Plan;
+use crate::basedir::BaseDirs;
 
 /// Bumped when the key or entry format changes.
 const FORMAT: &str = "corefarm-cache-1";
@@ -42,6 +43,8 @@ pub struct Settings {
     pub dir: PathBuf,
     pub max_bytes: u64,
     pub remote: Option<RemoteSettings>,
+    /// Checkout and SDK directories whose location doesn't matter for hits.
+    pub base_dirs: BaseDirs,
 }
 
 /// The shared cache server to use besides the local directory.
@@ -52,6 +55,9 @@ pub struct RemoteSettings {
     pub read_only: bool,
     /// CA certificate for `https` URLs.
     pub ca: Option<PathBuf>,
+    /// TLS directory with `initiator.pem`/`initiator.key`: presented to an
+    /// `https` server, where it can stand in for a token.
+    pub identity: Option<PathBuf>,
 }
 
 fn env_nonempty(name: &str) -> Option<String> {
@@ -86,7 +92,8 @@ impl Settings {
             .and_then(|v| v.parse().ok())
             .or(cfg.size_mb)
             .unwrap_or(DEFAULT_SIZE_MB);
-        Some(Settings { dir, max_bytes: mb * 1024 * 1024, remote })
+        let base_dirs = BaseDirs::from_env(&cfg.base_dir);
+        Some(Settings { dir, max_bytes: mb * 1024 * 1024, remote, base_dirs })
     }
 }
 
@@ -100,6 +107,9 @@ fn remote_settings(cfg: &corefarm_proto::config::CacheConfig, tls_dir: Option<&P
             .map(PathBuf::from)
             .or_else(|| cfg.remote_ca.clone())
             .or_else(|| tls_dir.map(|d| d.join("ca.pem"))),
+        identity: tls_dir
+            .filter(|d| d.join("initiator.pem").is_file() && d.join("initiator.key").is_file())
+            .map(Path::to_path_buf),
     })
 }
 
@@ -140,15 +150,23 @@ pub fn cacheable(plan: &Plan) -> bool {
     !plan.remote_args.iter().any(|a| uncacheable(a))
 }
 
-/// Whether debug info will record the working directory.
-fn records_cwd(plan: &Plan) -> bool {
+/// The working directory as debug info records it, for the key: `None`
+/// without debug info or when the user's own prefix maps take care of it.
+/// Inside a base directory it is what the added prefix map leaves of it.
+fn cwd_in_key(plan: &Plan, cwd: &Path, bases: &BaseDirs) -> Option<String> {
     let debug = plan.remote_args.iter().any(|a| a.starts_with("-g") && a != "-g0");
-    let mapped = plan.remote_args.iter().any(|a| {
+    if !debug {
+        return None;
+    }
+    if let Some(mapped) = bases.mapped_cwd(cwd) {
+        return Some(mapped);
+    }
+    let mapped = plan.remote_args.iter().filter(|a| !bases.is_added_flag(a)).any(|a| {
         a.starts_with("-fdebug-prefix-map=")
             || a.starts_with("-ffile-prefix-map=")
             || a.starts_with("-fdebug-compilation-dir")
     });
-    debug && !mapped
+    (!mapped).then(|| cwd.to_string_lossy().into_owned())
 }
 
 /// Identity of a compiler: its binary and what it says about itself.
@@ -167,8 +185,17 @@ pub fn compiler_id(compiler: &Path, target_args: &[String]) -> Result<Digest> {
     Ok(*h.finalize().as_bytes())
 }
 
-/// The cache key of a compile.
+/// The cache key of a compile without base directories.
+#[cfg(test)]
 pub fn key(compiler_id: &Digest, plan: &Plan, cwd: &Path, preprocessed: &[u8]) -> Digest {
+    key_with(compiler_id, plan, cwd, preprocessed, &BaseDirs::default())
+}
+
+/// The cache key of a compile. With base directories, their prefixes are
+/// replaced by `.` in the options, the working directory and the line
+/// markers, as the added `-ffile-prefix-map` does in the object (see
+/// `basedir.rs`).
+pub fn key_with(compiler_id: &Digest, plan: &Plan, cwd: &Path, preprocessed: &[u8], bases: &BaseDirs) -> Digest {
     let mut h = blake3::Hasher::new();
     let mut field = |name: &str, value: &[u8]| {
         // Length-prefixed, so fields can't run into each other.
@@ -180,12 +207,12 @@ pub fn key(compiler_id: &Digest, plan: &Plan, cwd: &Path, preprocessed: &[u8]) -
     field("compiler", compiler_id);
     field("lang", format!("{:?}", plan.lang).as_bytes());
     for a in &plan.remote_args {
-        field("arg", a.as_bytes());
+        field("arg", bases.strip_arg(a).as_bytes());
     }
-    if records_cwd(plan) {
-        field("cwd", cwd.to_string_lossy().as_bytes());
+    if let Some(cwd) = cwd_in_key(plan, cwd, bases) {
+        field("cwd", cwd.as_bytes());
     }
-    field("preprocessed", &digest(preprocessed));
+    field("preprocessed", &digest(&bases.normalize_preprocessed(preprocessed)));
     *h.finalize().as_bytes()
 }
 
@@ -425,6 +452,33 @@ mod tests {
         assert_eq!(key(&id, &g0, x, b"i"), key(&id, &g0, y, b"i"));
     }
 
+    #[cfg(unix)] // Unix paths, see basedir.rs
+    #[test]
+    fn base_dirs_make_checkouts_interchangeable() {
+        let id = [1u8; 32];
+        let compile = |ws: &str| {
+            let bases = BaseDirs::new(&[ws.to_string()]);
+            let mut args = v(&["-g", "-O2", &format!("-I{ws}/inc"), "-c", &format!("{ws}/src/a.c")]);
+            args.extend(bases.compiler_flags());
+            let plan = analyze("gcc", &args).unwrap();
+            let pre = format!("# 1 \"{ws}/src/a.c\"\n# 1 \"{ws}/build//\"\nint x;\n");
+            let cwd = PathBuf::from(format!("{ws}/build"));
+            (key_with(&id, &plan, &cwd, pre.as_bytes(), &bases), key(&id, &plan, &cwd, pre.as_bytes()))
+        };
+        let (alice, alice_plain) = compile("/home/alice/ws");
+        let (ci, ci_plain) = compile("/ci/builds/42/ws");
+        assert_eq!(alice, ci, "same sources, different checkout: same key");
+        assert_ne!(alice_plain, ci_plain, "without base directories the paths count");
+
+        // A different build directory changes the recorded working directory.
+        let bases = BaseDirs::new(&["/w".to_string()]);
+        let mut args = v(&["-g", "-c", "/w/a.c"]);
+        args.extend(bases.compiler_flags());
+        let plan = analyze("gcc", &args).unwrap();
+        let k = |cwd: &str| key_with(&id, &plan, Path::new(cwd), b"i", &bases);
+        assert_ne!(k("/w/build"), k("/w/build2"));
+    }
+
     #[test]
     fn coverage_and_split_dwarf_are_not_cached() {
         for flags in [["--coverage"], ["-fprofile-generate"], ["-gsplit-dwarf"], ["-frecord-gcc-switches"]] {
@@ -448,7 +502,8 @@ mod tests {
     #[test]
     fn store_lookup_evict() {
         let dir = tmp("store");
-        let cache = Cache::new(Settings { dir: dir.clone(), max_bytes: 1 << 20, remote: None });
+        let cache =
+            Cache::new(Settings { dir: dir.clone(), max_bytes: 1 << 20, remote: None, base_dirs: BaseDirs::default() });
         let entry = Entry { object: Blob::pack(&[7u8; 1000]), stdout: b"o".to_vec(), stderr: b"warning".to_vec() };
         let k = digest(b"k1");
         assert!(cache.get(&k).is_none());
@@ -462,7 +517,8 @@ mod tests {
         assert_eq!(cache.stats().0, 0);
 
         // Eviction keeps the most recently used entries.
-        let small = Cache::new(Settings { dir: dir.clone(), max_bytes: 5000, remote: None });
+        let small =
+            Cache::new(Settings { dir: dir.clone(), max_bytes: 5000, remote: None, base_dirs: BaseDirs::default() });
         let big = Entry { object: Blob { raw_len: 2000, compressed: false, data: vec![1; 2000] }, ..entry };
         for i in 0..4u8 {
             let k = digest(&[i]);

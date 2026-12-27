@@ -14,6 +14,7 @@ use std::sync::Arc;
 use std::time::{Duration, SystemTime};
 
 use anyhow::{Context, Result, bail};
+use corefarm_proto::tls::TlsFiles;
 use corefarm_proto::{Conn, Digest, digest_hex};
 
 use crate::cache::RemoteSettings;
@@ -74,7 +75,14 @@ impl Remote {
         let url = parse_url(&s.url)?;
         let tls = if url.https {
             let ca = s.ca.as_deref().context("https cache server needs a CA certificate (COREFARM_CACHE_REMOTE_CA)")?;
-            Some(corefarm_proto::tls::client_config_no_client_auth(ca)?)
+            Some(match &s.identity {
+                Some(dir) => {
+                    let files =
+                        corefarm_proto::tls::TlsFiles { ca: ca.to_owned(), ..TlsFiles::in_dir(dir, "initiator") };
+                    corefarm_proto::tls::client_config(&files)?
+                }
+                None => corefarm_proto::tls::client_config_no_client_auth(ca)?,
+            })
         } else {
             None
         };
@@ -211,7 +219,7 @@ mod tests {
     }
 
     fn settings(url: &str, read_only: bool) -> RemoteSettings {
-        RemoteSettings { url: url.into(), token: None, read_only, ca: None }
+        RemoteSettings { url: url.into(), token: None, read_only, ca: None, identity: None }
     }
 
     #[test]

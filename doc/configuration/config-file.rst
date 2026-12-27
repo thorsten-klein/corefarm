@@ -249,6 +249,9 @@ Reference
    * - ``tls``
      - path
      - :option:`corefarm-helper --tls`
+   * - ``revoked``
+     - path
+     - :option:`corefarm-helper --revoked`
    * - ``timeout``
      - integer (seconds)
      - :option:`corefarm-helper --timeout`
@@ -326,6 +329,11 @@ Reference
      - path
      - :envvar:`COREFARM_CACHE_REMOTE_CA`. Default: ``ca.pem`` in the
        ``[daemon] tls`` directory.
+   * - ``base_dir``
+     - string or list of paths
+     - :envvar:`COREFARM_CACHE_BASEDIR`: checkouts and SDKs whose absolute
+       location shouldn't matter for hits (``["~/ws", "~/sdk-1.0"]``), see
+       :ref:`base-dir`. Default: none.
 
 ``[coordinator]``
 ~~~~~~~~~~~~~~~~~
@@ -346,6 +354,9 @@ Reference
    * - ``tls``
      - path
      - :option:`corefarm-coordinator --tls`
+   * - ``revoked``
+     - path
+     - :option:`corefarm-coordinator --revoked`
    * - ``state``
      - path
      - :option:`corefarm-coordinator --state`

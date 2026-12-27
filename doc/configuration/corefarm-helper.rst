@@ -50,6 +50,13 @@ Options
    ``DIR/helper.key``. Plain connections are refused. The same certificate is
    used to connect to the coordinator. See :doc:`../security`.
 
+.. option:: --revoked FILE
+
+   Refuse peers whose certificate is listed in ``FILE`` (see
+   :ref:`revoke-certs`). Default: ``revoked.txt`` in the :option:`--tls`
+   directory; a missing file means nothing is revoked. Read again whenever
+   it changes, so no restart is needed.
+
 .. option:: --timeout SECS
 
    Longest run time of one job. Longer jobs are killed. Default: 600.
