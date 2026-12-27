@@ -17,9 +17,13 @@
 //! priority = 1
 //! exports = ["/home/me/sdk"]
 //! tls = "/home/me/.config/corefarm/tls"
-//! timeout = 600
+//! timeout = 300
 //! allow_network = false
 //! remote_tools = ["glslc", "protoc"]
+//! speculate = true
+//! straggler_secs = 30
+//! stall_timeout = 10
+//! retry_failed_locally = true
 //!
 //! [helper]
 //! listen = "0.0.0.0:7700"
@@ -81,6 +85,18 @@ pub struct DaemonConfig {
     /// intercepts and may send to helpers in exec mode. Everything else runs
     /// locally.
     pub remote_tools: Vec<String>,
+    /// Start a late remote job locally as well and keep the first result
+    /// (default: on).
+    pub speculate: Option<bool>,
+    /// A remote job is late after `max(straggler_secs, 4 x median)` of
+    /// comparable recent jobs (default: 30).
+    pub straggler_secs: Option<u64>,
+    /// Seconds without a heartbeat after which a helper counts as stopped
+    /// (default: 10).
+    pub stall_timeout: Option<u64>,
+    /// Run a job that failed remotely once more locally, and report the
+    /// local result (default: on).
+    pub retry_failed_locally: Option<bool>,
 }
 
 #[derive(Deserialize, Debug, Default, Clone, PartialEq)]
@@ -293,6 +309,18 @@ mod tests {
         // Typos are errors, not silently ignored settings.
         assert!(Config::parse("[daemon]\nlocal_slot = 3\n").is_err());
         assert!(Config::parse("[deamon]\n").is_err());
+    }
+
+    #[test]
+    fn robustness_options() {
+        let c = Config::parse(
+            "[daemon]\nspeculate = false\nstraggler_secs = 5\nstall_timeout = 3\nretry_failed_locally = false\n",
+        )
+        .unwrap();
+        assert_eq!(c.daemon.speculate, Some(false));
+        assert_eq!(c.daemon.straggler_secs, Some(5));
+        assert_eq!(c.daemon.stall_timeout, Some(3));
+        assert_eq!(c.daemon.retry_failed_locally, Some(false));
     }
 
     #[test]

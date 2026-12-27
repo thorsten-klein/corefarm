@@ -233,17 +233,53 @@ corefarm prefers a correct local build over a fast broken one. A job falls
 back to local execution when:
 
 * ``corefarmd`` isn't running (silent, unless ``COREFARM_VERBOSE`` is set),
-* the helper is unreachable, rejects the job (for example because it paused)
-  or times out (``--timeout``),
+* the helper is unreachable, rejects the job (for example because it paused),
+  stops sending heartbeats, or doesn't deliver within ``--timeout``,
 * the job used an existing file that isn't exported, or wrote outside the
   project (exec mode),
-* an argument points into a directory that is private to the sandbox, such as
-  ``-o /tmp/x.o``.
+* an argument names a path in a directory that is private to each machine
+  (``/tmp``, ``/dev/shm``) outside the project, such as ``-o /tmp/x.o`` or a
+  source file in another ``/tmp`` directory (exec mode),
+* the job failed remotely (see *local retry* below).
 
-Compile *errors* are not a fallback reason: the helper's diagnostics and exit
-code are passed through, just as a local compiler would report them. MSVC
-compiles are the exception: they are compiled again locally after a remote
-error (see above).
+.. _never-waiting:
+
+Never waiting on a helper
+~~~~~~~~~~~~~~~~~~~~~~~~~
+
+A helper that stops (crashed, suspended, network gone) must not hold up the
+build:
+
+* **Heartbeats.** While a job waits or runs, the helper sends a heartbeat
+  every 2 seconds. If ``corefarmd`` hears nothing for ``stall_timeout``
+  (default 10 s), the helper is marked down and its jobs run locally.
+* **Speculation.** A remote job that is *late* is started locally as well,
+  and whichever result comes first is used. A job is late when its helper is
+  no longer offered by the coordinator or was marked down, or when it runs
+  longer than ``max(straggler_secs, 4 × median)`` of recent jobs of the same
+  kind (same mode and program; ``2 × straggler_secs`` until there are a few).
+  ``straggler_secs`` defaults to 30. If the local run finishes first, the
+  remote attempt is cancelled and its result is never applied. If the remote
+  result comes first, the local run is killed, together with everything it
+  started, before the remote outputs are written. Only the winner's output
+  reaches the terminal. The local twin doesn't take a local slot, so a few
+  late jobs briefly use one CPU more each.
+* **Timeout.** ``timeout`` (default 300 s) caps a remote attempt as a last
+  resort.
+
+Local retry
+~~~~~~~~~~~
+
+A job that exits with an error on a helper runs once more locally, and only
+the local run's output and exit code count. A problem only the helper has
+(a missing file in its sandbox, a broken toolchain) therefore never fails the
+build, and real compile errors are reported exactly as a local compiler
+reports them, at the cost of compiling a failing file twice. These count as
+fallbacks with the reason ``remote failed, local retry``. Switch it off with
+``retry_failed_locally = false`` in ``[daemon]``,
+:option:`corefarmd --no-local-retry` or ``COREFARM_RETRY_FAILED_LOCALLY=0``
+in ``corefarmd``'s environment. MSVC compiles always get a local retry (see
+above).
 
 .. _project-root:
 

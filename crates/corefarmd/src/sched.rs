@@ -185,6 +185,20 @@ impl Scheduler {
         self.state.lock().unwrap().helpers[i].down_until = Some(Instant::now() + HELPER_DOWN_FOR);
     }
 
+    /// Why jobs running on helper `i` might not finish: the coordinator no
+    /// longer offers it, or it was marked down (another job on it failed).
+    pub fn trouble(&self, i: usize) -> Option<&'static str> {
+        let st = self.state.lock().unwrap();
+        let h = &st.helpers[i];
+        if h.retired {
+            Some("no longer offered by the coordinator")
+        } else if h.down_until.is_some_and(|t| t > Instant::now()) {
+            Some("marked down")
+        } else {
+            None
+        }
+    }
+
     pub fn set_info(&self, i: usize, info: HelperInfo) {
         let mut st = self.state.lock().unwrap();
         st.helpers[i].info = Some(info);
@@ -437,6 +451,18 @@ mod tests {
         s.sync_coordinator(&[], None);
         assert_eq!(s.acquire(BOTH), Slot::Unmetered);
         assert!(!s.needs_probe(0), "coordinator helpers are never probed");
+    }
+
+    #[test]
+    fn trouble_names_dropped_and_down_helpers() {
+        let s = Scheduler::new(0, vec![helper(1, Some(info(true, linux())))], linux());
+        s.sync_coordinator(&[entry("c:1", 1)], None);
+        assert_eq!(s.trouble(0), None);
+        assert_eq!(s.trouble(1), None);
+        s.mark_down(0);
+        assert_eq!(s.trouble(0), Some("marked down"));
+        s.sync_coordinator(&[], None);
+        assert_eq!(s.trouble(1), Some("no longer offered by the coordinator"));
     }
 
     #[test]

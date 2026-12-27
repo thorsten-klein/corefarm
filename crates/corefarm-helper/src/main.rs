@@ -46,7 +46,7 @@ use std::time::{Duration, Instant};
 
 use anyhow::{Context, Result, bail};
 use corefarm_proto::{
-    CompileJob, CompileResult, Conn, ExecEvent, HelperInfo, HelperReply, HelperRequest, PAUSED_PREFIX,
+    CompileJob, CompileResult, Conn, ExecEvent, HEARTBEAT, HelperInfo, HelperReply, HelperRequest, PAUSED_PREFIX,
     PROTOCOL_VERSION, Platform, compiler_basename, exit_code, is_compiler_name as is_allowed_compiler,
     normalize_triple, read_frame, write_frame,
 };
@@ -423,11 +423,31 @@ fn handle_conn(sh: &Shared, s: TcpStream) -> Result<()> {
             write_frame(&mut conn, &HelperReply::Hello(info))
         }
         HelperRequest::Compile { version, job } => {
-            let reply = handle_compile(sh, &peer, version, job);
+            let reply = with_heartbeats(&mut *conn, || handle_compile(sh, &peer, version, job));
             write_frame(&mut conn, &reply)
         }
         HelperRequest::Exec { version, job } => handle_exec(sh, &peer, &mut *conn, version, job),
     }
+}
+
+/// Runs `work` while telling `corefarmd` every [`HEARTBEAT`] that the job is
+/// still alive (waiting for a slot or compiling), so a stopped or cut-off
+/// helper is noticed in seconds. Once a heartbeat can't be sent, the
+/// initiator is gone; the job still finishes, but quietly.
+fn with_heartbeats<T: Send>(conn: &mut dyn Conn, work: impl FnOnce() -> T + Send) -> T {
+    thread::scope(|s| {
+        let (done_tx, done_rx) = std::sync::mpsc::channel::<()>();
+        let job = s.spawn(move || {
+            let r = work();
+            let _ = done_tx.send(());
+            r
+        });
+        let mut connected = true;
+        while let Err(std::sync::mpsc::RecvTimeoutError::Timeout) = done_rx.recv_timeout(HEARTBEAT) {
+            connected = connected && write_frame(&mut *conn, &HelperReply::Working).is_ok();
+        }
+        job.join().unwrap_or_else(|p| std::panic::resume_unwind(p))
+    })
 }
 
 /// What the sandbox can do on this machine.

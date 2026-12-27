@@ -11,15 +11,22 @@
 //!                       | RunRemote(mode)
 //! stub      -> corefarmd  Compile(job) | Exec(job) (matching mode)
 //! corefarmd -> stub       Done(result) | ExecDone(result) | Fallback(reason)
+//!                       | Speculate(reason), then one of the above later: the
+//!                         stub also starts the job locally and keeps whichever
+//!                         result comes first (it sends LocalDone if local won)
 //!
 //! corefarmd -> helper     Hello{version}                       -> HelperReply::Hello(info)
-//! corefarmd -> helper     Compile{version, job}                -> HelperReply::Done | Rejected
+//! corefarmd -> helper     Compile{version, job}                -> HelperReply::Working (repeated)
+//!                                                                 then Done | Rejected
 //! corefarmd -> helper     Exec{version, job}
 //! helper    -> corefarmd  ExecEvent::Fs(req)  ... corefarmd -> helper FsReply   (repeated)
+//!                       | ExecEvent::Working                   (repeated)
 //! helper    -> corefarmd  ExecEvent::Done(result) | Rejected(reason)
 //! ```
 //!
-//! One helper request per TCP connection.
+//! One helper request per TCP connection. While a job runs, the helper sends
+//! `Working` at least every [`HEARTBEAT`], so `corefarmd` notices a stopped
+//! or unreachable helper within seconds instead of waiting for the job timeout.
 
 use std::io::{Read, Write};
 use std::process::ExitStatus;
@@ -41,7 +48,10 @@ pub mod tls;
 pub const PAUSED_PREFIX: &str = "paused: ";
 
 /// Bumped on any incompatible change to the helper protocol.
-pub const PROTOCOL_VERSION: u32 = 4;
+pub const PROTOCOL_VERSION: u32 = 5;
+
+/// How often a helper says it is still working on a job (protocol 5).
+pub const HEARTBEAT: std::time::Duration = std::time::Duration::from_secs(2);
 
 /// Upper bound for a single frame. Protects against garbage length headers.
 const MAX_FRAME: usize = 1 << 30;
@@ -325,6 +335,8 @@ pub enum ExecEvent {
     Fs(FsRequest),
     Done(ExecResult),
     Rejected(String),
+    /// Heartbeat: the job is still running (protocol 5).
+    Working,
 }
 
 // ---------------------------------------------------------------------------
@@ -365,6 +377,10 @@ pub enum DaemonMsg {
     Done(CompileResult),
     ExecDone(ExecResult),
     Fallback(String),
+    /// The remote job is late (slow or vanished helper): start it locally as
+    /// well and use whichever result comes first. The remote result, or a
+    /// `Fallback`, may still follow.
+    Speculate(String),
 }
 
 /// Messages from `corefarmd` to `corefarm-helper`. One request per TCP connection.
@@ -383,6 +399,8 @@ pub enum HelperReply {
     /// The helper refused or could not run the job; the initiator should compile locally.
     Rejected(String),
     Hello(HelperInfo),
+    /// Heartbeat while a compile job waits or runs (protocol 5).
+    Working,
 }
 
 // ---------------------------------------------------------------------------

@@ -59,8 +59,35 @@ Options
 
 .. option:: --timeout SECS
 
-   Longest time to wait for one remote job. After that, the job runs
-   locally. Default: 600.
+   Longest time one remote attempt may take. After that, it is abandoned and
+   the job runs locally. Default: 300. Late jobs usually run locally long
+   before that (see :option:`--straggler-secs`).
+
+.. option:: --stall-timeout SECS
+
+   Helpers send a heartbeat every 2 seconds while a job waits or runs. A
+   helper that sends nothing for SECS counts as stopped: it is marked down and
+   its jobs run locally. Default: 10, at least 3.
+
+.. option:: --straggler-secs N
+
+   Start a remote job locally as well once it runs longer than
+   ``max(N, 4 × median)`` of recent comparable jobs (``2 × N`` until there are
+   a few), or as soon as its helper is dropped by the coordinator or marked
+   down. The first result wins. Default: 30. See
+   :ref:`concepts <never-waiting>`.
+
+.. option:: --no-speculate
+
+   Never start late remote jobs locally as well; wait for the helper until
+   the heartbeat or :option:`--timeout` gives up. Also
+   ``COREFARM_SPECULATE=0`` or ``[daemon] speculate = false``.
+
+.. option:: --no-local-retry
+
+   Pass remote failures through as they are instead of running the job once
+   more locally. Also ``COREFARM_RETRY_FAILED_LOCALLY=0`` or
+   ``[daemon] retry_failed_locally = false``.
 
 .. option:: --coordinator ADDR[,ADDR...]
 

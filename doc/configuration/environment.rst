@@ -105,6 +105,17 @@ Environment variables
    Used by ``corefarm`` when it runs as ``clang-cl.exe``. The real
    ``clang-cl``. Default: as for :envvar:`COREFARM_CL`.
 
+.. envvar:: COREFARM_RETRY_FAILED_LOCALLY
+
+   Used by ``corefarmd``. ``0`` passes remote failures through instead of
+   running the job once more locally; ``1`` turns the retry back on.
+   Overrides ``[daemon] retry_failed_locally``.
+
+.. envvar:: COREFARM_SPECULATE
+
+   Used by ``corefarmd``. ``0`` never starts late remote jobs locally as
+   well. Overrides ``[daemon] speculate``.
+
 .. envvar:: COREFARM_SUMMARY
 
    Used by ``corefarm run``. Set to ``0`` to skip the build summary printed
