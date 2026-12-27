@@ -13,6 +13,13 @@ Environment variables
    Used by ``corefarm``. When set, the wrapper prints why a job runs locally
    (no daemon, fallback reason) on stderr.
 
+.. envvar:: COREFARM_AUTOSTART
+
+   Used by ``corefarm``. ``0`` (or ``false``, ``no``, ``off``): don't start
+   ``corefarmd`` in the background when it isn't running; any other value: do,
+   even if ``[daemon] autostart = false``. Default: on. See
+   :doc:`doctor`.
+
 .. envvar:: COREFARM_EXEC
 
    Used by ``corefarm``. Extra programs (by name, separated by ``:`` or
@@ -181,6 +188,15 @@ These are set by corefarm itself. Don't set them by hand.
 ``COREFARM_SUMMARY_FILE``
    Where the wrappers of one ``corefarm run`` record their jobs for the
    build summary.
+
+.. envvar:: COREFARM_BUILD
+
+   Set by ``corefarm run`` and ``corefarm tasks``: the build's label (id,
+   project, directory, command), passed with each job to the coordinator.
+
+``COREFARM_DOCTOR_TRACE``
+   Set by ``corefarm doctor`` for a build it traces: the file the wrappers
+   record their command lines in; they then run the program locally.
 
 Autoscale commands
 ------------------
