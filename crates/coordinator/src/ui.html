@@ -166,7 +166,7 @@ function renderBuilds(builds) {
     <th class="num">Remote</th><th class="num">Local</th><th class="num">Cached</th><th class="num">Fallback</th>
     <th class="num">Job time</th><th class="num">Served</th></tr>` + builds.slice(0, 30).map((b) => `<tr>
       <td class="muted">${b.id}</td><td>${esc(b.initiator)}</td><td>${fmtTime(b.started)}</td>
-      <td class="num">${fmtDur((b.last - b.started) * 1000)}</td>
+      <td class="num">${b.last > b.started ? fmtDur((b.last - b.started) * 1000) : "&lt; 1 s"}</td>
       <td class="num">${b.remote}</td><td class="num">${b.local}</td><td class="num">${b.cached}</td>
       <td class="num">${b.fallback ? `<span class="pill warn">${b.fallback}</span>` : 0}</td>
       <td class="num">${fmtDur(b.job_millis)}</td><td class="num">${fmtBytes(b.served_bytes)}</td></tr>`).join("");
