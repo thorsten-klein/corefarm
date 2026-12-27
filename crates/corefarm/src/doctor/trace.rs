@@ -348,6 +348,7 @@ fn is_compile(inv: &Invocation) -> bool {
 mod tests {
     use super::*;
 
+    #[cfg(unix)] // Unix paths
     #[test]
     fn line_markers() {
         let text = "# 1 \"src/a.c\"\n# 1 \"<built-in>\"\n#line 3 \"/usr/include/stdio.h\" 2 3\n\
