@@ -18,20 +18,24 @@ Mutual TLS
 
 With TLS, helpers, initiators and the coordinator authenticate each other
 with certificates issued by your own *farm CA*, and all traffic is encrypted.
+``corefarm certs`` manages that CA: one certificate per person, CI runner or
+helper, join bundles for newcomers, and revocation.
 
-1. Create the CA and certificates once, on any machine:
+1. Create the CA once, on a machine you trust:
 
    .. code-block:: console
 
-      $ corefarmd gen-certs ~/corefarm-tls
-      $ ls ~/corefarm-tls
-      ca.key  ca.pem  helper.key  helper.pem  initiator.key  initiator.pem
+      $ corefarm certs init ~/corefarm-ca
+      $ ls ~/corefarm-ca
+      ca.key  ca.pem  helper.key  helper.pem  initiator.key  initiator.pem  issued
 
-   ``gen-certs`` refuses to overwrite existing files. Keys are created with
-   mode ``0600``.
+   ``init`` (also available as ``corefarmd gen-certs DIR``) creates the CA
+   plus a first helper certificate (name ``helper``) and a first initiator
+   certificate (name ``initiator``). It refuses to overwrite existing files,
+   and keys are created with mode ``0600``. Keep ``ca.key`` in a safe place,
+   off the helpers: whoever has it can issue certificates the farm trusts.
 
-2. Copy files to each machine. Keep ``ca.key`` in a safe place, off the
-   helpers; it's only needed to issue more certificates.
+2. Copy files to each machine:
 
    .. list-table::
       :header-rows: 1
@@ -40,10 +44,11 @@ with certificates issued by your own *farm CA*, and all traffic is encrypted.
         - Needs
       * - helpers
         - ``ca.pem``, ``helper.pem``, ``helper.key``
-      * - initiators
-        - ``ca.pem``, ``initiator.pem``, ``initiator.key``
-      * - coordinator
+      * - coordinator, HTTPS cache server
         - ``ca.pem``, ``helper.pem``, ``helper.key``
+      * - initiators
+        - ``ca.pem``, ``initiator.pem``, ``initiator.key``: better one
+          certificate per person, see :ref:`issue-certs`
 
 3. Start everything with ``--tls DIR``:
 
@@ -54,17 +59,169 @@ with certificates issued by your own *farm CA*, and all traffic is encrypted.
       $ corefarm-coordinator --tls /etc/corefarm/tls     # if you use one
 
 A helper started with ``--tls`` only accepts TLS connections whose client
-certificate was issued by the same CA. A daemon started with ``--tls`` only
-talks to helpers presenting a certificate from that CA. A daemon without
-``--tls`` cannot use a TLS helper; its jobs fall back to local.
+certificate was issued by the same CA and is not revoked. A daemon started
+with ``--tls`` only talks to helpers presenting a certificate from that CA. A
+daemon without ``--tls`` cannot use a TLS helper; its jobs fall back to local.
 
-Certificates are tied to the CA, not to host names, so the same
-``helper.pem`` works on every helper.
+Helper certificates always carry the name ``corefarm-helper``, which corefarm
+clients verify instead of the address, so the same ``helper.pem`` works on
+every helper, under any host name or IP address.
 
 The coordinator works the same way: with ``--tls`` it presents the helper
 certificate and only accepts helpers and initiators with a certificate from
 the farm CA. Helpers and daemons use their own ``--tls`` directory for the
 coordinator connection too, so either the whole farm uses TLS or none of it.
+
+.. _issue-certs:
+
+One certificate per person, CI runner and helper
+~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~
+
+Sharing the first ``initiator.pem`` works, but then nobody can tell who sent a
+job, and one leaked key means replacing it everywhere. Issue a certificate
+per user instead; each has its own name (CN):
+
+.. code-block:: console
+
+   $ corefarm certs issue --ca ~/corefarm-ca --role initiator --name alice
+   wrote /home/me/corefarm-ca/alice/ca.pem
+   wrote /home/me/corefarm-ca/alice/initiator.pem
+   wrote /home/me/corefarm-ca/alice/initiator.key
+   name:        alice
+   role:        initiator
+   expires:     2029-12-27 (1095 days)
+   fingerprint: 3f9c...
+
+The output directory (``--out DIR``, default ``CA-DIR/NAME``) is a complete
+TLS directory for ``corefarmd --tls``. Helpers log who sent each job, and
+the coordinator logs the certificate of every helper and initiator that
+connects:
+
+.. code-block:: text
+
+   [corefarm-helper] alice (initiator) 10.0.0.23:51234 compile src/a.c exit=0 412ms
+   [coordinator] 10.0.0.23:40112: certificate alice (initiator)
+
+Helpers can get their own certificates too (``--role helper --name
+buildbox1``). Helper certificates may list extra DNS names and IP addresses
+with ``--san``, so standard HTTPS clients such as ``curl`` or a browser accept
+the cache server or coordinator under its real name:
+
+.. code-block:: console
+
+   $ corefarm certs issue --ca ~/corefarm-ca --role helper --name cache \
+         --san cache.example.com --san 10.0.0.5
+   $ curl --cacert ~/corefarm-ca/ca.pem https://cache.example.com:7710/health
+   ok
+
+``--days N`` sets the validity (default: 1095 days; the CA itself is valid
+for ten years). ``corefarm certs show FILE`` prints name, role, expiry, names
+and fingerprint of any certificate.
+
+.. _join-bundle:
+
+Join bundles
+~~~~~~~~~~~~
+
+A *join bundle* is everything a new colleague or a CI pipeline needs, in one
+file: their own initiator certificate, the CA certificate and a ready
+configuration.
+
+.. code-block:: console
+
+   $ corefarm certs bundle --ca ~/corefarm-ca --name bob \
+         --coordinator coord.example.com:7690 --cache https://cache.example.com:7710
+   wrote bob.tar (certificate "bob", expires 2029-12-27)
+
+Options: ``-o OUT`` (default ``NAME.tar``; a name not ending in ``.tar``
+makes a directory instead), ``--coordinator HOST:PORT`` and ``--helper
+HOST:PORT[=SLOTS]`` (repeatable), ``--cache URL`` and ``--days N``. The
+bundle contains a private key: hand it over like a password.
+
+Layout (files at the root of the archive):
+
+.. list-table::
+   :header-rows: 1
+   :widths: 25 75
+
+   * - File
+     - Content
+   * - ``ca.pem``
+     - the farm CA certificate
+   * - ``initiator.pem``
+     - the certificate issued for ``NAME``
+   * - ``initiator.key``
+     - its private key (mode ``0600`` in the archive)
+   * - ``config.toml``
+     - a :doc:`configuration file <configuration/config-file>` with
+       ``[daemon] tls = "~/.config/corefarm/tls"`` and, as given,
+       ``coordinator``, ``helpers`` and ``[cache] remote``
+
+``corefarm init --join bob.tar`` installs a bundle: the three PEM files go
+to ``~/.config/corefarm/tls`` and ``config.toml`` to
+``~/.config/corefarm/config.toml``, with ``tls`` pointing at the directory
+actually used. By hand:
+
+.. code-block:: console
+
+   $ mkdir -p -m 700 ~/.config/corefarm/tls
+   $ tar -xf bob.tar -C ~/.config/corefarm/tls ca.pem initiator.pem initiator.key
+   $ tar -xOf bob.tar config.toml > ~/.config/corefarm/config.toml
+
+.. _revoke-certs:
+
+Listing and revoking certificates
+~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~
+
+The CA keeps a copy of every certificate it issues in ``CA-DIR/issued``:
+
+.. code-block:: console
+
+   $ corefarm certs list ~/corefarm-ca
+   NAME                     ROLE       EXPIRES     FINGERPRINT        SERIAL               STATUS
+   alice                    initiator  2029-12-27  3f9c0a1b2c3d4e5f   5a1f...              valid
+   bob                      initiator  2029-12-27  77e1d2c3b4a59687   4c2e...              valid
+   helper                   helper     2029-12-27  0b8a7c6d5e4f3a2b   6d90...              valid
+   initiator                initiator  2029-12-27  c1d2e3f4a5b6c7d8   41aa...              valid
+
+When a laptop is lost or someone leaves, revoke their certificates:
+
+.. code-block:: console
+
+   $ corefarm certs revoke --ca ~/corefarm-ca bob
+
+This revokes every certificate named ``bob`` (or, given a fingerprint or its
+first 8+ hex digits, just that one) by appending its SHA-256 fingerprint to
+``CA-DIR/revoked.txt``. Copy that file into the TLS directory of every
+helper, coordinator and HTTPS cache server, or point their ``--revoked FILE``
+option (``revoked`` key in the config file) at a shared copy. Servers read
+the file again whenever it changes, so the revocation takes effect with the
+next connection, without a restart: a revoked certificate fails the TLS
+handshake. Initiators also refuse helpers whose certificate is listed in the
+``revoked.txt`` of their own TLS directory.
+
+``revoked.txt`` has one fingerprint per line; ``#`` starts a comment, and
+``AB:CD:...`` as printed by ``openssl x509 -fingerprint -sha256`` works too.
+A server refuses to start with a malformed file; if a running server finds a
+malformed update, it keeps the previous list and logs a warning. Sessions
+are never resumed, so a revoked client can't keep using an old TLS session.
+
+Rotating certificates
+~~~~~~~~~~~~~~~~~~~~~
+
+Certificates expire (``certs list`` shows ``expires in N days`` for the last
+30 days). To replace one, issue a new certificate under the same name into a
+new directory, roll it out, then revoke the old one by its fingerprint:
+
+.. code-block:: console
+
+   $ corefarm certs issue --ca ~/corefarm-ca --role helper --name helper --out helper-2029
+   $ # ... install helper-2029 on the helpers ...
+   $ corefarm certs revoke --ca ~/corefarm-ca 0b8a7c6d
+
+Replacing the CA itself means a new ``certs init`` in a new directory and new
+certificates for every machine, since certificates of two CAs don't trust
+each other.
 
 .. _regenerate-certs:
 
@@ -78,12 +235,12 @@ with such a certificate fail to register with a TLS coordinator. They still
 work with static ``--helper`` lists.
 
 Create a new set in a new directory and distribute it to all machines
-(``gen-certs`` never overwrites files, and certificates from the old and new
+(``certs init`` never overwrites files, and certificates from the old and new
 CA don't trust each other):
 
 .. code-block:: console
 
-   $ corefarmd gen-certs ~/corefarm-tls-new
+   $ corefarm certs init ~/corefarm-tls-new
 
 .. _export-policy:
 

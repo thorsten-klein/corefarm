@@ -34,10 +34,28 @@ Credentials
 -----------
 
 Use TLS (see :doc:`../security`) and give CI its own initiator certificate,
-so that you can revoke it separately: create the farm's certificates with
-``corefarmd gen-certs`` and store ``ca.pem``, ``initiator.pem`` and
-``initiator.key`` as CI secrets. ``corefarmd --tls DIR`` expects exactly
-these file names in ``DIR``.
+so that you can revoke it separately and the logs show which jobs came from
+CI. On the machine with the farm CA:
+
+.. code-block:: console
+
+   $ corefarm certs issue --ca ~/corefarm-ca --role initiator --name ci --out ci-tls
+   $ ls ci-tls
+   ca.pem  initiator.key  initiator.pem
+
+Store the three files as CI secrets. ``corefarmd --tls DIR`` expects exactly
+these file names in ``DIR``. Or make a :ref:`join bundle <join-bundle>`
+(``corefarm certs bundle --ca ~/corefarm-ca --name ci --coordinator
+coord.example.com:7690``) and store the whole archive as one file secret. If
+a runner or its secrets leak, ``corefarm certs revoke --ca ~/corefarm-ca ci``
+and copy ``revoked.txt`` to the helpers and the coordinator (see
+:ref:`revoke-certs`).
+
+CI checks out into a different directory for every job
+(``/builds/<id>/project``), so set :envvar:`COREFARM_CACHE_BASEDIR` to the
+checkout directory (``$CI_PROJECT_DIR``, ``$GITHUB_WORKSPACE``,
+``$WORKSPACE``) and developers set ``[cache] base_dir`` to theirs: then the
+cache hits across all of them, also for ``-g`` builds (see :ref:`base-dir`).
 
 The shared remote cache (``[cache]`` settings ``remote``, ``remote_token``
 and ``remote_read_only``; see :doc:`../cache`) takes a token. Use two:

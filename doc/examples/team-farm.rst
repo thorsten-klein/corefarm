@@ -30,16 +30,29 @@ On an admin machine:
 
 .. code-block:: console
 
-   $ corefarmd gen-certs farm-tls
+   $ corefarm certs init farm-tls
    $ ls farm-tls
-   ca.key  ca.pem  helper.key  helper.pem  initiator.key  initiator.pem
+   ca.key  ca.pem  helper.key  helper.pem  initiator.key  initiator.pem  issued
 
-Store ``ca.key`` somewhere safe (a password manager or offline). Distribute:
+Store ``ca.key`` somewhere safe (a password manager or offline). Copy
+``ca.pem``, ``helper.pem`` and ``helper.key`` to every helper and the
+coordinator, into ``/etc/corefarm/tls``.
 
-* to every helper and the coordinator: ``ca.pem``, ``helper.pem``,
-  ``helper.key`` into ``/etc/corefarm/tls``,
-* to every developer: ``ca.pem``, ``initiator.pem``, ``initiator.key`` into
-  ``~/.config/corefarm/tls``.
+Give every developer a :ref:`join bundle <join-bundle>` with their own
+certificate and a ready configuration:
+
+.. code-block:: console
+
+   $ corefarm certs bundle --ca farm-tls --name alice --coordinator build1:7690
+   wrote alice.tar (certificate "alice", expires 2029-12-27)
+
+Alice installs it with ``corefarm init --join alice.tar`` (or unpacks it by
+hand into ``~/.config/corefarm``, see :ref:`join-bundle`). Helper logs and
+the coordinator then show ``alice (initiator)`` for her jobs, and when she
+leaves, ``corefarm certs revoke --ca farm-tls alice`` locks her certificate
+out (copy ``farm-tls/revoked.txt`` to ``/etc/corefarm/tls`` on the helpers
+and the coordinator). ``corefarm certs list farm-tls`` shows every
+certificate and when it expires.
 
 If your farm uses certificates from a version before M4, create a new set:
 older helper certificates can't connect to a coordinator (see

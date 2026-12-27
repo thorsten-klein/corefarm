@@ -271,7 +271,8 @@ incremental builds keep working.
 | `--priority N` | 1 | Weight in the coordinator's fair share of helper slots |
 | `--config FILE` | | Config file to read instead of the default one |
 
-`corefarmd gen-certs DIR` creates a farm CA plus helper and initiator certificates.
+`corefarmd gen-certs DIR` (same as `corefarm certs init DIR`) creates a farm CA
+plus helper and initiator certificates.
 
 A helper that fails is skipped for 30 seconds. If no local slots are configured
 and no helper is reachable, jobs run locally anyway instead of waiting.
@@ -331,6 +332,7 @@ sudo sysctl -w kernel.apparmor_restrict_unprivileged_userns=0
 | `COREFARM_CACHE_TOKEN` | `corefarm` | Bearer token for the shared cache |
 | `COREFARM_CACHE_REMOTE_READ_ONLY` | `corefarm` | `1`: download from the shared cache, never upload |
 | `COREFARM_CACHE_REMOTE_CA` | `corefarm` | CA certificate of an `https` shared cache (default: `ca.pem` in `[daemon] tls`) |
+| `COREFARM_CACHE_BASEDIR` | `corefarm` | Checkout/SDK directories whose location doesn't matter for cache hits (`:`-separated), like ccache's `base_dir` |
 | `COREFARM_CONFIG` | all | Config file to read; no other file is considered |
 | `COREFARM_FS_TRACE` | `corefarm-helper` | File to log every file request of sandboxed jobs to, for debugging |
 
@@ -490,9 +492,18 @@ On Windows, clang and MinGW gcc are supported. MSVC `cl.exe` is not supported ye
 **Mutual TLS.** Create certificates once and copy them to each machine:
 
 ```sh
-corefarmd gen-certs ~/.config/corefarm/tls      # ca.pem/.key, helper.pem/.key, initiator.pem/.key
+corefarm certs init ~/corefarm-ca             # ca.pem/.key, helper.pem/.key, initiator.pem/.key
 corefarm-helper --listen 0.0.0.0:7700 --tls DIR # needs ca.pem, helper.pem, helper.key
 corefarmd --helper buildbox1:7700 --tls DIR     # needs ca.pem, initiator.pem, initiator.key
+```
+
+One certificate per person or CI runner, join bundles and revocation:
+
+```sh
+corefarm certs issue --ca ~/corefarm-ca --role initiator --name ci   # -> ~/corefarm-ca/ci/
+corefarm certs bundle --ca ~/corefarm-ca --name alice --coordinator coord:7690   # alice.tar
+corefarm certs list ~/corefarm-ca
+corefarm certs revoke --ca ~/corefarm-ca alice   # then copy revoked.txt to helpers/coordinator
 ```
 
 Both sides verify the other against the farm CA. Keep `ca.key` off the

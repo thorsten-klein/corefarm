@@ -262,13 +262,32 @@ TLS
 
 Without ``--tls``, the server speaks plain HTTP and tokens travel in clear
 text: only use that on a trusted network. With ``--tls DIR``, the server
-uses ``DIR/helper.pem`` and ``DIR/helper.key`` from ``corefarmd gen-certs``
+uses ``DIR/helper.pem`` and ``DIR/helper.key`` from ``corefarm certs``
 (see :doc:`security`). Clients connect to ``https://`` URLs and verify the
 server against the farm CA: :envvar:`COREFARM_CACHE_REMOTE_CA` or
 ``[cache] remote_ca``, by default ``ca.pem`` in the ``[daemon] tls``
 directory. As everywhere in corefarm, the certificate name checked is
-``corefarm-helper``, not the host name, so any address works. Clients need
-no certificate of their own; the token identifies them.
+``corefarm-helper``, not the host name, so any address works. For ``curl``
+or a browser, issue the server a certificate with its real name:
+``corefarm certs issue --role helper --name cache --san cache.example.com``.
+
+Client certificates instead of tokens
+~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~
+
+Over HTTPS, clients whose ``[daemon] tls`` directory holds ``initiator.pem``
+and ``initiator.key`` present that certificate to the cache server. A valid
+certificate from the farm CA then counts like a token, as set by
+:option:`corefarm cache serve --cert-access`: ``read`` (default), ``write`` or
+``none``. So developers with a :ref:`personal certificate <issue-certs>`
+need no read token at all, and the server log names them:
+
+.. code-block:: text
+
+   [corefarm cache] 10.0.0.23:51522 alice (initiator) GET /v1/3f9c0a1b2c3d4e5f... 200 18342
+
+Revoked certificates (``revoked.txt`` in the TLS directory, or
+:option:`corefarm cache serve --revoked`) fail the handshake. Clients without
+a certificate still connect and use their tokens.
 
 Client settings
 ~~~~~~~~~~~~~~~
@@ -304,13 +323,66 @@ A shared hit needs the same key as the compile that filled the cache:
 * the **same compiler binary** and ``--version`` output: use the same
   toolchain packages or containers on CI and developer machines,
 * the **same paths in the preprocessed source**: headers found through
-  absolute ``-I`` paths carry the checkout location. Build with relative
-  include paths, or check out at the same path everywhere,
-* for debug builds, the **same working directory**, or
-  ``-ffile-prefix-map=$PWD=.`` (the key then contains the option instead of
-  the directory, and it has to match too, so prefer a fixed checkout path or
-  relative build directories),
+  absolute ``-I`` paths carry the checkout location, and so do the headers
+  of an SDK installed under each user's home directory. Configure
+  :ref:`base directories <base-dir>`,
+* for debug builds, the **same working directory**, relative to the base
+  directory when one is configured,
 * the **same options**, of course.
+
+.. _base-dir:
+
+Base directories: hits across checkout paths
+~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~
+
+Build systems such as CMake pass absolute paths (``-I/home/alice/ws/include``,
+``/home/alice/ws/src/a.c``), and the preprocessed source keeps them in its
+line markers. With ``-g`` they also end up in the debug info. So Alice in
+``/home/alice/ws``, Bob in ``/home/bob/src/ws`` and CI in
+``/builds/1234/ws`` all get different keys for the same sources, and the
+shared cache rarely hits. Tell corefarm which directories don't matter, like
+ccache's ``base_dir``:
+
+.. code-block:: toml
+
+   [cache]
+   base_dir = ["~/ws", "~/sdk-1.0"]     # checkouts and toolchain/SDK installs
+
+or :envvar:`COREFARM_CACHE_BASEDIR` (``:``-separated; ``;`` on Windows),
+for example in CI: ``COREFARM_CACHE_BASEDIR=$CI_PROJECT_DIR``. ``~`` stands
+for the home directory; relative paths and ``/`` are ignored.
+
+For every cacheable compile, corefarm then
+
+* adds ``-ffile-prefix-map=<base>=.`` for each base directory, so the object
+  file says ``./src/a.c`` instead of ``/home/alice/ws/src/a.c`` in its debug
+  info and in ``__FILE__``, wherever it was built, and
+* computes the key with each base prefix replaced by ``.`` in the compile
+  options, in the line markers of the preprocessed source and in the working
+  directory that debug info records, which is exactly what the prefix map
+  does to the object.
+
+Same key, same object: a hit is byte for byte what the compile would have
+produced. Things to know:
+
+* **Debug info contains relative paths.** File names are relative to the
+  base directory (``./src/a.c``), and so is the compilation directory
+  (``./build``). Point the debugger at your checkout, e.g. ``gdb -ex
+  'directory /home/alice/ws'`` or ``set substitute-path . /home/alice/ws``,
+  and IDEs at the source root. ``__FILE__`` and ``assert()`` messages print
+  relative paths too.
+* The **build directory** inside the base directory still counts for debug
+  builds (``./build`` and ``./build-debug`` are different compilation
+  directories), so use the same build directory name everywhere.
+* Dependency files (``-MD``) and the build itself keep absolute paths; only
+  the cache key and the object's embedded paths change.
+* Warnings replayed from a hit mention the paths of the machine that
+  compiled it.
+* The compiler must support ``-ffile-prefix-map`` (GCC 8, Clang 10 or
+  newer). corefarm checks once per compiler; older ones compile without base
+  directories. MSVC compiles don't use base directories.
+* All base directories are mapped to ``.``. Overlapping ones are fine: the
+  longest matching prefix wins, in the key and in the compiler.
 
 ``COREFARM_VERBOSE=1`` prints ``shared cache hit`` for every hit from the
 server and the reason for every shared-cache error.
