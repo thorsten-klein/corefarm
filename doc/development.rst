@@ -114,5 +114,14 @@ Exec mode internals
 Releases
 --------
 
-Pushing a ``v*`` tag builds archives for all five targets and creates a
-GitHub release.
+Pushing a ``v*`` tag, or publishing a release in the GitHub web UI, runs the
+*Build* workflow, which attaches the archives, the ``.deb``/``.rpm`` packages,
+``install.sh``, the documentation PDF and ``SHA256SUMS`` to the release.
+
+To build the assets again for an existing tag (for example after a failed
+run), start the *Build* workflow manually and enter the tag; the files of the
+release are replaced.
+
+The PDF is built with ``sphinx-build -M latexpdf doc doc/_build`` and needs
+XeLaTeX and the DejaVu fonts (``texlive-xetex``, ``texlive-latex-extra``,
+``fonts-dejavu`` on Debian and Ubuntu).
