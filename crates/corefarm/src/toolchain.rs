@@ -123,7 +123,7 @@ pub fn specs_for_remote(driver: &Path, args: &mut [String]) -> Result<(), String
     let context: Vec<String> = args.to_vec();
     for a in args.iter_mut() {
         let Some(value) = gcc::specs_value(a) else { continue };
-        let name = Path::new(value).file_name().and_then(|n| n.to_str()).unwrap_or(value).to_owned();
+        let name = Path::new(value).file_name().and_then(std::ffi::OsStr::to_str).unwrap_or(value).to_owned();
         let not_ours = || format!("specs file {value} is not part of the toolchain");
         let found = gcc::find_specs(driver, &name, &context).ok_or_else(not_ours)?;
         if !gcc::is_bare_name(value) && !same_file(Path::new(value), &found) {

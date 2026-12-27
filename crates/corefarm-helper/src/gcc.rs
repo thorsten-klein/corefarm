@@ -146,7 +146,7 @@ fn drivers_in(dir: &Path) -> Vec<PathBuf> {
     let mut v: Vec<PathBuf> = rd
         .flatten()
         .map(|e| e.path())
-        .filter(|p| p.file_name().and_then(|n| n.to_str()).is_some_and(gcc::is_gcc_driver_name) && p.is_file())
+        .filter(|p| p.file_name().and_then(std::ffi::OsStr::to_str).is_some_and(gcc::is_gcc_driver_name) && p.is_file())
         .collect();
     v.sort();
     v

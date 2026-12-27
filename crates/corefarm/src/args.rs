@@ -95,7 +95,7 @@ fn local_only_reason(a: &str) -> Option<String> {
 
 fn lang_of(source: &str, compiler: &str) -> Result<Lang, String> {
     let unsupported = || format!("{source}: only C and C++ sources compile remotely");
-    let ext = Path::new(source).extension().and_then(|e| e.to_str()).ok_or_else(unsupported)?;
+    let ext = Path::new(source).extension().and_then(std::ffi::OsStr::to_str).ok_or_else(unsupported)?;
     let lang = match ext {
         "c" => Lang::C,
         "cc" | "cp" | "cxx" | "cpp" | "CPP" | "c++" | "C" => Lang::Cxx,
