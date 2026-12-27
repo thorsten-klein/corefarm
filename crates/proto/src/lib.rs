@@ -6,7 +6,7 @@
 //! Conversations:
 //!
 //! ```text
-//! stub      -> corefarmd  Acquire{label, modes}
+//! stub      -> corefarmd  Acquire{label, modes} | AcquireMsvc{label, modes, need}
 //! corefarmd -> stub       RunLocal                 (stub runs locally, holds socket; EOF frees slot)
 //!                       | RunRemote(mode)
 //! stub      -> corefarmd  Compile(job) | Exec(job) (matching mode)
@@ -28,6 +28,7 @@ use anyhow::{Context, Result, bail};
 use serde::{Deserialize, Serialize, de::DeserializeOwned};
 
 pub mod config;
+pub mod msvc;
 #[cfg(feature = "tls")]
 pub mod tls;
 
@@ -36,7 +37,7 @@ pub mod tls;
 pub const PAUSED_PREFIX: &str = "paused: ";
 
 /// Bumped on any incompatible change to the helper protocol.
-pub const PROTOCOL_VERSION: u32 = 3;
+pub const PROTOCOL_VERSION: u32 = 4;
 
 /// Upper bound for a single frame. Protects against garbage length headers.
 const MAX_FRAME: usize = 1 << 30;
@@ -151,6 +152,8 @@ pub struct HelperInfo {
     /// FUSE and overlayfs available).
     pub sandbox: bool,
     pub slots: u32,
+    /// MSVC-compatible compilers (`clang-cl`, `cl.exe`) for MSVC compile jobs.
+    pub toolchains: Vec<msvc::Toolchain>,
 }
 
 #[derive(Serialize, Deserialize, Debug, Clone)]
@@ -317,6 +320,12 @@ pub enum StubMsg {
     /// Sent instead of `Acquire` after a result cache hit, for logs and stats.
     CacheHit {
         label: String,
+    },
+    /// `Acquire` for an MSVC compile: only helpers with a suitable toolchain qualify.
+    AcquireMsvc {
+        label: String,
+        modes: Modes,
+        need: msvc::ToolchainNeed,
     },
 }
 

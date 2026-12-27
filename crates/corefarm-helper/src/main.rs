@@ -8,6 +8,9 @@
 //!   - otherwise, if both sides use clang: add `--target=<triple>`. The source
 //!     is already preprocessed, so no target headers or SDK are needed;
 //!   - otherwise reject, and the initiator compiles locally.
+//!
+//!   MSVC jobs (`cl` / `clang-cl`) use `clang-cl --target=...` or a `cl.exe`
+//!   of the initiator's version instead (see `msvc.rs`).
 //! - **Exec** (Linux, same OS/arch as the initiator): runs the initiator's own
 //!   command with the initiator's own binaries in a sandbox whose root file
 //!   system is the initiator's tree, served over the network (see `sandbox.rs`,
@@ -21,6 +24,7 @@
 #[cfg_attr(not(target_os = "linux"), allow(dead_code, unused_imports))]
 mod cas;
 mod control;
+mod msvc;
 #[cfg_attr(not(target_os = "linux"), allow(dead_code, unused_imports))]
 mod proxy;
 #[cfg(target_os = "linux")]
@@ -64,6 +68,8 @@ usage: corefarm-helper [OPTIONS]
   --schedule HH:MM-HH:MM
                       only take jobs in this daily window (local time); repeatable
   --max-load X        pause while the machine's load per CPU (not counting own jobs) exceeds X
+  --clang-cl PATH     clang-cl for MSVC jobs, or \"none\" (default: search PATH)
+  --cl PATH           cl.exe for MSVC jobs, or \"none\" (default: search PATH on Windows)
   --config FILE       config file (default: $COREFARM_CONFIG, ~/.config/corefarm/config.toml,
                       /etc/corefarm/config.toml); options override it";
 
@@ -80,6 +86,8 @@ struct Config {
     advertise: Option<String>,
     schedule: Vec<control::Window>,
     max_load: Option<f64>,
+    clang_cl: Option<String>,
+    cl: Option<String>,
 }
 
 /// Defaults, overridden by the config file's `[helper]` section, overridden
@@ -100,6 +108,8 @@ fn parse_args(args: Vec<String>) -> Result<Config> {
         advertise: file.advertise,
         schedule,
         max_load: file.max_load,
+        clang_cl: file.clang_cl,
+        cl: file.cl,
     };
     let mut cli_schedule = Vec::new();
     let mut it = args.into_iter();
@@ -121,6 +131,8 @@ fn parse_args(args: Vec<String>) -> Result<Config> {
             "--tls" => cfg.tls = Some(value()?.into()),
             "--timeout" => cfg.timeout = Duration::from_secs(value()?.parse().context("--timeout")?),
             "--no-sandbox" => cfg.no_sandbox = true,
+            "--clang-cl" => cfg.clang_cl = Some(value()?),
+            "--cl" => cfg.cl = Some(value()?),
             "-h" | "--help" => {
                 println!("{USAGE}");
                 exit(0);
@@ -165,6 +177,7 @@ struct Shared {
     control: Arc<control::Control>,
     workdir: PathBuf,
     compilers: Mutex<HashMap<String, Option<CompilerInfo>>>,
+    msvc: msvc::Tools,
     sandbox: bool,
     cas: Cas,
     meta: MetaCache,
@@ -274,17 +287,22 @@ fn execute(workdir: &Path, job: &CompileJob, target_args: &[String]) -> Result<C
 }
 
 fn handle_compile(sh: &Shared, peer: &str, version: u32, job: CompileJob) -> HelperReply {
+    let is_msvc = corefarm_proto::msvc::is_msvc_driver(&job.compiler);
+    let check = |job: &CompileJob| {
+        if is_msvc { sh.msvc.check(job) } else { validate(job).and_then(|()| sh.target_args(job).map(|_| ())) }
+    };
     let reply = if version != PROTOCOL_VERSION {
         HelperReply::Rejected(format!("protocol version {version} not supported (helper speaks {PROTOCOL_VERSION})"))
     } else if let Err(why) = sh.control.check() {
         HelperReply::Rejected(format!("{PAUSED_PREFIX}{why}"))
-    } else if let Err(why) = validate(&job).and_then(|()| sh.target_args(&job).map(|_| ())) {
+    } else if let Err(why) = check(&job) {
         HelperReply::Rejected(why)
     } else {
         let target_args = sh.target_args(&job).unwrap_or_default();
         let _slot = sh.control.slots.acquire();
         let start = Instant::now();
-        match execute(&sh.workdir, &job, &target_args) {
+        let res = if is_msvc { sh.msvc.execute(&sh.workdir, &job) } else { execute(&sh.workdir, &job, &target_args) };
+        match res {
             Ok(res) => {
                 eprintln!(
                     "[corefarm-helper] {peer} compile {} exit={} {}ms",
@@ -354,6 +372,7 @@ fn handle_conn(sh: &Shared, s: TcpStream) -> Result<()> {
                 platform: Platform::current(),
                 sandbox: sh.sandbox,
                 slots: sh.control.slots.total() as u32,
+                toolchains: sh.msvc.advertised(),
             };
             write_frame(&mut conn, &HelperReply::Hello(info))
         }
@@ -417,6 +436,8 @@ fn run() -> Result<()> {
         }
     };
     let cas = Cas::open(cfg.workdir.join("cas"), cfg.cache_mb * 1024 * 1024)?;
+    let msvc = msvc::detect(cfg.clang_cl.as_deref(), cfg.cl.as_deref());
+    eprintln!("[corefarm-helper] MSVC toolchains: {}", msvc.describe());
     let listener = TcpListener::bind(&cfg.listen).with_context(|| format!("bind {}", cfg.listen))?;
     let local = listener.local_addr()?;
     eprintln!(
@@ -457,6 +478,7 @@ fn run() -> Result<()> {
                         platform: Platform::current(),
                         sandbox,
                         slots: cfg.slots as u32,
+                        toolchains: msvc.advertised(),
                     },
                     tls,
                 },
@@ -468,6 +490,7 @@ fn run() -> Result<()> {
         control: Arc::clone(&control),
         workdir: cfg.workdir,
         compilers: Mutex::new(HashMap::new()),
+        msvc,
         sandbox,
         cas,
         meta: MetaCache::new(Duration::from_secs(600), 500_000),
@@ -547,6 +570,7 @@ mod tests {
             control: control::Control::new(control::Policy { slots: 1, ..Default::default() }),
             workdir: workdir.clone(),
             compilers: Mutex::new(HashMap::new()),
+            msvc: msvc::Tools::default(),
             sandbox: false,
             cas: Cas::open(workdir.join("cas"), 1 << 30).unwrap(),
             meta: MetaCache::new(Duration::from_secs(1), 10),

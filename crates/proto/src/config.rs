@@ -81,6 +81,11 @@ pub struct HelperConfig {
     /// Stop taking jobs while the machine's load per CPU, not counting the
     /// helper's own jobs, is above this value (e.g. 0.8).
     pub max_load: Option<f64>,
+    /// `clang-cl` for MSVC compile jobs: a path, or `"none"`. Default: search `PATH`.
+    pub clang_cl: Option<String>,
+    /// `cl.exe` for MSVC compile jobs: a path, or `"none"`. Default: search
+    /// `PATH` (Windows only).
+    pub cl: Option<String>,
 }
 
 #[derive(Deserialize, Debug, Default, Clone, PartialEq)]

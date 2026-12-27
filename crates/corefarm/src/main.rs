@@ -17,6 +17,7 @@
 
 mod args;
 mod cache;
+mod msvc;
 mod outputs;
 mod run;
 
@@ -45,6 +46,10 @@ enum Outcome {
 }
 
 fn main() {
+    // Installed as cl.exe / clang-cl.exe (MSBuild's CLToolPath).
+    if let Some(code) = msvc::masquerade() {
+        exit(code);
+    }
     let argv: Vec<OsString> = std::env::args_os().skip(1).collect();
     match argv.first().and_then(|a| a.to_str()) {
         None | Some("-h" | "--help") => {
@@ -58,6 +63,9 @@ fn main() {
         Some("run") => exit(run::main(&argv[1..])),
         Some("cache") => exit(cache_cmd(&argv[1..])),
         _ => {}
+    }
+    if argv[0].to_str().is_some_and(msvc::is_driver) {
+        exit(msvc::main(&argv));
     }
     // SAFETY: still single-threaded.
     unsafe { std::env::set_var(NESTED_ENV, "1") };
