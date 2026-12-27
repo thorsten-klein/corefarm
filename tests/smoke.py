@@ -64,6 +64,9 @@ def main():
             addr = wait_for(
                 lambda: (m := re.search(r"listening on (\S+)", helper_log.read_text())) and m.group(1),
                 "helper to listen",
+                # The helper probes every GCC on PATH before it listens; Windows
+                # runners have several (MinGW, Strawberry Perl, ...).
+                timeout=60.0,
             )
 
             endpoint = f"127.0.0.1:{free_port()}" if os.name == "nt" else str(work / "corefarmd.sock")
