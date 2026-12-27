@@ -26,6 +26,8 @@ What can be distributed:
 
 * compiles (``-c`` or ``-S``) with gcc, clang and their versioned or
   cross-prefixed names (``gcc-13``, ``x86_64-linux-gnu-gcc``, ``clang++-18``),
+* compiles (``/c``) with MSVC's ``cl`` and LLVM's ``clang-cl``, one job per
+  source file (see :ref:`msvc-drivers`),
 * programs listed in :envvar:`COREFARM_EXEC` (exec mode only).
 
 Everything else, such as linking, runs locally without asking the daemon.
@@ -34,6 +36,33 @@ If ``corefarmd`` isn't running, everything runs locally.
 With the :doc:`result cache <../cache>` enabled, compiles are looked up in
 the cache first; a hit writes the stored object file and doesn't ask the
 daemon for a slot.
+
+.. _msvc-drivers:
+
+MSVC drivers
+------------
+
+.. code-block:: text
+
+   corefarm cl [cl options...]
+   corefarm clang-cl [cl options...]
+
+When ``<program>`` is ``cl``, ``cl.exe`` or ``clang-cl`` (any path, any
+case), ``corefarm`` reads the command line the way ``cl.exe`` does,
+including response files (``@file``). An invocation with ``/c`` and several
+sources becomes one job per source, run in parallel like ``/MP`` (up to
+:envvar:`COREFARM_MSVC_JOBS` at once). Each job preprocesses locally with
+your compiler and options, then compiles on a helper that has ``clang-cl``
+or exactly your ``cl.exe``. Debug info is compiled with ``/Z7`` instead of
+``/Zi``. Invocations that can't be distributed run unchanged. See
+:doc:`../examples/visual-studio` for the details and for MSBuild and CMake.
+
+Installed as the compiler
+   When the ``corefarm`` binary is started under the name ``cl.exe`` or
+   ``clang-cl.exe`` (a copy or hard link, for MSBuild's ``CLToolPath``), it
+   behaves like ``corefarm cl``. It runs the real compiler from
+   :envvar:`COREFARM_CL` (:envvar:`COREFARM_CLANG_CL`), or else the first
+   file of that name in ``PATH`` that isn't itself.
 
 ``run`` (Linux)
 ---------------
@@ -129,7 +158,10 @@ See :doc:`environment`. The important ones:
 * :envvar:`COREFARM_VERBOSE`: explain why jobs run locally,
 * :envvar:`COREFARM_EXEC`, :envvar:`COREFARM_NO_EXEC`: control exec mode,
 * :envvar:`COREFARM_CACHE`, :envvar:`COREFARM_CACHE_DIR`,
-  :envvar:`COREFARM_CACHE_SIZE`: the result cache.
+  :envvar:`COREFARM_CACHE_SIZE`: the result cache,
+* :envvar:`COREFARM_MSVC_CLANG_CL`, :envvar:`COREFARM_MSVC_PCH`,
+  :envvar:`COREFARM_MSVC_ZI`, :envvar:`COREFARM_MSVC_JOBS`,
+  :envvar:`COREFARM_CL`, :envvar:`COREFARM_CLANG_CL`: MSVC compiles.
 
 ``corefarm`` reads the ``[cache]`` section and ``[daemon] socket`` of the
 :doc:`configuration file <config-file>`, and ignores the file if it is

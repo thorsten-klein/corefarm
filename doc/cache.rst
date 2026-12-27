@@ -62,6 +62,8 @@ What is cached
   or cross-prefixed names) with ``-c``, a C or C++ source and none of the
   options that make a compile local-only (``-E``, ``-S``, ``-x``, ``@file``,
   ``-save-temps``, ``-march=native``, ...; see :doc:`concepts`).
+* MSVC compiles (``cl``, ``clang-cl``) that corefarm could distribute, with
+  their own key; see :doc:`examples/visual-studio`.
 * Only successful compiles (exit code 0). Failed compiles always run again.
 * The object file plus the compiler's stdout and stderr, so warnings show up
   again on a hit.

@@ -12,7 +12,7 @@ import shutil
 
 import pytest
 
-from conftest import EXE
+from conftest import EXE, wait_for
 
 
 def find_clang_cl():
@@ -115,7 +115,8 @@ def test_helper_without_toolchain_is_not_used(farm, msvc_project, toolbin):
     farm.run(compile_cmd(farm, "/Foobj/", "a.c", "c.c", "/Iinc"), cwd=msvc_project, **env_with(toolbin))
     assert_objects(msvc_project, ["a.obj", "c.obj"])
     assert not farm.daemon.jobs("compile")
-    assert len(farm.daemon.lines("local")) == 2, farm.logs()
+    # corefarmd logs a local job when the wrapper hangs up, just after it exits.
+    wait_for(lambda: len(farm.daemon.lines("local")) == 2, "two local jobs logged")
 
 
 def test_local_only_options_run_unchanged(msvc_farm, msvc_project, toolbin):
@@ -134,7 +135,8 @@ def test_result_cache(msvc_farm, msvc_project, toolbin, tmp_path):
     (msvc_project / "obj" / "b.obj").unlink()
     msvc_farm.run(cmd, cwd=msvc_project, **env)
     assert (msvc_project / "obj" / "b.obj").read_bytes() == first
-    assert len(msvc_farm.daemon.lines("cached")) == 2, msvc_farm.logs()
+    # Hits are reported to corefarmd asynchronously.
+    wait_for(lambda: len(msvc_farm.daemon.lines("cached")) == 2, "two cache hits logged")
     assert len(msvc_farm.daemon.jobs("compile")) == 2, "no job ran twice"
 
 

@@ -40,6 +40,38 @@ Environment variables
 
    Used by ``corefarm``. Size limit of the result cache in MB. Default: 5120.
 
+.. envvar:: COREFARM_MSVC_CLANG_CL
+
+   Used by ``corefarm``. Set to ``0`` to compile ``cl.exe`` jobs only on
+   helpers with exactly the same ``cl.exe``, never with ``clang-cl``.
+   Default: ``clang-cl`` may stand in. See :doc:`../examples/visual-studio`.
+
+.. envvar:: COREFARM_MSVC_PCH
+
+   Used by ``corefarm``. ``expand``: distribute sources that use a
+   precompiled header (``/Yu``) by compiling them without it. Default: such
+   sources compile locally.
+
+.. envvar:: COREFARM_MSVC_ZI
+
+   Used by ``corefarm``. ``z7``: compile ``/ZI`` (edit and continue) sources
+   with ``/Z7`` and distribute them. Default: such sources compile locally.
+
+.. envvar:: COREFARM_MSVC_JOBS
+
+   Used by ``corefarm``. How many sources of one ``cl`` invocation are
+   compiled at once. Default: twice the number of CPUs.
+
+.. envvar:: COREFARM_CL
+
+   Used by ``corefarm`` when it runs as ``cl.exe``. The real ``cl.exe``.
+   Default: the first ``cl.exe`` in ``PATH`` other than the running binary.
+
+.. envvar:: COREFARM_CLANG_CL
+
+   Used by ``corefarm`` when it runs as ``clang-cl.exe``. The real
+   ``clang-cl``. Default: as for :envvar:`COREFARM_CL`.
+
 .. envvar:: COREFARM_CONFIG
 
    Used by all programs. The :doc:`configuration file <config-file>` to read.

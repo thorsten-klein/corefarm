@@ -88,6 +88,19 @@ Options
    farm off workstations while their users are busy. Not available on
    Windows, where the load isn't known. Default: no limit.
 
+.. option:: --clang-cl PATH
+
+   ``clang-cl`` for MSVC compile jobs, or ``none`` to take none. Default:
+   ``clang-cl`` from ``PATH``, else the newest ``clang-cl-NN`` (as Debian
+   and Ubuntu install it). See :doc:`../examples/visual-studio`.
+
+.. option:: --cl PATH
+
+   ``cl.exe`` for MSVC compile jobs, or ``none``. Default: ``cl.exe`` from
+   ``PATH`` on Windows (start the helper from a Developer Command Prompt);
+   none elsewhere. It only gets jobs from initiators with the same
+   ``cl.exe`` version and target architecture.
+
 .. option:: --config FILE
 
    Read the ``[helper]`` section of this file instead of the default
@@ -106,10 +119,12 @@ Startup
 -------
 
 At startup the helper probes whether it can sandbox jobs (see
-:ref:`sandbox-requirements`) and prints one summary line:
+:ref:`sandbox-requirements`) and which MSVC-compatible compilers it has, and
+prints a summary:
 
 .. code-block:: text
 
+   [corefarm-helper] MSVC toolchains: clang-cl 17.0.6
    [corefarm-helper] listening on 0.0.0.0:7700 (slots: 16, sandbox: yes, tls: yes)
 
 It then logs one line per job:
@@ -152,7 +167,7 @@ Disk usage
 ----------
 
 * ``DIR/cas``: the content cache, bounded by :option:`--cache-size`.
-* ``DIR/job-*``, ``DIR/sandbox-*``: one scratch directory per running job,
+* ``DIR/job-*``, ``DIR/msvc-*``, ``DIR/sandbox-*``: one scratch directory per running job,
   removed afterwards.
 
 Several initiators

@@ -3,6 +3,7 @@
 //! ```text
 //! corefarm <program> [args...]                 run one job through corefarmd
 //! corefarm run [--intercept a,b] -- <cmd...>   run a build with interception (Linux)
+//! corefarm cl [args...]                        MSVC driver, see `msvc` (also: installed as cl.exe)
 //! ```
 //!
 //! As a wrapper (`CC="corefarm gcc"`, or via the interception shim), it asks

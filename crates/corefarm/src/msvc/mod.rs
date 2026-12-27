@@ -198,7 +198,7 @@ struct Identity {
 
 impl Identity {
     /// Probes the compiler, remembering the answer per binary (size and
-    /// modification time) in the temp directory: running `cl.exe` once per
+    /// modification time) in `probe_dir`: running `cl.exe` once per
     /// source file would cost more than it saves.
     fn get(path: &Path, clang_cl: bool, target_args: &[String]) -> Result<Identity> {
         let meta = path.metadata().with_context(|| format!("stat {}", path.display()))?;
@@ -229,8 +229,16 @@ impl Identity {
     }
 }
 
+/// Per-user scratch space (compiler identities, temporary files). Not the
+/// shared temp directory: another user could plant identities there.
 fn probe_dir() -> PathBuf {
-    let dir = std::env::temp_dir().join("corefarm-msvc");
+    let base = std::env::var_os("XDG_CACHE_HOME")
+        .filter(|d| !d.is_empty())
+        .map(PathBuf::from)
+        .or_else(|| std::env::var_os("HOME").map(|h| PathBuf::from(h).join(".cache")))
+        .or_else(|| std::env::var_os("LOCALAPPDATA").map(PathBuf::from))
+        .unwrap_or_else(std::env::temp_dir);
+    let dir = base.join("corefarm").join("msvc");
     let _ = std::fs::create_dir_all(&dir);
     dir
 }

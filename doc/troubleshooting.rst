@@ -103,6 +103,35 @@ Find out what a job reads
    The same file shows up for the job that needs an unexported path, which
    helps find the cause of ``not exported`` fallbacks.
 
+MSVC compiles
+-------------
+
+``cl`` compiles always run locally
+   ``COREFARM_VERBOSE=1`` prints the reason, such as ``/ZI: edit and
+   continue needs the shared PDB`` or ``/Yu: uses a precompiled header``. See
+   :doc:`examples/visual-studio` for the options that keep a compile local
+   and how to change that (:envvar:`COREFARM_MSVC_ZI`,
+   :envvar:`COREFARM_MSVC_PCH`).
+
+Jobs run locally although helpers are idle
+   No helper has a fitting compiler. Check the ``corefarmd`` log: each helper
+   line lists its MSVC toolchains (``clang-cl 17.0.6``, ``cl 19.38.33135``).
+   A ``cl.exe`` helper needs exactly your version and architecture. With
+   :envvar:`COREFARM_MSVC_CLANG_CL` set to ``0``, and for ``/GL``, ``clang-cl``
+   helpers don't count.
+
+``corefarm: cannot find the real cl.exe in PATH``
+   The ``corefarm`` copy named ``cl.exe`` (for MSBuild) only finds itself.
+   Set :envvar:`COREFARM_CL` to the full path of the real ``cl.exe``.
+
+``remote compile of <file> failed; compiling locally``
+   The helper's compiler reported an error, so the source was compiled again
+   on your machine. If the local compile succeeds, the helper's compiler
+   disagrees with yours, typically ``clang-cl`` with an MSVC-only extension
+   or a warning turned into an error by ``/WX``. Such sources keep working,
+   just more slowly. Set :envvar:`COREFARM_MSVC_CLANG_CL` to ``0`` to avoid
+   ``clang-cl``.
+
 Results differ from local builds
 --------------------------------
 
