@@ -323,7 +323,8 @@ pub fn relevant_outputs(project: &Path, outputs: Vec<Output>) -> Vec<Output> {
     outputs.into_iter().filter(|o| !matches!(o, Output::Dir { path, .. } if project.starts_with(path))).collect()
 }
 
-#[cfg(test)]
+// Unix paths throughout; exec mode, which uses this module, is Linux-only.
+#[cfg(all(test, unix))]
 mod tests {
     use super::*;
 
