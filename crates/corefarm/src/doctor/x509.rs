@@ -94,9 +94,11 @@ mod tests {
         use rustls::pki_types::CertificateDer;
         use rustls::pki_types::pem::PemObject;
         let cert = CertificateDer::from_pem_file(dir.join("initiator.pem")).unwrap();
-        // rcgen's default validity ends in 4096.
+        // Leaf certificates are valid for about three years.
         let t = not_after(&cert).expect("notAfter");
-        assert!(t > 4_000_000_000, "{t}");
+        let now = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).unwrap().as_secs() as i64;
+        let years = (t - now) / (365 * 24 * 3600);
+        assert!((2..=3).contains(&years), "notAfter {t}, now {now}");
         assert!(not_after(b"\x30\x03\x02\x01\x01").is_none());
         let _ = std::fs::remove_dir_all(&dir);
     }
