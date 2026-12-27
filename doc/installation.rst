@@ -42,7 +42,8 @@ contains:
    * - Windows x86_64
      - ``corefarm-<version>-x86_64-pc-windows-msvc.zip``
    * - all
-     - ``SHA256SUMS`` (checksums of all files), ``install.sh``
+     - ``SHA256SUMS`` (checksums of all files), ``install.sh``,
+       ``corefarm-<version>-docs.pdf`` (this documentation as PDF)
 
 Each archive and package contains all four binaries. The Linux binaries are
 static, so the same files work on every distribution. There are no macOS
