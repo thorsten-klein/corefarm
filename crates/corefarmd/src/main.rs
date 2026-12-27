@@ -12,9 +12,12 @@
 //! locally. Late jobs are also started locally, failed ones retried locally
 //! (see `watch.rs`).
 
+mod denials;
 mod exports;
 mod sched;
 mod watch;
+mod toolchain;
+mod workspace;
 
 use std::io::Read;
 use std::net::{TcpStream, ToSocketAddrs};
@@ -28,13 +31,16 @@ use anyhow::{Context, Result, bail};
 use corefarm_proto::failover::{self, RECHECK_PRIMARY};
 use corefarm_proto::ipc::{self, LocalStream};
 use corefarm_proto::{
-    CompileJob, Conn, CoordReply, CoordRequest, DaemonMsg, ExecEvent, ExecJob, ExecResult, HelperReply, HelperRequest,
-    JobOutcome, JobReport, Mode, PAUSED_PREFIX, PROTOCOL_VERSION, Platform, StubMsg, read_frame, write_frame,
+    CompileJob, Conn, CoordReply, CoordRequest, DaemonMsg, ExecEvent, ExecJob, HelperReply, HelperRequest, JobOutcome,
+    JobReport, JobScope, Mode, PAUSED_PREFIX, PROTOCOL_VERSION, Platform, StubMsg, read_frame, write_frame,
 };
 
-use crate::exports::{Exports, HashCache, JobFs, SYSTEM_ROOTS, normalize, project_root};
+use crate::denials::Denials;
+use crate::exports::{Access, Exports, HashCache, JobFs, SYSTEM_ROOTS, normalize};
 use crate::sched::{Helper, LaneGuard, Lanes, Need, Scheduler, Slot, SlotGuard};
+use crate::toolchain::Toolchains;
 use crate::watch::{Cancel, History, Policy};
+use crate::workspace::{Projects, Rules};
 use corefarm_proto::gcc::MatchMode;
 
 const USAGE: &str = "\
@@ -46,7 +52,8 @@ usage: corefarmd [OPTIONS]
                        Windows: loopback HOST:PORT (default: $COREFARM_SOCKET or 127.0.0.1:7799)
   --local-slots N      jobs run on this machine before using helpers (default: number of CPUs)
   --helper ADDR=SLOTS  helper address and its slot count (default slots: 4); repeatable
-  --export DIR         let sandboxed jobs read DIR (besides system dirs and the project); repeatable
+  --export DIR         let sandboxed jobs read DIR (besides system dirs, the project and the
+                       compiler's own installation); repeatable
   --tls DIR            use mutual TLS; uses DIR/ca.pem, DIR/initiator.pem, DIR/initiator.key
   --timeout SECS       give up on a remote attempt after SECS; the job then runs locally
                        (default: 300)
@@ -83,6 +90,9 @@ struct Config {
     priority: Option<u32>,
     allow_network: bool,
     toolchain_match: MatchMode,
+    auto_export_toolchain: bool,
+    project_markers: Vec<String>,
+    detect_workspace: bool,
 }
 
 /// Defaults, overridden by the config file's `[daemon]` section, overridden
@@ -122,6 +132,9 @@ fn parse_args(args: Vec<String>) -> Result<Config> {
             Some(m) => MatchMode::parse(m).map_err(anyhow::Error::msg).context("[daemon] toolchain_match")?,
             None => MatchMode::default(),
         },
+        auto_export_toolchain: file.auto_export_toolchain.unwrap_or(true),
+        project_markers: file.project_markers.clone(),
+        detect_workspace: file.detect_workspace.unwrap_or(true),
     };
     let (mut cli_helpers, mut cli_exports, mut cli_coords) = (Vec::new(), Vec::new(), Vec::new());
     let mut it = args.into_iter();
@@ -230,6 +243,18 @@ struct Daemon {
     lanes: Lanes,
     /// `Some` when a coordinator is configured.
     reports: Option<Mutex<Vec<JobReport>>>,
+    projects: Projects,
+    /// Project roots already logged.
+    seen_projects: Mutex<std::collections::HashSet<PathBuf>>,
+    toolchains: Toolchains,
+    denials: Denials,
+}
+
+/// An exec job ready to go to a helper.
+struct Prepared {
+    job: ExecJob,
+    project: PathBuf,
+    exports: Exports,
 }
 
 impl Daemon {
@@ -415,18 +440,48 @@ impl Daemon {
         DaemonMsg::Fallback(format!("{addr}: {e:#}"))
     }
 
-    fn exec_remote(&self, i: usize, label: &str, mut job: ExecJob, cancel: &Cancel) -> (DaemonMsg, u64) {
-        let start = Instant::now();
-        let addr = self.sched.helper_addr(i);
-        let Some(cwd) = normalize(&job.cwd) else { return (DaemonMsg::Fallback("relative cwd".into()), 0) };
-        let project = project_root(&cwd);
-        if let Some(arg) = exports::private_path_arg(&project, &cwd, &job.argv) {
-            let why = format!("{arg} is in a directory private to each machine, outside the project");
-            eprintln!("[corefarmd] fallback {label}: {why}");
-            return (DaemonMsg::Fallback(why), 0);
+    /// Directories from the stub's `COREFARM_EXPORT` that exist.
+    fn scope_exports(label: &str, scope: &JobScope) -> Vec<PathBuf> {
+        let mut out = Vec::new();
+        for e in &scope.exports {
+            match std::fs::canonicalize(e) {
+                Ok(p) => out.push(p),
+                Err(err) => eprintln!("[corefarmd] {label}: COREFARM_EXPORT {e}: {err}"),
+            }
         }
-        let roots = SYSTEM_ROOTS.iter().map(PathBuf::from).chain(self.exports.iter().cloned()).chain([project.clone()]);
-        let mut fs = JobFs::new(Exports::new(roots), &self.hashes);
+        out
+    }
+
+    /// The job's project, logged the first time it shows up.
+    fn project_for(&self, cwd: &Path, scope: &JobScope) -> PathBuf {
+        let requested = scope.project.as_deref().and_then(|p| std::fs::canonicalize(p).ok());
+        let found = self.projects.find(cwd, requested.as_deref());
+        if self.seen_projects.lock().unwrap().insert(found.root.clone()) {
+            eprintln!("[corefarmd] project {} (found by: {})", found.root.display(), found.why);
+        }
+        found.root
+    }
+
+    /// Works out what the job may read and write, or why it runs locally.
+    fn prepare_exec(&self, label: &str, mut job: ExecJob, scope: &JobScope) -> Result<Prepared, String> {
+        let cwd = normalize(&job.cwd).ok_or("relative cwd")?;
+        let project = self.project_for(&cwd, scope);
+        if let Some(arg) = exports::private_path_arg(&project, &cwd, &job.argv) {
+            return Err(format!("{arg} is in a directory private to each machine, outside the project"));
+        }
+        let program = job.argv.first().cloned().unwrap_or_default();
+        let toolchain = self.toolchains.exports_for(&program);
+        let roots = SYSTEM_ROOTS
+            .iter()
+            .map(PathBuf::from)
+            .chain(self.exports.iter().cloned())
+            .chain(Self::scope_exports(label, scope))
+            .chain(toolchain.iter().cloned())
+            .chain([project.clone()]);
+        let exports = Exports::new(roots);
+        if let Some(why) = self.denials.check(&job.argv, &exports) {
+            return Err(why);
+        }
         job.session = self.session;
         job.allow_network |= self.allow_network;
         job.project = project.display().to_string();
@@ -434,49 +489,94 @@ impl Daemon {
             .iter()
             .filter(|r| Path::new(r).exists() && !project.starts_with(r))
             .map(|r| r.to_string())
+            // A toolchain doesn't change while the daemon runs, either.
+            .chain(
+                toolchain
+                    .iter()
+                    .filter(|t| !project.starts_with(t) && !t.starts_with(&project))
+                    .map(|t| t.display().to_string()),
+            )
             .collect();
+        Ok(Prepared { job, project, exports })
+    }
 
-        let r = self.forward_exec(&addr, job, &mut fs, cancel);
-        let msg = match r {
-            Ok(ExecEvent::Done(res)) => Self::exec_done(label, &addr, &project, &fs, res, start),
-            Ok(ExecEvent::Rejected(why)) => {
-                self.note_rejection(i, &why);
-                eprintln!("[corefarmd] fallback {label}: {addr} rejected job: {why}");
-                DaemonMsg::Fallback(format!("{addr} rejected job: {why}"))
+    fn exec_remote(
+        &self,
+        i: usize,
+        label: &str,
+        job: ExecJob,
+        scope: &JobScope,
+        cancel: &Cancel,
+    ) -> (DaemonMsg, u64) {
+        let start = Instant::now();
+        let addr = self.sched.helper_addr(i);
+        let Prepared { job, project, exports } = match self.prepare_exec(label, job, scope) {
+            Ok(p) => p,
+            Err(why) => {
+                eprintln!("[corefarmd] fallback {label}: {why}");
+                return (DaemonMsg::Fallback(why), 0);
             }
+        };
+        let argv = job.argv.clone();
+        let mut fs = JobFs::new(exports, &self.hashes);
+        let r = self.forward_exec(&addr, job, &mut fs, cancel);
+        let ctx = ExecCtx { i, label, addr: &addr, argv: &argv, project: &project, start };
+        let msg = match r {
+            Ok(ExecEvent::Done(res)) => self.exec_done(&ctx, &fs, res),
+            Ok(ExecEvent::Rejected(why)) => self.exec_rejected(&ctx, &fs, &why),
             Ok(ExecEvent::Fs(_) | ExecEvent::Working) => unreachable!("forward_exec handles these"),
             Err(e) => self.remote_error(i, label, &addr, &e, cancel),
         };
         (msg, fs.bytes_served)
     }
 
-    /// Checks a finished exec job: whatever it read must have been exported,
-    /// whatever it wrote must lie in the project.
-    fn exec_done(
-        label: &str,
-        addr: &str,
-        project: &Path,
-        fs: &JobFs,
-        mut res: ExecResult,
-        start: Instant,
-    ) -> DaemonMsg {
+    fn exec_done(&self, ctx: &ExecCtx, fs: &JobFs, mut res: corefarm_proto::ExecResult) -> DaemonMsg {
         if let Some(first) = fs.denied.first() {
-            let why = format!("job used {first}, which is not exported (add --export to allow it)");
-            eprintln!("[corefarmd] fallback {label}: {why}");
+            return self.denied_fallback(ctx, Path::new(first));
+        }
+        if let Err(why) = exports::validate_outputs(ctx.project, &res.outputs) {
+            eprintln!("[corefarmd] fallback {}: {why}", ctx.label);
             return DaemonMsg::Fallback(why);
         }
-        if let Err(why) = exports::validate_outputs(project, &res.outputs) {
-            eprintln!("[corefarmd] fallback {label}: {why}");
-            return DaemonMsg::Fallback(why);
-        }
-        res.outputs = exports::relevant_outputs(project, res.outputs);
+        res.outputs = exports::relevant_outputs(ctx.project, res.outputs);
         eprintln!(
-            "[corefarmd] remote {addr} exec {label} {}ms (served {} KiB, {} KiB on the wire)",
-            start.elapsed().as_millis(),
+            "[corefarmd] remote {} exec {} {}ms (served {} KiB, {} KiB on the wire)",
+            ctx.addr,
+            ctx.label,
+            ctx.start.elapsed().as_millis(),
             fs.bytes_served / 1024,
             fs.wire_bytes / 1024
         );
         DaemonMsg::ExecDone(res)
+    }
+
+    /// A helper refused or couldn't start the job. When that is because it
+    /// needed an unexported path (the compiler itself, often), say which.
+    fn exec_rejected(&self, ctx: &ExecCtx, fs: &JobFs, why: &str) -> DaemonMsg {
+        let program = ctx.argv.first().map(PathBuf::from).unwrap_or_default();
+        let denied = match fs.denied.first() {
+            Some(d) => Some(PathBuf::from(d)),
+            None => (fs.exports.classify(&program) != Access::Allowed && program.exists()).then_some(program),
+        };
+        if let Some(d) = denied {
+            return self.denied_fallback(ctx, &d);
+        }
+        self.note_rejection(ctx.i, why);
+        eprintln!("[corefarmd] fallback {}: {} rejected job: {why}", ctx.label, ctx.addr);
+        DaemonMsg::Fallback(format!("{} rejected job: {why}", ctx.addr))
+    }
+
+    fn denied_fallback(&self, ctx: &ExecCtx, denied: &Path) -> DaemonMsg {
+        let home = self.toolchains.home.as_deref();
+        let why = denials::message(denied, ctx.project, home);
+        let prefix = ctx
+            .argv
+            .first()
+            .and_then(|p| std::fs::canonicalize(p).ok())
+            .and_then(|real| toolchain::install_prefix(&real));
+        self.denials.remember(ctx.argv, denied, prefix.as_deref(), &why);
+        eprintln!("[corefarmd] fallback {}: {why}", ctx.label);
+        DaemonMsg::Fallback(why)
     }
 
     fn compile_remote(&self, i: usize, label: &str, job: CompileJob, cancel: &Cancel) -> DaemonMsg {
@@ -503,6 +603,11 @@ impl Daemon {
             StubMsg::AcquireMsvc { label, modes, need } => (label, modes, Some(Need::Msvc(need))),
             StubMsg::AcquireGcc { label, modes, need } => {
                 (label, modes, Some(Need::Gcc(self.toolchain_match.apply(need))))
+            }
+            StubMsg::Capacity => {
+                let (local, remote) = self.sched.capacity();
+                write_frame(&mut s, &DaemonMsg::Capacity { local: local as u32, remote: remote as u32 })?;
+                return Ok(());
             }
             StubMsg::CacheHit { label } => {
                 eprintln!("[corefarmd] cached {label}");
@@ -577,7 +682,8 @@ impl Daemon {
                 }
                 RemoteJob::Compile(job)
             }
-            (Mode::Exec, Ok(StubMsg::Exec(job))) => RemoteJob::Exec(job),
+            (Mode::Exec, Ok(StubMsg::Exec(job))) => RemoteJob::Exec(job, JobScope::default()),
+            (Mode::Exec, Ok(StubMsg::ExecScoped { job, scope })) => RemoteJob::Exec(job, scope),
             // Stub exited without sending a job, e.g. preprocessing failed.
             (_, Err(_)) => return Ok(()),
             (_, Ok(other)) => bail!("expected a {mode:?} job, got {other:?}"),
@@ -602,7 +708,7 @@ impl Daemon {
     fn run_remote(&self, i: usize, label: &str, job: RemoteJob, cancel: &Cancel) -> (DaemonMsg, u64) {
         match job {
             RemoteJob::Compile(job) => (self.compile_remote(i, label, job, cancel), 0),
-            RemoteJob::Exec(job) => self.exec_remote(i, label, job, cancel),
+            RemoteJob::Exec(job, scope) => self.exec_remote(i, label, job, &scope, cancel),
         }
     }
 
@@ -727,14 +833,14 @@ const WATCH_TICK: Duration = Duration::from_millis(200);
 /// A job the stub sent for a remote slot.
 enum RemoteJob {
     Compile(CompileJob),
-    Exec(ExecJob),
+    Exec(ExecJob, JobScope),
 }
 
 impl RemoteJob {
     fn key(&self) -> String {
         match self {
             RemoteJob::Compile(j) => watch::job_key(Mode::Compile, &j.compiler),
-            RemoteJob::Exec(j) => watch::job_key(Mode::Exec, j.argv.first().map_or("", String::as_str)),
+            RemoteJob::Exec(j, _) => watch::job_key(Mode::Exec, j.argv.first().map_or("", String::as_str)),
         }
     }
 }
@@ -804,6 +910,16 @@ fn tcp(addr: &str, timeout: Duration) -> Result<TcpStream> {
     s.set_read_timeout(Some(timeout))?;
     s.set_write_timeout(Some(timeout))?;
     Ok(s)
+}
+
+/// What the result handlers of an exec job need to know.
+struct ExecCtx<'a> {
+    i: usize,
+    label: &'a str,
+    addr: &'a str,
+    argv: &'a [String],
+    project: &'a Path,
+    start: Instant,
 }
 
 /// Unix: removes a socket left over from a previous run, refusing to touch
@@ -921,6 +1037,7 @@ fn run() -> Result<()> {
         None => None,
     };
     let helpers = cfg.helpers.iter().map(|(a, n)| Helper::new(a.clone(), *n)).collect();
+    let home = corefarm_proto::config::home_dir().and_then(|h| std::fs::canonicalize(h).ok());
     let daemon = Arc::new(Daemon {
         sched: Scheduler::new(cfg.local_slots, helpers, Platform::current()),
         hashes: HashCache::default(),
@@ -933,6 +1050,14 @@ fn run() -> Result<()> {
         toolchain_match: cfg.toolchain_match,
         lanes: Lanes::default(),
         reports: (!cfg.coordinators.is_empty()).then(|| Mutex::new(Vec::new())),
+        projects: Projects::new(Rules {
+            markers: cfg.project_markers.clone(),
+            detect_workspace: cfg.detect_workspace,
+            home: home.clone(),
+        }),
+        seen_projects: Mutex::default(),
+        toolchains: Toolchains::new(cfg.auto_export_toolchain, home),
+        denials: Denials::default(),
     });
     if !cfg.coordinators.is_empty() {
         let link = CoordLink {
@@ -949,14 +1074,7 @@ fn run() -> Result<()> {
     prepare_endpoint(&cfg.socket)?;
     let listener = ipc::bind(&cfg.socket).with_context(|| format!("bind {}", cfg.socket))?;
     restrict_endpoint(&cfg.socket)?;
-    eprintln!(
-        "[corefarmd] listening on {} (local slots: {}, helpers: {}, coordinator: {}, tls: {})",
-        cfg.socket,
-        cfg.local_slots,
-        cfg.helpers.iter().map(|(a, n)| format!("{a}={n}")).collect::<Vec<_>>().join(", "),
-        if cfg.coordinators.is_empty() { "none".into() } else { cfg.coordinators.join(",") },
-        if cfg.tls.is_some() { "yes" } else { "no" },
-    );
+    eprintln!("[corefarmd] listening on {} ({})", cfg.socket, startup_summary(&cfg));
 
     for conn in listener.incoming() {
         let s = match conn {
@@ -974,6 +1092,24 @@ fn run() -> Result<()> {
         });
     }
     Ok(())
+}
+
+/// The settings shown when the daemon starts: helpers and coordinator only
+/// when there are any.
+fn startup_summary(cfg: &Config) -> String {
+    let mut parts = vec![format!("local slots: {}", cfg.local_slots)];
+    if !cfg.helpers.is_empty() {
+        let list: Vec<String> = cfg.helpers.iter().map(|(a, n)| format!("{a}={n}")).collect();
+        parts.push(format!("helpers: {}", list.join(", ")));
+    }
+    if !cfg.coordinators.is_empty() {
+        parts.push(format!("coordinator: {}", cfg.coordinators.join(",")));
+    }
+    if cfg.helpers.is_empty() && cfg.coordinators.is_empty() {
+        parts.push("no helpers or coordinator configured: all jobs run locally".into());
+    }
+    parts.push(format!("tls: {}", if cfg.tls.is_some() { "yes" } else { "no" }));
+    parts.join(", ")
 }
 
 /// How this initiator shows up in the coordinator: `user@host`.

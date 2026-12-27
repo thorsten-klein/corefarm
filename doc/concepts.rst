@@ -341,8 +341,51 @@ above).
 The project
 -----------
 
-``corefarmd`` derives the *project* of each job from its working directory:
-the nearest ancestor that contains a ``.git`` entry (a directory or a file, so
-submodules and worktrees work). If there is none, the working directory itself
-is the project. Sandboxed jobs may read and write inside the project; see
-:ref:`export-policy`.
+``corefarmd`` derives the *project* of each job from its working directory.
+Sandboxed jobs may read and write inside the project; see
+:ref:`export-policy`. Walking up from the working directory, the first rule
+that matches wins:
+
+#. :envvar:`COREFARM_PROJECT_ROOT`, if it contains the working directory;
+#. the nearest directory holding a file named ``.corefarm-root`` (its
+   content doesn't matter);
+#. the nearest directory holding one of the names in ``[daemon]
+   project_markers`` (empty by default);
+#. a *workspace* of several repositories (``[daemon] detect_workspace``, on
+   by default), see below;
+#. the nearest directory holding a ``.git`` entry (a directory or a file, so
+   submodules and worktrees work);
+#. the working directory itself.
+
+Your home directory, its parents and ``/`` are never a project, whatever
+markers they hold.
+
+**Workspaces.** Builds that use several repositories side by side (an
+application, an OS and some modules, each a git repository, managed by a
+manifest tool or by hand) need all of them in one project. A *workspace
+directory* is a directory without ``.git`` of its own in which at least two
+direct subdirectories are git repositories. corefarmd looks for one:
+
+* at the parent of the repository the working directory is in
+  (``ws/app/build`` → ``ws``), or
+* when the working directory isn't in a repository (``ws/build``), at the
+  working directory and its parents, taking the first one.
+
+From there it moves up while the parent is a workspace directory too
+(``ws/modules/hal`` → ``ws/modules`` → ``ws``), and stops early at a
+workspace directory that holds a hidden directory other than ``.git``, where
+manifest tools keep their state.
+
+The rule can take in too much when a workspace lies in a directory that holds
+two or more other repositories directly (``~/work/ws`` next to
+``~/work/project1``, ``~/work/project2``, without a manifest state directory
+in ``ws``): the project becomes ``~/work``. It also treats any directory of
+repositories (``~/src/a``, ``~/src/b``) as one project. Both only widen what
+sandboxed jobs may read and write. To decide yourself, put an empty
+``.corefarm-root`` file into the right directory, or turn the rule off with
+``detect_workspace = false``. corefarmd logs the project it uses, and the
+rule that found it, the first time a job runs in it:
+
+.. code-block:: text
+
+   [corefarmd] project /home/me/ws (found by: workspace of several repositories)

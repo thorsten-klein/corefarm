@@ -42,7 +42,7 @@ use only helpers with your exact ``cl.exe``.
 
 .. code-block:: text
 
-   [corefarm-helper] MSVC toolchains: clang-cl 17.0.6
+   [corefarm-helper] listening on 0.0.0.0:7700 (slots: 32, sandbox: yes, network: isolated, tls: yes, msvc: clang-cl 17.0.6)
    [corefarmd] helper build1:7700: linux/x86_64, sandbox: yes, slots: 32, clang-cl 17.0.6
 
 CMake with Ninja

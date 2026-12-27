@@ -6,7 +6,10 @@
 //!    (Windows: `%APPDATA%\corefarm\config.toml`)
 //! 3. `/etc/corefarm/config.toml` (Unix)
 //!
-//! Every setting is optional, and command line options override it:
+//! Every setting is optional, and command line options override it. Path
+//! settings may start with `~` and contain `$VAR` / `${VAR}`, which are
+//! expanded from the environment of the program reading the file, so one
+//! file can be shared by a team:
 //!
 //! ```toml
 //! [daemon]
@@ -15,8 +18,11 @@
 //! coordinator = ["coord:7690", "coord2:7690"]   # or one string
 //! pool = "default"
 //! priority = 1
-//! exports = ["/home/me/sdk"]
-//! tls = "/home/me/.config/corefarm/tls"
+//! exports = ["~/sdk"]
+//! tls = "~/.config/corefarm/tls"
+//! auto_export_toolchain = true
+//! project_markers = [".workspace-root"]
+//! detect_workspace = true
 //! timeout = 300
 //! allow_network = false
 //! remote_tools = ["glslc", "protoc"]
@@ -104,6 +110,15 @@ pub struct DaemonConfig {
     /// mode: `"version"` (default: target, version and `--version` banner)
     /// or `"exact"` (also the same binaries).
     pub toolchain_match: Option<String>,
+    /// Export the installation directory of the compiler an exec job runs,
+    /// plus its sysroot (default: true).
+    pub auto_export_toolchain: Option<bool>,
+    /// File or directory names that mark a project root (checked after
+    /// `.corefarm-root`, nearest ancestor first).
+    pub project_markers: Vec<String>,
+    /// Treat a directory holding several git repositories as one project
+    /// (default: true).
+    pub detect_workspace: Option<bool>,
 }
 
 #[derive(Deserialize, Debug, Default, Clone, PartialEq)]
@@ -255,8 +270,91 @@ impl Config {
     }
 
     pub fn parse(text: &str) -> anyhow::Result<Config> {
-        Ok(toml::from_str(text)?)
+        let mut c: Config = toml::from_str(text)?;
+        c.expand_paths();
+        Ok(c)
     }
+
+    /// Expands `~` and environment variables in every path setting.
+    fn expand_paths(&mut self) {
+        let d = &mut self.daemon;
+        expand_opt_str(&mut d.socket);
+        d.exports.iter_mut().for_each(expand_pathbuf);
+        expand_opt(&mut d.tls);
+        let h = &mut self.helper;
+        expand_opt(&mut h.workdir);
+        expand_opt(&mut h.tls);
+        expand_opt_str(&mut h.clang_cl);
+        expand_opt_str(&mut h.cl);
+        expand_opt(&mut self.cache.dir);
+        expand_opt(&mut self.cache.remote_ca);
+        let c = &mut self.coordinator;
+        expand_opt(&mut c.tls);
+        expand_opt(&mut c.state);
+        expand_opt(&mut c.users);
+    }
+}
+
+fn expand_pathbuf(p: &mut PathBuf) {
+    if let Some(s) = p.to_str() {
+        *p = PathBuf::from(expand(s));
+    }
+}
+
+fn expand_opt(p: &mut Option<PathBuf>) {
+    if let Some(p) = p {
+        expand_pathbuf(p);
+    }
+}
+
+fn expand_opt_str(s: &mut Option<String>) {
+    if let Some(s) = s {
+        *s = expand(s);
+    }
+}
+
+/// The home directory: `$HOME`, else `%USERPROFILE%`.
+pub fn home_dir() -> Option<PathBuf> {
+    std::env::var_os("HOME").or_else(|| std::env::var_os("USERPROFILE")).filter(|h| !h.is_empty()).map(PathBuf::from)
+}
+
+/// Expands a leading `~` (alone or followed by a path separator) to the home
+/// directory, and `$VAR` / `${VAR}` to the variable's value. Unset variables
+/// are left as written, so the mistake shows up in the error about the path.
+pub fn expand(s: &str) -> String {
+    let rest = match (s.strip_prefix('~'), home_dir()) {
+        (Some(r), Some(home)) if r.is_empty() || r.starts_with('/') || r.starts_with('\\') => {
+            format!("{}{r}", home.display())
+        }
+        _ => s.to_owned(),
+    };
+    expand_vars(&rest)
+}
+
+fn expand_vars(s: &str) -> String {
+    let mut out = String::with_capacity(s.len());
+    let mut rest = s;
+    while let Some(i) = rest.find('$') {
+        out.push_str(&rest[..i]);
+        let after = &rest[i + 1..];
+        let (name, len) = match after.strip_prefix('{') {
+            Some(b) => match b.find('}') {
+                Some(end) => (&b[..end], end + 2),
+                None => ("", 0),
+            },
+            None => {
+                let end = after.find(|c: char| !(c.is_ascii_alphanumeric() || c == '_')).unwrap_or(after.len());
+                (&after[..end], end)
+            }
+        };
+        match std::env::var(name).ok().filter(|_| !name.is_empty()) {
+            Some(v) => out.push_str(&v),
+            None => out.push_str(&rest[i..i + 1 + len]),
+        }
+        rest = &after[len..];
+    }
+    out.push_str(rest);
+    out
 }
 
 /// Splits `host:port[=slots]`.
@@ -338,6 +436,26 @@ mod tests {
         assert_eq!(c.daemon.straggler_secs, Some(5));
         assert_eq!(c.daemon.stall_timeout, Some(3));
         assert_eq!(c.daemon.retry_failed_locally, Some(false));
+    }
+
+    #[test]
+    fn expands_home_and_variables() {
+        let home = home_dir().expect("HOME set in tests");
+        let h = home.display();
+        // SAFETY: tests in this module don't read this variable concurrently.
+        unsafe { std::env::set_var("COREFARM_TEST_SDK", "/opt/sdk") };
+        assert_eq!(expand("~/sdk"), format!("{h}/sdk"));
+        assert_eq!(expand("~"), h.to_string());
+        assert_eq!(expand("~user/x"), "~user/x");
+        assert_eq!(expand("$COREFARM_TEST_SDK/bin"), "/opt/sdk/bin");
+        assert_eq!(expand("${COREFARM_TEST_SDK}-1.0"), "/opt/sdk-1.0");
+        assert_eq!(expand("$COREFARM_TEST_UNSET_X/a"), "$COREFARM_TEST_UNSET_X/a");
+        assert_eq!(expand("${unterminated"), "${unterminated");
+        assert_eq!(expand("a$"), "a$");
+        let c = Config::parse("[daemon]\nexports = [\"~/sdk-1.0\", \"$COREFARM_TEST_SDK\"]\n").unwrap();
+        assert_eq!(c.daemon.exports, [home.join("sdk-1.0"), PathBuf::from("/opt/sdk")]);
+        let c = Config::parse("[cache]\ndir = \"~/.cache/cf\"\n").unwrap();
+        assert_eq!(c.cache.dir, Some(home.join(".cache/cf")));
     }
 
     #[test]

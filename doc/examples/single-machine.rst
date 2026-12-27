@@ -61,7 +61,7 @@ Include a header from outside the project:
 
    $ mkdir -p ../elsewhere && echo '#define X 1' > ../elsewhere/x.h
    $ COREFARM_VERBOSE=1 corefarm gcc -I../elsewhere -include x.h -c src/hello.c -o hello.o
-   corefarm: job used /home/me/elsewhere/x.h, which is not exported (add --export to allow it); running locally
+   corefarm: job used /home/me/elsewhere/x.h, which is not exported; add `exports = ["~/elsewhere"]` to [daemon] in /home/me/.config/corefarm/config.toml and restart corefarmd, or build with `corefarm run --export ~/elsewhere`; running locally
 
 Restart ``corefarmd`` with ``--export ../elsewhere`` and the job runs remotely
 again.

@@ -77,9 +77,12 @@ silently ignored.
 * ``corefarm`` (the wrapper) ignores a broken file and uses its defaults, so
   a bad file never breaks a build.
 
-Paths are used as written: ``~`` and environment variables are not expanded,
-and relative paths are relative to the program's working directory. Use
-absolute paths.
+In every path setting (``exports``, ``tls``, ``socket``, ``workdir``,
+``dir``, ``remote_ca``, ``state``, ``users``, ``clang_cl``, ``cl``), a
+leading ``~`` stands for the home directory and ``$VAR`` or ``${VAR}`` for an
+environment variable of the program reading the file, so one file can be
+shared by a team (``exports = ["~/sdk-1.0"]``). Unset variables are left as
+written. Relative paths are relative to the program's working directory.
 
 Example
 -------
@@ -96,8 +99,11 @@ optional; a real file usually needs a handful.
    coordinator = ["coord.example.com:7690", "coord2.example.com:7690"]   # or one string
    pool = "default"
    priority = 1
-   exports = ["/home/me/sdk"]
-   tls = "/home/me/.config/corefarm/tls"
+   exports = ["~/sdk"]                         # ~ and $VAR are expanded
+   tls = "~/.config/corefarm/tls"
+   auto_export_toolchain = true                # export the compiler's installation
+   project_markers = []                        # extra project root markers
+   detect_workspace = true                     # several repos side by side = one project
    timeout = 300                               # cap for one remote attempt, seconds
    allow_network = false                       # ask helpers for network access
    remote_tools = ["protoc", "glslc"]          # default: none
@@ -185,6 +191,18 @@ Reference
    * - ``exports``
      - list of paths
      - :option:`corefarmd --export`. Each directory must exist.
+   * - ``auto_export_toolchain``
+     - boolean
+     - Export the installation of the compiler an exec job runs, and its
+       sysroot (default: ``true``). See :ref:`export-policy`.
+   * - ``project_markers``
+     - list of strings
+     - File or directory names that mark a project root, checked after
+       ``.corefarm-root`` (default: none). See :ref:`project-root`.
+   * - ``detect_workspace``
+     - boolean
+     - Treat a directory holding several git repositories as one project
+       (default: ``true``). See :ref:`project-root`.
    * - ``tls``
      - path
      - :option:`corefarmd --tls`

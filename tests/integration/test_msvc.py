@@ -73,7 +73,7 @@ def assert_objects(project, names):
 
 
 def test_helper_advertises_clang_cl(msvc_farm):
-    assert re.search(r"MSVC toolchains: clang-cl \d", msvc_farm.helpers[0].text())
+    assert re.search(r"msvc: clang-cl \d", msvc_farm.helpers[0].text())
     assert "clang-cl" in msvc_farm.daemon.text()
 
 

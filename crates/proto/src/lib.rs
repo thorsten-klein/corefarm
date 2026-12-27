@@ -10,11 +10,13 @@
 //! corefarmd -> stub       RunLocal | RunLocalBecause(reason)
 //!                                                  (stub runs locally, holds socket; EOF frees slot)
 //!                       | RunRemote(mode)
-//! stub      -> corefarmd  Compile(job) | Exec(job) (matching mode)
+//! stub      -> corefarmd  Compile(job) | Exec(job) | ExecScoped{job, scope} (matching mode)
 //! corefarmd -> stub       Done(result) | ExecDone(result) | Fallback(reason)
 //!                       | Speculate(reason), then one of the above later: the
 //!                         stub also starts the job locally and keeps whichever
 //!                         result comes first (it sends LocalDone if local won)
+//!
+//! stub      -> corefarmd  Capacity  -> DaemonMsg::Capacity{local, remote}
 //!
 //! corefarmd -> helper     Hello{version}                       -> HelperReply::Hello(info)
 //! corefarmd -> helper     Compile{version, job}                -> HelperReply::Working (repeated)
@@ -381,6 +383,24 @@ pub enum StubMsg {
         modes: Modes,
         need: gcc::GccNeed,
     },
+    /// `Exec` plus per-build settings from the stub's environment.
+    ExecScoped {
+        job: ExecJob,
+        scope: JobScope,
+    },
+    /// Asks for the slots this daemon can use; answered with `DaemonMsg::Capacity`.
+    Capacity,
+}
+
+/// Per-build settings a stub sends with an exec job (`COREFARM_PROJECT_ROOT`,
+/// `COREFARM_EXPORT`). The daemon only accepts them from its own user (the
+/// local socket is private).
+#[derive(Serialize, Deserialize, Debug, Clone, Default, PartialEq)]
+pub struct JobScope {
+    /// Project root to use instead of the detected one.
+    pub project: Option<String>,
+    /// Extra directories the job may read.
+    pub exports: Vec<String>,
 }
 
 /// Messages from `corefarmd` to `corefarm`.
@@ -398,6 +418,11 @@ pub enum DaemonMsg {
     /// `RunLocal`, because no helper can take the job (protocol 6), e.g. none
     /// has a matching toolchain. The stub reports the reason.
     RunLocalBecause(String),
+    /// Slots: local ones, and those of helpers that are up right now.
+    Capacity {
+        local: u32,
+        remote: u32,
+    },
 }
 
 /// Messages from `corefarmd` to `corefarm-helper`. One request per TCP connection.

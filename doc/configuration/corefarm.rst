@@ -87,10 +87,19 @@ The library is embedded in the ``corefarm`` binary and extracted to
 
 .. option:: --intercept PROG,...
 
-   Programs to route through corefarm, by name (comma separated). Replaces
-   the default list: ``cc``, ``c++``, ``gcc``, ``g++``, ``clang``,
-   ``clang++``, and versioned variants such as ``gcc-13`` or ``clang-18``
-   found in ``PATH``.
+   Programs to route through corefarm, by file name (comma separated).
+   Replaces the default, ``@compilers``: every ``cc``, ``c++``, ``gcc``,
+   ``g++``, ``clang`` and ``clang++``, also with a target prefix
+   (``arm-none-eabi-gcc``, ``x86_64-linux-gnu-g++``) and/or a version suffix
+   (``gcc-13``, ``clang-18``), wherever the program is installed, so cross
+   compilers called by absolute path are covered without configuration.
+   ``@compilers`` can be part of the list: ``--intercept @compilers,mycc``.
+
+.. option:: --export DIR
+
+   Let remote jobs of this build read ``DIR`` (repeatable). Adds to
+   :envvar:`COREFARM_EXPORT`, which the wrappers send to ``corefarmd`` with
+   each job; the daemon's own exports stay as they are.
 
 .. option:: --exec PROG,...
 
@@ -111,20 +120,33 @@ Examples:
    $ corefarm run --intercept g++,clang++ -- make -j64        # only C++ compiles
    $ corefarm run --exec protoc,flatc -- make -j64            # plus code generators
 
+**Parallelism.** When ``corefarmd`` has helpers, ``run`` sets
+``MAKEFLAGS=-jN`` and ``CMAKE_BUILD_PARALLEL_LEVEL=N`` for the build, ``N``
+being the daemon's local slots plus the slots of the helpers that are up,
+unless they are already set. ``make`` and ``cmake --build`` follow them; a
+``-j`` on the command line still wins. ``ninja`` has no such variable: pass
+``-j N`` yourself.
+
 When the command ends, ``run`` prints a short summary on stderr:
 
 .. code-block:: text
 
-   [corefarm] build finished in 41.3 s: 812 jobs (640 remote, 120 local, 40 cached, 12 fallback), cache hits 5 %; 37 other commands ran locally
-   [corefarm] top fallback reasons: 9x job used /opt/sdk/include/x.h, which is not exported (add --export to allow it); 3x 10.0.0.12:7700: connection refused
+   [corefarm] build finished in 41.3 s: 812 jobs (640 remote, 120 local, 40 cached, 12 fallback), cache hits 5 %; 37 other compiler calls ran locally (linking, preprocessing, compiler checks)
+   [corefarm] top fallback reasons: 9x job used /data/sdk/include/x.h, which is not exported; add `exports = ["/data/sdk"]` to [daemon] in /home/me/.config/corefarm/config.toml and restart corefarmd, or build with `corefarm run --export /data/sdk`; 3x 10.0.0.12:7700: connection refused
 
 * *remote*: ran on a helper; *local*: ran on one of ``corefarmd``'s local
   slots; *cached*: answered by the :doc:`result cache <../cache>`;
   *fallback*: tried the farm, then ran locally (the reason is shown; also
   when ``corefarmd`` isn't running).
-* *other commands*: intercepted programs that can't be distributed, such as
-  link steps and compiler probes. They don't count as jobs.
+* *other compiler calls*: intercepted programs that can't be distributed,
+  such as link steps and compiler probes. They don't count as jobs.
 * The cache hit rate is cached jobs divided by all jobs.
+* ``hint:`` lines follow when the build didn't use the farm well: no
+  compiler call was intercepted at all; never more jobs ran at once than
+  ``corefarmd`` has local slots while helpers were available (with the
+  ``-j`` to use instead); or compiler calls came from a ccache launcher,
+  which preprocesses locally (corefarm's own :doc:`result cache
+  <../cache>` replaces it).
 
 Every wrapper started by the build appends one line to a temporary file
 that ``run`` reads at the end, so the summary covers exactly this build,

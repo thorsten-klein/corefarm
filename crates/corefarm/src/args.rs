@@ -263,21 +263,77 @@ pub fn exec_eligible(args: &[String]) -> bool {
     compiles && !host_specific
 }
 
-/// Short description of a job for logs: the first input-like argument.
+/// Short description of a job for logs: its source file if one is named
+/// (also inside `@response` files), else the first input-like argument.
 pub fn label(program: &str, args: &[String]) -> String {
     let name = corefarm_proto::compiler_basename(program);
+    let args = expand_response_files(args);
+    let mut first = None;
     let mut it = args.iter();
     while let Some(a) = it.next() {
         if a == "-o" || OTHER_WITH_VALUE.contains(&a.as_str()) || PRE_WITH_VALUE.contains(&a.as_str()) {
             it.next();
-        } else if !a.starts_with('-') {
-            // Keep logs readable for `sh -c '<long script>'`.
-            let short: String = a.chars().take(48).collect();
-            let more = if short.len() < a.len() { "..." } else { "" };
-            return format!("{name} {short}{more}");
+        } else if is_source_name(a) {
+            return format!("{name} {}", shorten(a));
+        } else if !a.starts_with('-') && first.is_none() {
+            first = Some(a);
         }
     }
-    name.to_owned()
+    match first {
+        Some(a) => format!("{name} {}", shorten(a)),
+        None => name.to_owned(),
+    }
+}
+
+/// Keeps logs readable for `sh -c '<long script>'`.
+fn shorten(a: &str) -> String {
+    let short: String = a.chars().take(48).collect();
+    let more = if short.len() < a.len() { "..." } else { "" };
+    format!("{short}{more}")
+}
+
+fn is_source_name(a: &str) -> bool {
+    !a.starts_with('-')
+        && Path::new(a).extension().and_then(std::ffi::OsStr::to_str).is_some_and(|e| {
+            matches!(e, "c" | "cc" | "cp" | "cxx" | "cpp" | "CPP" | "c++" | "C" | "s" | "S" | "sx" | "m" | "mm")
+        })
+}
+
+/// Arguments with `@file` replaced by the file's words (whitespace-separated,
+/// simple quotes honored), one level deep. Unreadable files stay as they are.
+fn expand_response_files(args: &[String]) -> Vec<String> {
+    let mut out = Vec::new();
+    for a in args {
+        match a.strip_prefix('@').and_then(|f| std::fs::read_to_string(f).ok()) {
+            Some(text) => out.extend(split_words(&text)),
+            None => out.push(a.clone()),
+        }
+    }
+    out
+}
+
+fn split_words(text: &str) -> Vec<String> {
+    let mut words = Vec::new();
+    let mut cur = String::new();
+    let mut quote = None;
+    let mut chars = text.chars();
+    while let Some(c) = chars.next() {
+        match (quote, c) {
+            (Some(q), c) if c == q => quote = None,
+            (None, '"' | '\'') => quote = Some(c),
+            (_, '\\') => cur.extend(chars.next()),
+            (None, c) if c.is_whitespace() => {
+                if !cur.is_empty() {
+                    words.push(std::mem::take(&mut cur));
+                }
+            }
+            (_, c) => cur.push(c),
+        }
+    }
+    if !cur.is_empty() {
+        words.push(cur);
+    }
+    words
 }
 
 #[cfg(test)]
@@ -348,6 +404,17 @@ mod tests {
         assert_eq!(label("/usr/bin/gcc", &v(&["-I", "inc", "-o", "x.o", "-c", "src/a.c"])), "gcc src/a.c");
         assert_eq!(label("protoc", &v(&["--cpp_out=.", "msg.proto"])), "protoc msg.proto");
         assert_eq!(label("gcc", &v(&["--version"])), "gcc");
+        assert_eq!(label("gcc", &v(&["-MD", "dep", "-c", "x.S"])), "gcc x.S");
+    }
+
+    #[test]
+    fn label_looks_into_response_files() {
+        let rsp = std::env::temp_dir().join(format!("corefarm-label-{}.rsp", std::process::id()));
+        std::fs::write(&rsp, "-I\"inc dir\" -DX=1\n-c 'src/my file.c' -o out.o\n").unwrap();
+        let arg = format!("@{}", rsp.display());
+        assert_eq!(label("/sdk/bin/arm-none-eabi-gcc", &v(&[&arg])), "arm-none-eabi-gcc src/my file.c");
+        let _ = std::fs::remove_file(&rsp);
+        assert_eq!(label("gcc", &v(&["@/nonexistent.rsp"])), "gcc @/nonexistent.rsp");
     }
 
     #[test]

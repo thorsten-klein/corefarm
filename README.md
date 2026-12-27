@@ -213,7 +213,7 @@ For anything beyond a trusted lab network, turn on [mutual TLS](#security).
 ### `corefarm run` (Linux)
 
 ```sh
-corefarm run [--intercept PROG,...] [--exec PROG,...] -- <command> [args...]
+corefarm run [--intercept PROG,...] [--exec PROG,...] [--export DIR] -- <command> [args...]
 ```
 
 Starts the build with a small `LD_PRELOAD` library (embedded in the
@@ -221,9 +221,15 @@ Starts the build with a small `LD_PRELOAD` library (embedded in the
 build's process tree through `corefarm`. No `CC=`, no build file changes, and
 it also catches compilers called from scripts and nested builds.
 
-- `--intercept` replaces the list of intercepted programs (default: `cc`,
-  `c++`, `gcc`, `g++`, `clang`, `clang++` and versioned ones such as `gcc-13`
-  found in `PATH`).
+- `--intercept` replaces the list of intercepted programs (default:
+  `@compilers`, every `cc`, `c++`, `gcc`, `g++`, `clang`, `clang++`, also with
+  a target prefix or version suffix such as `arm-none-eabi-gcc` or `gcc-13`,
+  wherever it is installed).
+- `--export DIR` lets remote jobs of this build read `DIR` (same as
+  `COREFARM_EXPORT`).
+- With helpers available, `MAKEFLAGS=-jN` and `CMAKE_BUILD_PARALLEL_LEVEL=N`
+  (local plus helper slots) are set unless already set. The summary hints at
+  a better `-j` when helpers stayed idle.
 - `--exec` adds non-compiler programs that may run remotely in the sandbox,
   such as code generators. Only list deterministic tools that read and write
   files and do nothing else.
@@ -257,7 +263,7 @@ incremental builds keep working.
 | `--socket ENDPOINT` | see below | Where `corefarm` connects |
 | `--local-slots N` | CPU count | Jobs run locally before helpers are used. `0` sends everything remote. |
 | `--helper ADDR[=SLOTS]` | slots: 4 | Helper address and slot count. Repeatable. |
-| `--export DIR` | | Let sandboxed jobs read `DIR` too. Repeatable. |
+| `--export DIR` | | Let sandboxed jobs read `DIR` too. Repeatable. The compiler's own installation is exported automatically (`auto_export_toolchain`). |
 | `--tls DIR` | | Mutual TLS with `DIR/ca.pem`, `DIR/initiator.pem`, `DIR/initiator.key` |
 | `--timeout SECS` | 300 | Max time of one remote attempt before falling back (late jobs also run locally earlier, see `--straggler-secs`) |
 | `--coordinator ADDR` | | Get helpers from a coordinator (`host:port`) and report jobs to it. Several (comma-separated or repeated) are tried in order. |
@@ -503,8 +509,14 @@ browser.
 
 **What a sandboxed job can read.** `corefarmd` serves only:
 - system directories (`/usr`, `/bin`, `/lib*`, `/opt`, `/etc/alternatives`, `/etc/ld.so.*`, `/nix/store`),
-- the project: the nearest directory above the job's working directory that contains `.git`,
-- directories given with `--export`.
+- the project: the nearest directory above the job's working directory with a
+  `.corefarm-root` file, else a directory holding several git repositories
+  side by side (a multi-repository workspace), else the nearest one with `.git`
+  (see the docs, "The project"),
+- the installation of the compiler the job runs (prefix and sysroot; only
+  directories owned by you or root, never your home directory itself),
+- directories given with `--export`, `[daemon] exports` (`~` and `$VAR` are
+  expanded) or `COREFARM_EXPORT`.
 
 Everything else, such as the rest of your home directory, `~/.ssh` or
 `/etc/shadow`, is never sent. If a job touches an existing file there, its

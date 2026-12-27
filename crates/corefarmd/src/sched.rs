@@ -253,6 +253,15 @@ impl Scheduler {
         self.state.lock().unwrap().helpers[i].addr.clone()
     }
 
+    /// Local slots, and slots of helpers that are up (capped by the
+    /// coordinator's limit), for `corefarm run` to size the build's `-j`.
+    pub fn capacity(&self) -> (usize, usize) {
+        let st = self.state.lock().unwrap();
+        let now = Instant::now();
+        let remote: usize = st.helpers.iter().filter(|h| h.is_up(now)).map(|h| h.slots).sum();
+        (self.local_total, st.max_remote.map_or(remote, |m| remote.min(m)))
+    }
+
     pub fn helper_count(&self) -> usize {
         self.state.lock().unwrap().helpers.len()
     }
