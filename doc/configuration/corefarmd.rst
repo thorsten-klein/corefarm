@@ -71,6 +71,13 @@ Options
    coordinator is unreachable, the daemon keeps the helpers it has and
    retries every 5 seconds.
 
+.. option:: --allow-network
+
+   Ask helpers to give this initiator's exec-mode jobs network access. Only
+   helpers started with :option:`corefarm-helper --allow-network` grant it;
+   elsewhere jobs stay isolated. For single commands, use
+   :envvar:`COREFARM_ALLOW_NETWORK` instead. See :ref:`network-isolation`.
+
 .. option:: --config FILE
 
    Read the ``[daemon]`` section of this file instead of the default

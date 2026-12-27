@@ -77,13 +77,53 @@ ones:
 ``refusing to sandbox jobs as root``
    Run the helper as a normal user.
 
+``network isolation unavailable: ...``
+   See :ref:`troubleshoot-netns`.
+
+.. _troubleshoot-netns:
+
+Network namespace problems
+--------------------------
+
+Exec jobs run in their own network namespace (see :ref:`network-isolation`).
+The helper checks at startup that it can create one and bring its loopback
+interface up. If that fails, the helper never runs a job unisolated:
+
+* without :option:`corefarm-helper --allow-network` it logs
+  ``exec jobs disabled: network isolation unavailable: <reason>`` and takes
+  compile-mode jobs only;
+* with it, it warns and runs only jobs whose initiator asked for the network;
+  the others are rejected with ``network isolation is not available on this
+  helper`` and run locally.
+
+Common reasons:
+
+``unshare(net): Operation not permitted``
+   A seccomp profile or security module forbids new network namespaces even
+   inside the user namespace. In containers, allow ``unshare``/``clone`` with
+   ``CLONE_NEWNET`` in the seccomp profile, or run the helper outside the
+   container.
+
+``bring up loopback: SIOCSIFFLAGS lo: ...``
+   The namespace was created but its loopback interface couldn't be
+   configured. Check the kernel log; this points at a restrictive security
+   module.
+
+A job fails or behaves differently remotely because it needs the network
+(downloads, license servers, a remote cache)? Either keep it local, or
+allow the network on the helpers that may be used for it and ask for it on
+the initiator, for that command only (:envvar:`COREFARM_ALLOW_NETWORK`) or
+for all jobs (:option:`corefarmd --allow-network`).
+
 Exec jobs are slow
 ------------------
 
 The first job on a fresh helper
-   It fetches the toolchain: typically 30–300 MB, depending on the compiler
-   and your locale (``/usr/lib/locale/locale-archive`` is large). Later jobs
-   use the helper's cache. A small ``--cache-size`` causes repeated fetches.
+   It fetches the toolchain: typically 20–150 MB, depending on the compiler.
+   Large files are fetched block by block, only as far as they are read (see
+   :ref:`block-transfer`), so the 200+ MB ``locale-archive`` costs a few
+   blocks. Later jobs use the helper's cache. A small ``--cache-size`` causes
+   repeated fetches. The helper's log line per job shows what was fetched.
 
 Find out what a job reads
    Start the helper with :envvar:`COREFARM_FS_TRACE`:

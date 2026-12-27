@@ -19,6 +19,14 @@ Environment variables
    ``,``) that may run remotely in the sandbox. ``corefarm run --exec`` sets
    it. Example: ``COREFARM_EXEC=protoc:flatc``.
 
+.. envvar:: COREFARM_ALLOW_NETWORK
+
+   Used by ``corefarm``. When set to anything but empty or ``0``, exec-mode
+   jobs started with it ask for network access in the sandbox, for example
+   ``COREFARM_ALLOW_NETWORK=1 corefarm run --exec npm -- make``. Only helpers
+   started with :option:`corefarm-helper --allow-network` grant it. See
+   :ref:`network-isolation`.
+
 .. envvar:: COREFARM_NO_EXEC
 
    Used by ``corefarm``. When set, exec mode is never used; compiles use

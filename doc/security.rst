@@ -144,10 +144,43 @@ Each exec-mode job runs
 * with ``no_new_privs`` (no setuid escalation) and killed when the helper dies,
 * with a read-only view of the initiator's exported files, a throwaway overlay
   for writes, and its own ``/tmp``,
+* in its own network namespace (see below),
 * with a time limit (``--timeout``).
 
-Not isolated yet: the network, and ``/dev``, ``/proc`` and ``/sys``, which are
-the helper's. Run helpers under a dedicated user account.
+Not isolated yet: ``/dev``, ``/proc`` and ``/sys``, which are the helper's.
+Run helpers under a dedicated user account.
+
+.. _network-isolation:
+
+Network isolation
+~~~~~~~~~~~~~~~~~
+
+By default every exec-mode job gets a network namespace of its own in which
+only the loopback interface is up. Tools that talk to themselves over
+``127.0.0.1`` keep working, but a job can't reach the helper's network, the
+internet, or services listening on the helper's own loopback (a database, a
+local proxy, the helper's own port). Abstract Unix sockets are per network
+namespace too, so those of the helper's desktop session are out of reach.
+
+A job gets the helper's network only when **both** sides agree:
+
+* the initiator asks for it, for all its jobs (:option:`corefarmd
+  --allow-network`, ``[daemon] allow_network``) or for one command
+  (:envvar:`COREFARM_ALLOW_NETWORK`), **and**
+* the helper permits it (:option:`corefarm-helper --allow-network`,
+  ``[helper] allow_network``).
+
+The helper always has the last word: without its permission, requests are
+ignored and the job runs isolated. Only allow the network on helpers whose
+network a farm member may use, and keep in mind that such jobs can reach
+whatever the helper's machine can.
+
+The helper checks at startup that it can create network namespaces. If it
+can't, it fails closed: a job that should be isolated is never run without
+isolation. A helper without :option:`corefarm-helper --allow-network` then
+disables exec mode entirely (``sandbox: no``, compile mode still works); one
+with it runs only the jobs whose initiator asked for the network and rejects
+the others, which then run locally. See :ref:`troubleshoot-netns`.
 
 Compile-mode jobs run only known compiler names and refuse plugin, spec,
 wrapper and output-path flags. Each runs in its own scratch directory.

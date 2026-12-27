@@ -92,6 +92,7 @@ optional; a real file usually needs a handful.
    exports = ["/home/me/sdk"]
    tls = "/home/me/.config/corefarm/tls"
    timeout = 600
+   allow_network = false                       # ask helpers for network access
 
    [helper]
    listen = "0.0.0.0:7700"                     # default: 127.0.0.1:7700
@@ -106,6 +107,7 @@ optional; a real file usually needs a handful.
    advertise = "build1.example.com:7700"
    schedule = ["18:00-08:00"]                  # default: always
    max_load = 0.8                              # default: no limit
+   allow_network = false                       # grant network access on request
 
    [cache]
    enabled = true                              # default: false
@@ -154,6 +156,9 @@ Reference
    * - ``timeout``
      - integer (seconds)
      - :option:`corefarmd --timeout`
+   * - ``allow_network``
+     - boolean
+     - :option:`corefarmd --allow-network`
 
 ``[helper]``
 ~~~~~~~~~~~~
@@ -202,6 +207,9 @@ Reference
    * - ``max_load``
      - number
      - :option:`corefarm-helper --max-load`
+   * - ``allow_network``
+     - boolean
+     - :option:`corefarm-helper --allow-network`
 
 ``[cache]``
 ~~~~~~~~~~~

@@ -87,19 +87,22 @@ Exec mode lets helpers run jobs without any toolchain installed. It needs:
   most distributions; no ``fusermount`` needed),
 * a helper running as a **normal user**. The helper refuses to sandbox jobs
   as root.
+* network namespaces inside the user namespace, for
+  :ref:`network isolation <network-isolation>` (available wherever user
+  namespaces are, unless a seccomp profile forbids them).
 
 The helper checks all of this at startup:
 
 .. code-block:: text
 
-   [corefarm-helper] listening on 0.0.0.0:7700 (slots: 16, sandbox: yes, tls: yes)
+   [corefarm-helper] listening on 0.0.0.0:7700 (slots: 16, sandbox: yes, network: isolated, tls: yes)
 
 If something is missing, it says why and accepts compile-mode jobs only:
 
 .. code-block:: text
 
    [corefarm-helper] exec jobs disabled: unshare(user, mount): Operation not permitted (os error 1)
-   [corefarm-helper] listening on 0.0.0.0:7700 (slots: 16, sandbox: no, tls: yes)
+   [corefarm-helper] listening on 0.0.0.0:7700 (slots: 16, sandbox: no, network: isolated, tls: yes)
 
 Common fixes:
 
