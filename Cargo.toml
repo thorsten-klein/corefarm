@@ -1,0 +1,24 @@
+[workspace]
+resolver = "3"
+members = [
+    "crates/proto",
+    "crates/corefarmd",
+    "crates/corefarm-helper",
+    "crates/corefarm",
+]
+
+[workspace.package]
+version = "0.1.0"
+edition = "2024"
+rust-version = "1.85"
+repository = "https://github.com/thorsten-klein/corefarm"
+homepage = "https://github.com/thorsten-klein/corefarm"
+
+[workspace.dependencies]
+anyhow = "1"
+bincode = "1.3"
+serde = { version = "1", features = ["derive"] }
+corefarm-proto = { path = "crates/proto" }
+
+[profile.release]
+strip = true

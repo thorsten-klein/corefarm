@@ -1,0 +1,11 @@
+[package]
+name = "corefarm-helper"
+description = "Helper daemon: compiles preprocessed sources for initiators"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+repository.workspace = true
+
+[dependencies]
+anyhow.workspace = true
+corefarm-proto.workspace = true

@@ -1,0 +1,12 @@
+[package]
+name = "corefarm-proto"
+description = "Wire protocol shared by corefarm, corefarmd and corefarm-helper"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+repository.workspace = true
+
+[dependencies]
+anyhow.workspace = true
+bincode.workspace = true
+serde.workspace = true

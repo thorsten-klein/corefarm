@@ -1,0 +1,11 @@
+[package]
+name = "corefarm"
+description = "Compiler wrapper: asks corefarmd where to run a compile job"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+repository.workspace = true
+
+[dependencies]
+anyhow.workspace = true
+corefarm-proto.workspace = true
