@@ -117,6 +117,8 @@ def test_doctor_command_reports_unexported_files(farm, bin_dir, tmp_path, needs_
     farm.start()
     proj = tmp_path / "proj"
     (proj / ".git").mkdir(parents=True)
+    # Two repositories side by side would form one workspace: keep proj alone.
+    (proj / ".corefarm-root").write_text("")
     sdk = tmp_path / "sdk"
     (sdk / "include").mkdir(parents=True)
     (sdk / ".git").mkdir()  # a sibling repository: suggested as a whole
