@@ -1,0 +1,118 @@
+Troubleshooting
+===============
+
+Start with the logs: ``corefarmd`` explains every job that didn't run remotely,
+and ``COREFARM_VERBOSE=1`` makes the wrapper print the same reasons into your
+build output.
+
+Nothing runs remotely
+---------------------
+
+``corefarmd`` logs nothing at all
+   ``corefarm`` can't find the daemon and silently compiles locally. Check
+   that both use the same endpoint:
+
+   .. code-block:: console
+
+      $ COREFARM_VERBOSE=1 corefarm cc -c x.c -o x.o
+      corefarm: no corefarmd at /run/user/1000/corefarm.sock (...); running locally
+
+   Start ``corefarmd``, or set :envvar:`COREFARM_SOCKET` to the same value for
+   both.
+
+Only ``local`` lines
+   All jobs fit into ``--local-slots``. Raise ``make -j`` above the local slot
+   count, or start the daemon with ``--local-slots 0`` to test helpers.
+
+``helper ... unreachable``
+   Network, firewall, wrong port, or the helper only listens on loopback (the
+   default). Start it with ``--listen 0.0.0.0:7700``.
+
+Jobs aren't intercepted with ``corefarm run``
+   The build tool may be statically linked, or clear the environment. Use the
+   wrapper (``CC="corefarm gcc"``) instead. Check which names are intercepted
+   with ``--intercept``.
+
+Fallback messages
+-----------------
+
+``job used <path>, which is not exported``
+   A sandboxed job read an existing file outside the project, the system
+   directories and ``--export`` dirs. Typical causes: headers or SDKs in your
+   home directory, compiler wrappers in ``~/bin``, a ``PATH`` entry in your
+   home directory that contains the tool. Export the directory with
+   :option:`corefarmd --export`, or move it into the project.
+
+``output <path> is outside project <dir>``
+   The job wrote outside its :ref:`project <project-root>`, for example
+   ``-o ../build/x.o`` with the build directory next to the source tree. Put a
+   ``.git`` marker (an empty directory is enough) in a common parent of
+   sources and build directory, so both are in the same project.
+
+``argument <arg> points into a directory private to the sandbox``
+   An argument refers to ``/tmp`` or ``/dev/shm``, which are private to each
+   sandbox. Move the build directory out of ``/tmp``, or keep the whole project
+   under ``/tmp``.
+
+``<helper> rejected job: ...``
+   The helper can't run this job, for example compile mode without a matching
+   compiler, or a protocol version mismatch. The message has details.
+
+``<helper>: ... (helper marked down)``
+   The connection failed during the job. The helper is skipped for 30 seconds.
+
+Helper says ``sandbox: no``
+---------------------------
+
+The line before it gives the reason. See :ref:`sandbox-requirements`. Common
+ones:
+
+``unshare(user, mount): Operation not permitted``
+   Unprivileged user namespaces are disabled (Ubuntu AppArmor, sysctl, or a
+   container's seccomp profile).
+
+``open /dev/fuse: ...``
+   FUSE is missing or not accessible to the helper's user.
+
+``refusing to sandbox jobs as root``
+   Run the helper as a normal user.
+
+Exec jobs are slow
+------------------
+
+The first job on a fresh helper
+   It fetches the toolchain: typically 30–300 MB, depending on the compiler
+   and your locale (``/usr/lib/locale/locale-archive`` is large). Later jobs
+   use the helper's cache. A small ``--cache-size`` causes repeated fetches.
+
+Find out what a job reads
+   Start the helper with :envvar:`COREFARM_FS_TRACE`:
+
+   .. code-block:: console
+
+      $ COREFARM_FS_TRACE=/tmp/fs-trace.log corefarm-helper --listen ...
+
+   Every file request of every job is appended to the file:
+
+   .. code-block:: text
+
+      Stat("/usr/bin/gcc") -> Ok((File, Some(...)))
+      Read { path: "/usr/lib/gcc/x86_64-linux-gnu/12/cc1", ... } -> Ok("/var/lib/corefarm/cas/...")
+      Stat("/home") -> Ok((Opaque, None))
+
+   The same file shows up for the job that needs an unexported path, which
+   helps find the cause of ``not exported`` fallbacks.
+
+Results differ from local builds
+--------------------------------
+
+Exec mode runs your own toolchain and produces byte-identical results. In
+compile mode the helper's compiler is used: make sure it has the same version
+as yours (see :doc:`examples/mixed-os`), or set ``COREFARM_NO_EXEC`` only
+where needed.
+
+Reporting bugs
+--------------
+
+Open an issue at https://github.com/thorsten-klein/corefarm/issues with the
+``corefarmd`` and helper logs, your OS versions, and the command that failed.

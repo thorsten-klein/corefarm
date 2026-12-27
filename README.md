@@ -8,6 +8,7 @@
 <p align="center">
   <a href="https://github.com/thorsten-klein/corefarm/actions/workflows/ci.yml"><img src="https://github.com/thorsten-klein/corefarm/actions/workflows/ci.yml/badge.svg" alt="CI"></a>
   <a href="https://github.com/thorsten-klein/corefarm/actions/workflows/build.yml"><img src="https://github.com/thorsten-klein/corefarm/actions/workflows/build.yml/badge.svg" alt="Build"></a>
+  <a href="https://thorsten-klein.github.io/corefarm/"><img src="https://img.shields.io/badge/docs-gh--pages-2ea043" alt="Documentation"></a>
   <img src="https://img.shields.io/badge/platforms-linux%20%7C%20macOS%20%7C%20windows-2ea043" alt="Platforms: Linux, macOS, Windows">
   <img src="https://img.shields.io/badge/status-M3%20preview-d29922" alt="Status: M3 preview">
 </p>
@@ -43,6 +44,10 @@ make -j64 CC="corefarm gcc" CXX="corefarm g++"   # any OS: explicit wrapper
 > corefarm is a preview (milestone **M3**). Exec mode, interception and the
 > sandbox are Linux only; macOS and Windows use compile mode. Expect rough
 > edges, and see the [roadmap](#roadmap) for what's next.
+
+**Documentation: <https://thorsten-klein.github.io/corefarm/>**, with a
+[getting started guide](https://thorsten-klein.github.io/corefarm/getting-started.html),
+configuration reference and examples.
 
 ## Contents
 
@@ -340,6 +345,7 @@ user can connect to it.
 cargo test                                      # unit tests
 python3 -m pytest tests/integration             # integration tests (Linux/macOS, needs make + gcc)
 python3 tests/smoke.py --bin target/release     # minimal smoke test (any OS, incl. Windows)
+sphinx-build -W -b html doc doc/_build/html     # documentation (pip install -r doc/requirements.txt)
 ```
 
 The integration tests start real helpers and daemons on this machine and build
@@ -361,9 +367,11 @@ tests/
   integration/       pytest suite
   smoke.py           portable smoke test
   e2e/sample/        sample C/C++ project used by the tests
+doc/                 Sphinx documentation (GitHub Pages)
 .github/workflows/
   ci.yml             fmt, clippy, unit, smoke and integration tests on Linux, Windows
   build.yml          release archives for 3 targets, GitHub release on v* tags
+  docs.yml           Sphinx docs, published to the gh-pages branch from develop
 ```
 
 ## Roadmap
@@ -374,7 +382,7 @@ tests/
 | **M1** | Exec mode: helpers see the initiator's file tree through a FUSE view and an overlayfs sandbox. No toolchain needed on helpers. | ✅ |
 | **M2** | Content-addressed cache on helpers, metadata cache, mutual TLS, compression | ✅ |
 | **M3** | Process interception (`LD_PRELOAD`): any build system, no `CC=` needed, non-compiler tools | ✅ |
-| **M4** | Config file, coordinator with web UI (helper discovery, build monitor, adjustable donated cores, schedules), build cache from recorded inputs | |
+| **M4** | Config file, coordinator with web UI (helper discovery, build monitor, adjustable donated cores, schedules), result cache with ccache-style keys (compiler + command line + preprocessed source) | |
 
 Known limitations:
 - Exec mode is Linux to Linux on the same CPU architecture. Other combinations use compile mode.
