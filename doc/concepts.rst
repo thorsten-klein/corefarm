@@ -165,10 +165,65 @@ support. The helper needs the same compiler (and version) as the initiator, or
 clang, which can compile for any target (see :doc:`examples/mixed-os`).
 Dependency files (``-MD``, ``-MMD``) are written during local preprocessing.
 
+Response files (``@file``, as CMake and Ninja write them) are expanded by
+``corefarm`` before the command line is analyzed, with GCC's quoting rules
+and nesting, so these compiles are distributed like any other and logged by
+their source file.
+
 These run locally in compile mode: linking and anything without ``-c``,
 ``-E``, ``-M``, ``-MM``, ``-fsyntax-only``, ``-x <lang>``, response files
-(``@file``), ``-save-temps``, and host-dependent flags such as
-``-march=native``.
+that can't be read, ``-save-temps``, specs files from outside the toolchain,
+assembler sources and host-dependent flags such as ``-march=native``. For
+``-c`` compiles, the reason is printed with :envvar:`COREFARM_VERBOSE` and
+counted in the build summary's fallback reasons.
+
+.. _toolchain-matching:
+
+GCC toolchain matching
+~~~~~~~~~~~~~~~~~~~~~~
+
+A different compiler release can produce different code without any error,
+so a GCC compile only goes to a helper with *the same* GCC:
+
+* Each helper lists its GCC toolchains at startup: the drivers registered with
+  :option:`corefarm-helper --toolchain` (or ``[helper] toolchains``), every
+  GCC driver on its ``PATH`` (``gcc``, ``arm-none-eabi-gcc``, ``gcc-12``, ...)
+  and those found in SDK directories (:option:`corefarm-helper
+  --toolchain-dir`, ``DIR/bin``, ``DIR/*/bin``, ``DIR/*/*/bin``). For each it
+  records the target (``-dumpmachine``), the version (``-dumpfullversion``),
+  the first line of ``--version`` without the program name (vendors put the
+  SDK release there, e.g. ``(Example SDK 1.0) 12.2.1``), and a fingerprint
+  of the driver and ``cc1`` binaries.
+* ``corefarm`` determines the same for the compiler you call (cached per
+  binary in ``~/.cache/corefarm/toolchains``).
+* ``corefarmd`` gives the compile only to helpers with a toolchain of the same
+  target, version and ``--version`` line. With ``[daemon] toolchain_match =
+  "exact"`` (:option:`corefarmd --toolchain-match`) the fingerprint must match
+  too; that only holds for the same installation on the same host OS, so leave
+  it at ``"version"`` for Windows initiators with Linux helpers.
+* The helper compiles with the matching toolchain's own path. The driver name
+  doesn't matter: ``arm-none-eabi-gcc.exe`` on Windows matches
+  ``/opt/sdk-1.0/bin/arm-none-eabi-gcc`` on Linux.
+* No helper with that toolchain: the job runs locally (or in exec mode, which
+  uses your own compiler), and the reason names what is missing:
+  ``no helper has arm-none-eabi-gcc 12.2.1 for arm-none-eabi``.
+
+clang has no such registry: helpers with clang compile for any target with
+``--target=``.
+
+.. _specs-files:
+
+Specs files
+~~~~~~~~~~~
+
+``-specs=`` / ``--specs=`` (``nano.specs``, ``nosys.specs``, ...) work in
+compile mode when the file belongs to the toolchain: ``corefarm`` checks that
+the compiler finds it in its own directories (``-print-file-name``) and sends
+just the file name; the helper looks it up in its identical toolchain and
+refuses any file outside that toolchain. A specs file can make GCC run
+arbitrary programs, so specs files of the project or anywhere else are never
+sent: such compiles run locally (``specs file ./my.specs is not part of the
+toolchain``), or in exec mode on Linux.
 
 MSVC compiles
 ~~~~~~~~~~~~~

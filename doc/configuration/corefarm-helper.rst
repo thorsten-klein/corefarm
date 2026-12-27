@@ -138,6 +138,25 @@ Options
    none elsewhere. It only gets jobs from initiators with the same
    ``cl.exe`` version and target architecture.
 
+.. option:: --toolchain PATH
+
+   A GCC driver for compile jobs, for example
+   ``/opt/sdk-1.0/bin/arm-none-eabi-gcc``; repeatable, adds to ``[helper]
+   toolchains``. GCC drivers on ``PATH`` are found without it. Jobs only use
+   a toolchain of exactly their compiler's release, see
+   :ref:`toolchain-matching`.
+
+.. option:: --toolchain-dir DIR
+
+   Search ``DIR/bin``, ``DIR/*/bin`` and ``DIR/*/*/bin`` for GCC drivers
+   (``*-gcc``), for example a directory with unpacked SDKs; repeatable, adds
+   to ``[helper] toolchain_dirs``.
+
+.. option:: --list-toolchains
+
+   Print the GCC toolchains the helper would offer (driver, version, target,
+   ``--version`` line, path) and exit.
+
 .. option:: --config FILE
 
    Read the ``[helper]`` section of this file instead of the default
@@ -156,12 +175,15 @@ Startup
 -------
 
 At startup the helper probes whether it can sandbox jobs (see
-:ref:`sandbox-requirements`) and which MSVC-compatible compilers it has, and
+:ref:`sandbox-requirements`), which MSVC-compatible compilers and which GCC
+toolchains it has, and
 prints a summary:
 
 .. code-block:: text
 
    [corefarm-helper] MSVC toolchains: clang-cl 17.0.6
+   [corefarm-helper] GCC toolchain: gcc 12.3.0 for x86_64-linux-gnu ((Ubuntu 12.3.0-1ubuntu1~22.04) 12.3.0, C/C++) at /usr/bin/gcc
+   [corefarm-helper] GCC toolchain: arm-none-eabi-gcc 12.2.1 for arm-none-eabi ((Example SDK 1.0) 12.2.1 20221205, C/C++) at /opt/sdk-1.0/bin/arm-none-eabi-gcc
    [corefarm-helper] listening on 0.0.0.0:7700 (slots: 16, sandbox: yes, network: isolated, tls: yes)
 
 ``network`` is ``isolated`` by default and ``on request`` with

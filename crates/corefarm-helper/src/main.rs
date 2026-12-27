@@ -3,7 +3,10 @@
 //! Two job types:
 //!
 //! - **Compile** (any OS): compiles preprocessed source with this machine's
-//!   compiler. Needs a compiler with the same name as the initiator's.
+//!   compiler. GCC jobs name the toolchain they need (target, version,
+//!   banner); the helper runs its matching registered or discovered
+//!   toolchain by path (see `gcc.rs`). Other jobs (clang) need a compiler
+//!   with the same name as the initiator's:
 //!   - helper compiler targets the job's triple: compile as-is;
 //!   - otherwise, if both sides use clang: add `--target=<triple>`. The source
 //!     is already preprocessed, so no target headers or SDK are needed;
@@ -25,6 +28,7 @@
 mod cas;
 mod control;
 mod endpoint;
+mod gcc;
 mod local;
 mod msvc;
 #[cfg_attr(not(target_os = "linux"), allow(dead_code, unused_imports))]
@@ -80,6 +84,10 @@ usage: corefarm-helper [OPTIONS]
                       (default: control.sock, on Windows control.addr, in --workdir)
   --clang-cl PATH     clang-cl for MSVC jobs, or \"none\" (default: search PATH)
   --cl PATH           cl.exe for MSVC jobs, or \"none\" (default: search PATH on Windows)
+  --toolchain PATH    GCC driver for compile jobs, e.g. /opt/sdk-1.0/bin/arm-none-eabi-gcc;
+                      repeatable (GCC drivers on PATH are found automatically)
+  --toolchain-dir DIR search DIR/bin, DIR/*/bin and DIR/*/*/bin for GCC drivers; repeatable
+  --list-toolchains   print the GCC toolchains this helper offers and exit
   --config FILE       config file (default: $COREFARM_CONFIG, ~/.config/corefarm/config.toml,
                       /etc/corefarm/config.toml); options override it
   --service           run as a Windows service (set by `service install`)";
@@ -102,6 +110,9 @@ struct Config {
     control: PathBuf,
     clang_cl: Option<String>,
     cl: Option<String>,
+    toolchains: Vec<String>,
+    toolchain_dirs: Vec<String>,
+    list_toolchains: bool,
 }
 
 /// Defaults, overridden by the config file's `[helper]` section, overridden
@@ -127,6 +138,9 @@ fn parse_args(args: Vec<String>) -> Result<Config> {
         control: PathBuf::new(),
         clang_cl: file.clang_cl,
         cl: file.cl,
+        toolchains: file.toolchains,
+        toolchain_dirs: file.toolchain_dirs,
+        list_toolchains: false,
     };
     let mut control = None;
     let (mut cli_schedule, mut cli_coords) = (Vec::new(), Vec::new());
@@ -154,6 +168,9 @@ fn parse_args(args: Vec<String>) -> Result<Config> {
             "--control" => control = Some(PathBuf::from(value()?)),
             "--clang-cl" => cfg.clang_cl = Some(value()?),
             "--cl" => cfg.cl = Some(value()?),
+            "--toolchain" => cfg.toolchains.push(value()?),
+            "--toolchain-dir" => cfg.toolchain_dirs.push(value()?),
+            "--list-toolchains" => cfg.list_toolchains = true,
             "-h" | "--help" => {
                 println!("{USAGE}");
                 exit(0);
@@ -203,6 +220,7 @@ struct Shared {
     workdir: PathBuf,
     compilers: Mutex<HashMap<String, Option<CompilerInfo>>>,
     msvc: msvc::Tools,
+    gcc: gcc::Registry,
     sandbox: bool,
     /// Whether jobs can get their own network namespace (see `sandbox.rs`).
     netns: bool,
@@ -267,13 +285,50 @@ fn validate(job: &CompileJob) -> Result<(), String> {
         return Err(format!("compiler {:?} is not allowed", job.compiler));
     }
     const FORBIDDEN_PREFIXES: &[&str] =
-        &["-fplugin", "-specs", "-B", "-wrapper", "--sysroot", "-save-temps", "-Xclang", "@"];
+        &["-fplugin", "-specs", "--specs", "-B", "-wrapper", "--sysroot", "-save-temps", "-Xclang", "@"];
+    // GCC jobs may name specs files of their toolchain (see `gcc::resolve_specs`).
+    let specs_ok = job.toolchain.is_some();
     for a in &job.args {
-        if matches!(a.as_str(), "-o" | "-c" | "-x") || FORBIDDEN_PREFIXES.iter().any(|p| a.starts_with(p)) {
+        let allowed_specs = specs_ok && corefarm_proto::gcc::specs_value(a).is_some();
+        if matches!(a.as_str(), "-o" | "-c" | "-x")
+            || (!allowed_specs && FORBIDDEN_PREFIXES.iter().any(|p| a.starts_with(p)))
+        {
             return Err(format!("argument {a:?} is not allowed"));
         }
     }
     Ok(())
+}
+
+/// How the helper runs one compile job.
+enum Plan {
+    Msvc,
+    /// `program args...` (plus `-x`, input, `-c`, `-o`).
+    Gcc {
+        program: PathBuf,
+        args: Vec<String>,
+    },
+}
+
+impl Shared {
+    /// Checks the job and picks the compiler to run, or says why not.
+    fn plan(&self, job: &CompileJob) -> Result<Plan, String> {
+        if corefarm_proto::msvc::is_msvc_driver(&job.compiler) {
+            self.msvc.check(job)?;
+            return Ok(Plan::Msvc);
+        }
+        validate(job)?;
+        match &job.toolchain {
+            Some(need) => {
+                let tc = self.gcc.find(need).ok_or_else(|| format!("no {} on this helper", need.describe()))?;
+                Ok(Plan::Gcc { program: tc.path.clone(), args: gcc::resolve_specs(tc, &job.args)? })
+            }
+            None => {
+                let mut args = self.target_args(job)?;
+                args.extend(job.args.iter().cloned());
+                Ok(Plan::Gcc { program: compiler_basename(&job.compiler).into(), args })
+            }
+        }
+    }
 }
 
 struct RemoveDirOnDrop<'a>(&'a Path);
@@ -284,7 +339,7 @@ impl Drop for RemoveDirOnDrop<'_> {
     }
 }
 
-fn execute(workdir: &Path, job: &CompileJob, target_args: &[String]) -> Result<CompileResult> {
+fn execute(workdir: &Path, job: &CompileJob, compiler: &Path, args: &[String]) -> Result<CompileResult> {
     static NEXT_JOB: AtomicU64 = AtomicU64::new(0);
     let dir = workdir.join(format!("job-{}-{}", std::process::id(), NEXT_JOB.fetch_add(1, Ordering::Relaxed)));
     fs::create_dir(&dir).with_context(|| format!("create {}", dir.display()))?;
@@ -294,10 +349,8 @@ fn execute(workdir: &Path, job: &CompileJob, target_args: &[String]) -> Result<C
     fs::write(&input, &job.preprocessed).context("write preprocessed input")?;
     let object = dir.join("output.o");
 
-    let compiler = compiler_basename(&job.compiler);
     let out = Command::new(compiler)
-        .args(target_args)
-        .args(&job.args)
+        .args(args)
         .arg("-x")
         .arg(job.lang.preprocessed_x())
         .arg(&input)
@@ -309,7 +362,7 @@ fn execute(workdir: &Path, job: &CompileJob, target_args: &[String]) -> Result<C
         .current_dir(&dir)
         .stdin(Stdio::null())
         .output()
-        .with_context(|| format!("cannot run {compiler}"))?;
+        .with_context(|| format!("cannot run {}", compiler.display()))?;
 
     let exit_code = exit_code(out.status);
     let object = if exit_code == 0 { Some(fs::read(&object).context("read object file")?) } else { None };
@@ -317,39 +370,55 @@ fn execute(workdir: &Path, job: &CompileJob, target_args: &[String]) -> Result<C
 }
 
 fn handle_compile(sh: &Shared, peer: &str, version: u32, job: CompileJob) -> HelperReply {
-    let is_msvc = corefarm_proto::msvc::is_msvc_driver(&job.compiler);
-    let check = |job: &CompileJob| {
-        if is_msvc { sh.msvc.check(job) } else { validate(job).and_then(|()| sh.target_args(job).map(|_| ())) }
-    };
-    let reply = if version != PROTOCOL_VERSION {
-        HelperReply::Rejected(format!("protocol version {version} not supported (helper speaks {PROTOCOL_VERSION})"))
+    let plan = if version != PROTOCOL_VERSION {
+        Err(format!("protocol version {version} not supported (helper speaks {PROTOCOL_VERSION})"))
     } else if let Err(why) = sh.control.check() {
-        HelperReply::Rejected(format!("{PAUSED_PREFIX}{why}"))
-    } else if let Err(why) = check(&job) {
-        HelperReply::Rejected(why)
+        Err(format!("{PAUSED_PREFIX}{why}"))
     } else {
-        let target_args = sh.target_args(&job).unwrap_or_default();
-        let _slot = sh.control.slots.acquire();
-        let _job = sh.control.track(peer, &format!("compile {}", job.source));
-        let start = Instant::now();
-        let res = if is_msvc { sh.msvc.execute(&sh.workdir, &job) } else { execute(&sh.workdir, &job, &target_args) };
-        match res {
-            Ok(res) => {
-                eprintln!(
-                    "[corefarm-helper] {peer} compile {} exit={} {}ms",
-                    job.source,
-                    res.exit_code,
-                    start.elapsed().as_millis()
-                );
-                HelperReply::Done(res)
-            }
-            Err(e) => HelperReply::Rejected(format!("{e:#}")),
-        }
+        sh.plan(&job)
+    };
+    let reply = match plan {
+        Err(why) => HelperReply::Rejected(why),
+        Ok(plan) => run_compile(sh, peer, &job, plan),
     };
     if let HelperReply::Rejected(why) = &reply {
         eprintln!("[corefarm-helper] {peer} compile {} rejected: {why}", job.source);
     }
     reply
+}
+
+fn run_compile(sh: &Shared, peer: &str, job: &CompileJob, plan: Plan) -> HelperReply {
+    let _slot = sh.control.slots.acquire();
+    let _job = sh.control.track(peer, &format!("compile {}", job.source));
+    let start = Instant::now();
+    let res = match &plan {
+        Plan::Msvc => sh.msvc.execute(&sh.workdir, job),
+        Plan::Gcc { program, args } => execute(&sh.workdir, job, program, args),
+    };
+    match res {
+        Ok(res) => {
+            eprintln!(
+                "[corefarm-helper] {peer} compile {} exit={} {}ms",
+                job.source,
+                res.exit_code,
+                start.elapsed().as_millis()
+            );
+            HelperReply::Done(res)
+        }
+        Err(e) => HelperReply::Rejected(format!("{e:#}")),
+    }
+}
+
+/// GCC toolchains from the configuration, `PATH` and SDK directories.
+fn discover_gcc(cfg: &Config) -> gcc::Registry {
+    let reg = gcc::Registry::discover(&cfg.toolchains, &cfg.toolchain_dirs, true);
+    if reg.is_empty() {
+        eprintln!("[corefarm-helper] GCC toolchains: none (use --toolchain PATH)");
+    }
+    for line in reg.lines() {
+        eprintln!("[corefarm-helper] GCC toolchain: {line}");
+    }
+    reg
 }
 
 fn handle_exec(sh: &Shared, peer: &str, conn: &mut dyn Conn, version: u32, job: corefarm_proto::ExecJob) -> Result<()> {
@@ -419,6 +488,7 @@ fn handle_conn(sh: &Shared, s: TcpStream) -> Result<()> {
                 sandbox: sh.sandbox,
                 slots: sh.control.slots.total() as u32,
                 toolchains: sh.msvc.advertised(),
+                gcc_toolchains: sh.gcc.advertised(),
             };
             write_frame(&mut conn, &HelperReply::Hello(info))
         }
@@ -521,6 +591,13 @@ fn run(args: Vec<String>) -> Result<()> {
         _ => {}
     }
     let cfg = parse_args(args.collect())?;
+    if cfg.list_toolchains {
+        let reg = gcc::Registry::discover(&cfg.toolchains, &cfg.toolchain_dirs, true);
+        for line in reg.lines() {
+            println!("{line}");
+        }
+        return Ok(());
+    }
     fs::create_dir_all(&cfg.workdir).with_context(|| format!("create {}", cfg.workdir.display()))?;
     let tls = match &cfg.tls {
         Some(dir) => Some(corefarm_proto::tls::server_config(&corefarm_proto::tls::TlsFiles::in_dir(dir, "helper"))?),
@@ -536,6 +613,7 @@ fn run(args: Vec<String>) -> Result<()> {
     let cas = Cas::open(cfg.workdir.join("cas"), cfg.cache_mb * 1024 * 1024)?;
     let msvc = msvc::detect(cfg.clang_cl.as_deref(), cfg.cl.as_deref());
     eprintln!("[corefarm-helper] MSVC toolchains: {}", msvc.describe());
+    let gcc = discover_gcc(&cfg);
     let listener = TcpListener::bind(&cfg.listen).with_context(|| format!("bind {}", cfg.listen))?;
     let local = listener.local_addr()?;
     eprintln!(
@@ -580,6 +658,7 @@ fn run(args: Vec<String>) -> Result<()> {
                     sandbox,
                     slots: cfg.slots as u32,
                     toolchains: msvc.advertised(),
+                    gcc_toolchains: gcc.advertised(),
                 },
                 tls,
             },
@@ -596,6 +675,7 @@ fn run(args: Vec<String>) -> Result<()> {
         workdir: cfg.workdir,
         compilers: Mutex::new(HashMap::new()),
         msvc,
+        gcc,
         sandbox,
         netns,
         allow_network: cfg.allow_network,
@@ -662,6 +742,7 @@ mod tests {
             cwd: "/src".into(),
             target: "x86_64-linux-gnu".into(),
             preprocessed: Vec::new(),
+            toolchain: None,
         }
     }
 
@@ -669,9 +750,30 @@ mod tests {
     fn rejects_dangerous_args() {
         assert!(validate(&job("/usr/bin/gcc", &["-O2", "-g", "-Wall"])).is_ok());
         assert!(validate(&job("sh", &[])).is_err());
-        for bad in ["-o", "-fplugin=x.so", "-B/tmp", "-specs=x", "@rsp", "-wrapper"] {
+        for bad in ["-o", "-fplugin=x.so", "-B/tmp", "-specs=x", "--specs=x", "@rsp", "-wrapper"] {
             assert!(validate(&job("gcc", &[bad])).is_err(), "{bad}");
         }
+    }
+
+    #[test]
+    fn gcc_jobs_may_name_specs() {
+        let t = corefarm_proto::gcc::GccToolchain {
+            target: "arm-none-eabi".into(),
+            version: "12.2.0".into(),
+            banner: "(SDK) 12.2.0".into(),
+            fingerprint: "f".into(),
+            cxx: false,
+            drivers: Vec::new(),
+        };
+        let with_tc = |args: &[&str]| CompileJob {
+            toolchain: Some(corefarm_proto::gcc::GccNeed::new("arm-none-eabi-gcc", &t, false)),
+            ..job("arm-none-eabi-gcc", args)
+        };
+        assert!(validate(&with_tc(&["--specs=nano.specs", "-specs=nosys.specs"])).is_ok());
+        // Paths are checked when the toolchain is known (`gcc::resolve_specs`);
+        // everything else stays forbidden.
+        assert!(validate(&with_tc(&["-fplugin=x.so"])).is_err());
+        assert!(validate(&with_tc(&["-B/tmp"])).is_err());
     }
 
     /// Compiles one preprocessed function for each major target with the
@@ -685,6 +787,7 @@ mod tests {
             workdir: workdir.clone(),
             compilers: Mutex::new(HashMap::new()),
             msvc: msvc::Tools::default(),
+            gcc: gcc::Registry::default(),
             sandbox: false,
             netns: false,
             allow_network: false,
@@ -711,8 +814,8 @@ mod tests {
             let mut j = job("clang", &["-O2"]);
             j.target = triple.to_string();
             j.preprocessed = b"# 1 \"add.c\"\nint add(int a, int b) { return a + b; }\n".to_vec();
-            let target_args = shared.target_args(&j).unwrap();
-            let res = execute(&shared.workdir, &j, &target_args).unwrap();
+            let Ok(Plan::Gcc { program, args }) = shared.plan(&j) else { panic!("{triple}: no plan") };
+            let res = execute(&shared.workdir, &j, &program, &args).unwrap();
             assert_eq!(res.exit_code, 0, "{triple}: {}", String::from_utf8_lossy(&res.stderr));
             let obj = res.object.unwrap();
             assert!(obj.starts_with(magic), "{triple}: unexpected object header {:02x?}", &obj[..4]);

@@ -24,6 +24,7 @@
 //! straggler_secs = 30
 //! stall_timeout = 10
 //! retry_failed_locally = true
+//! toolchain_match = "version"    # or "exact"
 //!
 //! [helper]
 //! listen = "0.0.0.0:7700"
@@ -33,6 +34,8 @@
 //! max_load = 0.8
 //! allow_network = false
 //! pool = "default"
+//! toolchains = ["/opt/sdk-1.0/bin/arm-none-eabi-gcc"]
+//! toolchain_dirs = ["/opt", "~/sdks"]
 //!
 //! [cache]
 //! enabled = true
@@ -97,6 +100,10 @@ pub struct DaemonConfig {
     /// Run a job that failed remotely once more locally, and report the
     /// local result (default: on).
     pub retry_failed_locally: Option<bool>,
+    /// How GCC toolchains of initiator and helper must agree for compile
+    /// mode: `"version"` (default: target, version and `--version` banner)
+    /// or `"exact"` (also the same binaries).
+    pub toolchain_match: Option<String>,
 }
 
 #[derive(Deserialize, Debug, Default, Clone, PartialEq)]
@@ -133,6 +140,12 @@ pub struct HelperConfig {
     /// `cl.exe` for MSVC compile jobs: a path, or `"none"`. Default: search
     /// `PATH` (Windows only).
     pub cl: Option<String>,
+    /// GCC drivers for compile jobs besides the ones found on `PATH`, e.g.
+    /// `"/opt/sdk-1.0/bin/arm-none-eabi-gcc"`. `~` is the home directory.
+    pub toolchains: Vec<String>,
+    /// Directories with SDKs, searched for `bin/*-gcc` up to two levels
+    /// deep (`DIR/*/bin`, `DIR/*/*/bin`).
+    pub toolchain_dirs: Vec<String>,
 }
 
 #[derive(Deserialize, Debug, Default, Clone, PartialEq)]
@@ -272,6 +285,8 @@ mod tests {
             schedule = ["18:00-08:00"]
             max_load = 0.8
             allow_network = true
+            toolchains = ["~/sdk/bin/arm-none-eabi-gcc"]
+            toolchain_dirs = ["/opt"]
             [cache]
             enabled = true
             size_mb = 100
@@ -287,6 +302,8 @@ mod tests {
         assert_eq!(c.helper.schedule, ["18:00-08:00"]);
         assert_eq!(c.helper.max_load, Some(0.8));
         assert_eq!(c.helper.allow_network, Some(true));
+        assert_eq!(c.helper.toolchains, ["~/sdk/bin/arm-none-eabi-gcc"]);
+        assert_eq!(c.helper.toolchain_dirs, ["/opt"]);
         assert_eq!(c.daemon.allow_network, None);
         assert_eq!(c.cache.enabled, Some(true));
         assert_eq!(c.daemon.remote_tools, ["glslc"]);

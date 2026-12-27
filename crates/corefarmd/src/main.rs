@@ -27,15 +27,15 @@ use std::time::{Duration, Instant};
 use anyhow::{Context, Result, bail};
 use corefarm_proto::failover::{self, RECHECK_PRIMARY};
 use corefarm_proto::ipc::{self, LocalStream};
-use corefarm_proto::msvc::ToolchainNeed;
 use corefarm_proto::{
     CompileJob, Conn, CoordReply, CoordRequest, DaemonMsg, ExecEvent, ExecJob, ExecResult, HelperReply, HelperRequest,
     JobOutcome, JobReport, Mode, PAUSED_PREFIX, PROTOCOL_VERSION, Platform, StubMsg, read_frame, write_frame,
 };
 
 use crate::exports::{Exports, HashCache, JobFs, SYSTEM_ROOTS, normalize, project_root};
-use crate::sched::{Helper, LaneGuard, Lanes, Scheduler, Slot, SlotGuard};
+use crate::sched::{Helper, LaneGuard, Lanes, Need, Scheduler, Slot, SlotGuard};
 use crate::watch::{Cancel, History, Policy};
+use corefarm_proto::gcc::MatchMode;
 
 const USAGE: &str = "\
 usage: corefarmd [OPTIONS]
@@ -61,6 +61,9 @@ usage: corefarmd [OPTIONS]
   --priority N         weight in the coordinator's fair share of helper slots (default: 1)
   --allow-network      ask helpers to give exec jobs network access (granted only by
                        helpers started with --allow-network; default: isolated)
+  --toolchain-match M  GCC compile jobs go to helpers with the same compiler: \"version\"
+                       (target, version, --version banner; default) or \"exact\" (also
+                       identical binaries, i.e. the same install on the same OS)
   --config FILE        config file (default: $COREFARM_CONFIG, ~/.config/corefarm/config.toml,
                        /etc/corefarm/config.toml); options override it
 
@@ -79,6 +82,7 @@ struct Config {
     pool: Option<String>,
     priority: Option<u32>,
     allow_network: bool,
+    toolchain_match: MatchMode,
 }
 
 /// Defaults, overridden by the config file's `[daemon]` section, overridden
@@ -114,6 +118,10 @@ fn parse_args(args: Vec<String>) -> Result<Config> {
         pool: file.pool,
         priority: file.priority,
         allow_network: file.allow_network.unwrap_or(false),
+        toolchain_match: match file.toolchain_match.as_deref() {
+            Some(m) => MatchMode::parse(m).map_err(anyhow::Error::msg).context("[daemon] toolchain_match")?,
+            None => MatchMode::default(),
+        },
     };
     let (mut cli_helpers, mut cli_exports, mut cli_coords) = (Vec::new(), Vec::new(), Vec::new());
     let mut it = args.into_iter();
@@ -145,6 +153,7 @@ fn parse_args(args: Vec<String>) -> Result<Config> {
             "--no-speculate" => cfg.policy.speculate = false,
             "--no-local-retry" => cfg.policy.retry_failed_locally = false,
             "--allow-network" => cfg.allow_network = true,
+            "--toolchain-match" => cfg.toolchain_match = MatchMode::parse(&value()?).map_err(anyhow::Error::msg)?,
             "-h" | "--help" => {
                 println!("{USAGE}");
                 exit(0);
@@ -217,6 +226,7 @@ struct Daemon {
     session: u64,
     /// Ask helpers for network access for every exec job.
     allow_network: bool,
+    toolchain_match: MatchMode,
     lanes: Lanes,
     /// `Some` when a coordinator is configured.
     reports: Option<Mutex<Vec<JobReport>>>,
@@ -341,8 +351,14 @@ impl Daemon {
         })();
         match r {
             Ok(info) if info.version == PROTOCOL_VERSION => {
-                let msvc: Vec<String> =
-                    info.toolchains.iter().map(|t| format!(", {} {}", t.kind.driver(), t.version)).collect();
+                let msvc: Vec<String> = info
+                    .toolchains
+                    .iter()
+                    .map(|t| format!(", {} {}", t.kind.driver(), t.version))
+                    .chain(info.gcc_toolchains.iter().map(|t| {
+                        format!(", {} {} for {}", t.drivers.first().map_or("gcc", String::as_str), t.version, t.target)
+                    }))
+                    .collect();
                 eprintln!(
                     "[corefarmd] helper {addr}: {}/{}, sandbox: {}, slots: {}{}",
                     info.platform.os,
@@ -484,7 +500,10 @@ impl Daemon {
     fn handle_stub(&self, mut s: LocalStream) -> Result<()> {
         let (label, modes, need) = match read_frame(&mut s)? {
             StubMsg::Acquire { label, modes } => (label, modes, None),
-            StubMsg::AcquireMsvc { label, modes, need } => (label, modes, Some(need)),
+            StubMsg::AcquireMsvc { label, modes, need } => (label, modes, Some(Need::Msvc(need))),
+            StubMsg::AcquireGcc { label, modes, need } => {
+                (label, modes, Some(Need::Gcc(self.toolchain_match.apply(need))))
+            }
             StubMsg::CacheHit { label } => {
                 eprintln!("[corefarmd] cached {label}");
                 let ran = Ran { outcome: JobOutcome::Cached, lane: None, success: true, served_bytes: 0 };
@@ -494,25 +513,37 @@ impl Daemon {
             other => bail!("expected Acquire, got {other:?}"),
         };
         let guard = SlotGuard { sched: &self.sched, slot: self.sched.acquire_with(modes, need.as_ref()) };
-        let start = Instant::now();
-
         match guard.slot {
             Slot::Local | Slot::Unmetered => {
-                let lane = LaneGuard::new(&self.lanes, "");
-                write_frame(&mut s, &DaemonMsg::RunLocal)?;
-                // The stub keeps the connection open while the job runs and
-                // says how it ended; EOF (stub exit) frees the slot.
-                let success = match read_frame(&mut s) {
-                    Ok(StubMsg::LocalDone { exit_code }) => exit_code == 0,
-                    _ => true,
-                };
-                let _ = s.read(&mut [0u8; 1]);
-                eprintln!("[corefarmd] local {label} {}ms", start.elapsed().as_millis());
-                let ran = Ran { outcome: JobOutcome::Local, lane: Some(lane.lane), success, served_bytes: 0 };
-                self.report(&label, start, ran);
+                let why = self.sched.missing_toolchain(modes, need.as_ref());
+                self.run_local(s, &label, why)?;
             }
-            Slot::Remote(i, mode) => self.serve_remote(&mut s, i, mode, &label, need.as_ref(), start)?,
+            Slot::Remote(i, mode) => self.serve_remote(&mut s, i, mode, &label, need.as_ref(), Instant::now())?,
         }
+        Ok(())
+    }
+
+    /// Lets the stub run the job here; `why` explains when a helper would
+    /// have been wanted.
+    fn run_local(&self, mut s: LocalStream, label: &str, why: Option<String>) -> Result<()> {
+        let start = Instant::now();
+        let lane = LaneGuard::new(&self.lanes, "");
+        let msg = match &why {
+            Some(w) => DaemonMsg::RunLocalBecause(w.clone()),
+            None => DaemonMsg::RunLocal,
+        };
+        write_frame(&mut s, &msg)?;
+        // The stub keeps the connection open while the job runs and
+        // says how it ended; EOF (stub exit) frees the slot.
+        let success = match read_frame(&mut s) {
+            Ok(StubMsg::LocalDone { exit_code }) => exit_code == 0,
+            _ => true,
+        };
+        let _ = s.read(&mut [0u8; 1]);
+        let because = why.map(|w| format!(" ({w})")).unwrap_or_default();
+        eprintln!("[corefarmd] local {label} {}ms{because}", start.elapsed().as_millis());
+        let ran = Ran { outcome: JobOutcome::Local, lane: Some(lane.lane), success, served_bytes: 0 };
+        self.report(label, start, ran);
         Ok(())
     }
 }
@@ -525,7 +556,7 @@ impl Daemon {
         i: usize,
         mode: Mode,
         label: &str,
-        need: Option<&ToolchainNeed>,
+        need: Option<&Need>,
         start: Instant,
     ) -> Result<()> {
         let addr = self.sched.helper_addr(i);
@@ -533,9 +564,16 @@ impl Daemon {
         write_frame(s, &DaemonMsg::RunRemote(mode))?;
         let job = match (mode, read_frame(s)) {
             (Mode::Compile, Ok(StubMsg::Compile(mut job))) => {
-                // MSVC jobs: tell the helper which of its toolchains matched.
-                if let Some(kind) = need.and_then(|n| self.sched.helper_toolchain(i, n)) {
-                    job.compiler = kind.driver().to_owned();
+                match need {
+                    // MSVC jobs: tell the helper which of its toolchains matched.
+                    Some(Need::Msvc(n)) => {
+                        if let Some(kind) = self.sched.helper_toolchain(i, n) {
+                            job.compiler = kind.driver().to_owned();
+                        }
+                    }
+                    // GCC jobs: the helper picks its toolchain that matches.
+                    Some(Need::Gcc(n)) => job.toolchain = Some(n.clone()),
+                    None => {}
                 }
                 RemoteJob::Compile(job)
             }
@@ -546,7 +584,7 @@ impl Daemon {
         };
         let key = job.key();
         // The MSVC driver handles failures itself and doesn't race.
-        let job_ctx = JobCtx { label, addr: &addr, mode, msvc: need.is_some() };
+        let job_ctx = JobCtx { label, addr: &addr, mode, msvc: matches!(need, Some(Need::Msvc(_))) };
         let may_speculate = self.policy.speculate && !job_ctx.msvc;
         let ended = self.watch(s, i, label, &key, may_speculate, |cancel| self.run_remote(i, label, job, cancel));
         let (outcome, success, served, reply) = self.conclude(ended, &job_ctx);
@@ -892,6 +930,7 @@ fn run() -> Result<()> {
         history: History::default(),
         session: session_id(),
         allow_network: cfg.allow_network,
+        toolchain_match: cfg.toolchain_match,
         lanes: Lanes::default(),
         reports: (!cfg.coordinators.is_empty()).then(|| Mutex::new(Vec::new())),
     });

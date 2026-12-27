@@ -372,6 +372,7 @@ mod tests {
                 sandbox: false,
                 slots: 8,
                 toolchains: Vec::new(),
+                gcc_toolchains: Vec::new(),
             },
             None,
         );

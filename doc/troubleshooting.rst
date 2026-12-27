@@ -76,6 +76,25 @@ Fallback messages
    down). It is skipped for 30 seconds and its jobs run locally. Raise
    :option:`corefarmd --stall-timeout` if a busy network causes false alarms.
 
+``no helper has arm-none-eabi-gcc 12.2.1 for arm-none-eabi``
+   No helper offers a GCC of the same release (see :ref:`toolchain-matching`).
+   Run :option:`corefarm-helper --list-toolchains` on a helper and compare the
+   ``--version`` line with your compiler's. Install the same SDK release on
+   the helper and register it with :option:`corefarm-helper --toolchain` or
+   :option:`corefarm-helper --toolchain-dir`. ``corefarmd`` logs these jobs
+   as ``local ... (no helper has ...)``.
+
+``specs file <file> is not part of the toolchain``
+   ``-specs=`` names a file outside the compiler's installation. Only specs
+   files of the toolchain can be used remotely (see :ref:`specs-files`); move
+   the options into compiler flags, or accept local compiles.
+
+``response file <file> could not be read``
+   A ``@file`` argument that doesn't exist (yet) or isn't UTF-8.
+
+``<file>: only C and C++ sources compile remotely``
+   Assembler sources and other languages run locally in compile mode.
+
 ``<helper> rejected job: ...``
    The helper can't run this job, for example compile mode without a matching
    compiler, or a protocol version mismatch. The message has details.

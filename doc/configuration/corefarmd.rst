@@ -124,6 +124,14 @@ Options
    elsewhere jobs stay isolated. For single commands, use
    :envvar:`COREFARM_ALLOW_NETWORK` instead. See :ref:`network-isolation`.
 
+.. option:: --toolchain-match MODE
+
+   How a helper's GCC must agree with the initiator's for compile mode:
+   ``version`` (default; same target, ``-dumpfullversion`` and ``--version``
+   line) or ``exact`` (also the same driver and ``cc1`` binaries, which only
+   holds for the same installation on the same host OS). See
+   :ref:`toolchain-matching`.
+
 .. option:: --config FILE
 
    Read the ``[daemon]`` section of this file instead of the default

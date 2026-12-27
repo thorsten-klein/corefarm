@@ -26,9 +26,11 @@ mod msvc;
 mod outputs;
 mod race;
 mod remote;
+mod rsp;
 mod run;
 mod summary;
 mod tasks;
+mod toolchain;
 
 use std::ffi::OsString;
 use std::io::Write;
@@ -37,10 +39,11 @@ use std::process::{Command, Stdio, exit};
 use std::sync::Mutex;
 
 use anyhow::{Context, Result, bail};
+use corefarm_proto::gcc::GccNeed;
 use corefarm_proto::ipc::{self, LocalStream};
 use corefarm_proto::{
-    Blob, CompileJob, DaemonMsg, Digest, ExecJob, Mode, Modes, StubMsg, compiler_basename, exit_code, is_compiler_name,
-    read_frame, write_frame,
+    Blob, CompileJob, DaemonMsg, Digest, ExecJob, Lang, Mode, Modes, StubMsg, compiler_basename, exit_code,
+    is_compiler_name, read_frame, write_frame,
 };
 
 /// Set in the environment of everything this wrapper runs locally, so the
@@ -106,13 +109,14 @@ fn main() {
         }
         Ok(Outcome::Local(slot)) => {
             let code = run_local(&argv);
-            match (slot, summary::take_fallback()) {
+            let had_slot = slot.is_some();
+            if let Some(mut sock) = slot {
+                let _ = write_frame(&mut sock, &StubMsg::LocalDone { exit_code: code });
+            }
+            match (had_slot, summary::take_fallback()) {
                 (_, Some(why)) => summary::record(summary::Kind::Fallback, Some(&why)),
-                (Some(mut sock), None) => {
-                    summary::record(summary::Kind::Local, None);
-                    let _ = write_frame(&mut sock, &StubMsg::LocalDone { exit_code: code });
-                }
-                (None, None) => summary::record(summary::Kind::Other, None),
+                (true, None) => summary::record(summary::Kind::Local, None),
+                (false, None) => summary::record(summary::Kind::Other, None),
             }
             code
         }
@@ -307,14 +311,12 @@ pub(crate) fn lookup(
 /// step, so it is up to date on a hit as well.
 fn prepare_cache(argv: &[OsString]) -> Result<Prepared> {
     let Some(settings) = cache::Settings::from_env() else { return Ok(Prepared::Skip) };
-    let Some(argv) = argv.iter().map(|a| a.to_str().map(str::to_owned)).collect::<Option<Vec<_>>>() else {
-        return Ok(Prepared::Skip);
-    };
-    let (program, rest) = argv.split_first().expect("argv checked non-empty");
-    if !is_compiler_name(compiler_basename(program)) {
+    let Some((program, rest)) = command_line(argv) else { return Ok(Prepared::Skip) };
+    if !is_compiler_name(compiler_basename(&program)) {
         return Ok(Prepared::Skip);
     }
-    let Some(plan) = args::analyze(program, rest).filter(cache::cacheable) else { return Ok(Prepared::Skip) };
+    let program = &program;
+    let Some(plan) = args::analyze(program, &rest).filter(cache::cacheable) else { return Ok(Prepared::Skip) };
     let Some(path) = resolve_program(program) else { return Ok(Prepared::Skip) };
     let id = cache::compiler_id(&path, &plan.target_args)?;
 
@@ -362,6 +364,16 @@ fn report_cache_hit(label: &str) {
     if let Ok(mut sock) = ipc::connect(&ipc::default_endpoint()) {
         let _ = write_frame(&mut sock, &StubMsg::CacheHit { label: label.to_owned() });
     }
+}
+
+/// The program and its arguments as UTF-8, with a compiler's response files
+/// expanded. `None` for arguments that aren't UTF-8 (these run locally).
+fn command_line(argv: &[OsString]) -> Option<(String, Vec<String>)> {
+    let mut argv = argv.iter().map(|a| a.to_str().map(str::to_owned)).collect::<Option<Vec<_>>>()?.into_iter();
+    let program = argv.next()?;
+    let rest: Vec<String> = argv.collect();
+    let rest = if is_compiler_name(compiler_basename(&program)) { rsp::expand(&rest) } else { rest };
+    Some((program, rest))
 }
 
 fn verbose() -> bool {
@@ -429,14 +441,66 @@ fn stdin_carries_data() -> bool {
     false
 }
 
+/// What corefarm knows about one invocation before asking `corefarmd`.
+struct Job {
+    program: String,
+    args: Vec<String>,
+    plan: Result<args::Plan, args::Skip>,
+    /// The GCC toolchain compile mode needs, with the target it reports.
+    gcc: Option<GccNeed>,
+}
+
+impl Job {
+    fn new(program: String, args: Vec<String>) -> Job {
+        let plan = if is_compiler_name(compiler_basename(&program)) {
+            args::analyze_why(&program, &args)
+        } else {
+            Err(args::Skip::NotCompile)
+        };
+        let mut job = Job { program, args, plan, gcc: None };
+        job.identify_toolchain();
+        job
+    }
+
+    /// For GCC compiles: the toolchain identity, and `-specs=` checked.
+    fn identify_toolchain(&mut self) {
+        let Ok(plan) = &mut self.plan else { return };
+        let Some((path, tc)) = toolchain::identify(&self.program) else { return };
+        if let Err(why) = toolchain::specs_for_remote(&path, &mut plan.remote_args) {
+            self.plan = Err(args::Skip::Why(why));
+            return;
+        }
+        self.gcc = Some(GccNeed::new(compiler_basename(&self.program), &tc, plan.lang == Lang::Cxx));
+    }
+
+    fn label(&self) -> String {
+        // `corefarm tasks` names jobs by task id.
+        match (std::env::var("COREFARM_LABEL").ok().filter(|l| !l.is_empty()), &self.plan) {
+            (Some(l), _) => l,
+            (None, Ok(p)) => p.source.clone(),
+            (None, Err(_)) => args::label(&self.program, &self.args),
+        }
+    }
+
+    fn acquire(&self, modes: Modes) -> StubMsg {
+        let label = self.label();
+        match &self.gcc {
+            Some(need) if modes.compile => StubMsg::AcquireGcc { label, modes, need: need.clone() },
+            _ => StubMsg::Acquire { label, modes },
+        }
+    }
+}
+
 fn try_remote(argv: &[OsString], miss: Option<&CacheMiss>) -> Result<Outcome> {
-    let Some(argv) = argv.iter().map(|a| a.to_str().map(str::to_owned)).collect::<Option<Vec<_>>>() else {
+    let Some((program, rest)) = command_line(argv) else {
         return Ok(Outcome::Local(None));
     };
-    let (program, rest) = argv.split_first().expect("argv checked non-empty");
-    let plan = if is_compiler_name(compiler_basename(program)) { args::analyze(program, rest) } else { None };
-    let modes = modes_for(program, rest, plan.as_ref());
+    let mut job = Job::new(program, rest);
+    let modes = modes_for(&job.program, &job.args, job.plan.as_ref().ok());
     if !modes.compile && !modes.exec {
+        if let Err(args::Skip::Why(why)) = &job.plan {
+            note_local(&job.label(), why);
+        }
         return Ok(Outcome::Local(None));
     }
     let endpoint = ipc::default_endpoint();
@@ -451,25 +515,36 @@ fn try_remote(argv: &[OsString], miss: Option<&CacheMiss>) -> Result<Outcome> {
         }
     };
 
-    // `corefarm tasks` names jobs by task id.
-    let label = match (std::env::var("COREFARM_LABEL").ok().filter(|l| !l.is_empty()), &plan) {
-        (Some(l), _) => l,
-        (None, Some(p)) => p.source.clone(),
-        (None, None) => args::label(program, rest),
-    };
-    write_frame(&mut sock, &StubMsg::Acquire { label, modes })?;
+    write_frame(&mut sock, &job.acquire(modes))?;
     let mode = match read_frame(&mut sock)? {
         DaemonMsg::RunLocal => return Ok(Outcome::Local(Some(sock))),
+        DaemonMsg::RunLocalBecause(why) => {
+            note_local(&job.label(), &why);
+            return Ok(Outcome::Local(Some(sock)));
+        }
         DaemonMsg::RunRemote(mode) => mode,
         other => bail!("unexpected reply from corefarmd: {other:?}"),
     };
     match mode {
         Mode::Compile => {
-            let plan = plan.context("corefarmd chose compile mode for a non-compile job")?;
-            remote_compile(&mut sock, &argv, plan, miss)
+            let target = job.gcc.take().map(|n| n.target);
+            let argv: Vec<String> = std::iter::once(job.program.clone()).chain(job.args.iter().cloned()).collect();
+            let plan = job.plan.ok().context("corefarmd chose compile mode for a non-compile job")?;
+            remote_compile(&mut sock, &argv, plan, target, miss)
         }
-        Mode::Exec => remote_exec(&mut sock, &argv),
+        Mode::Exec => {
+            let argv: Vec<String> = std::iter::once(job.program.clone()).chain(job.args.iter().cloned()).collect();
+            remote_exec(&mut sock, &argv)
+        }
     }
+}
+
+/// A job runs locally for a reason the user should be able to see.
+fn note_local(label: &str, why: &str) {
+    if verbose() {
+        eprintln!("corefarm: {label}: {why}; running locally");
+    }
+    summary::note_fallback(why);
 }
 
 fn handle_fallback(reason: String) -> Result<Outcome> {
@@ -512,6 +587,7 @@ fn remote_compile(
     sock: &mut LocalStream,
     argv: &[String],
     plan: args::Plan,
+    target: Option<String>,
     miss: Option<&CacheMiss>,
 ) -> Result<Outcome> {
     let compiler = argv[0].as_str();
@@ -536,17 +612,10 @@ fn remote_compile(
         }
     };
 
-    let target = Command::new(compiler)
-        .args(&plan.target_args)
-        .arg("-dumpmachine")
-        .stdin(Stdio::null())
-        .stderr(Stdio::null())
-        .output()
-        .with_context(|| format!("run {compiler} -dumpmachine"))?;
-    let target = String::from_utf8_lossy(&target.stdout).trim().to_owned();
-    if target.is_empty() {
-        bail!("{compiler} -dumpmachine printed nothing");
-    }
+    let target = match target {
+        Some(t) => t,
+        None => dump_machine(compiler, &plan.target_args)?,
+    };
 
     let job = CompileJob {
         compiler: compiler.to_owned(),
@@ -556,6 +625,8 @@ fn remote_compile(
         cwd: std::env::current_dir()?.to_string_lossy().into_owned(),
         target,
         preprocessed,
+        // Filled in by corefarmd from the need it matched.
+        toolchain: None,
     };
     write_frame(sock, &StubMsg::Compile(job))?;
 
@@ -576,6 +647,22 @@ fn remote_compile(
         DaemonMsg::Fallback(reason) => handle_fallback(reason),
         other => bail!("unexpected reply from corefarmd: {other:?}"),
     }
+}
+
+/// The compiler's target triple (`-dumpmachine`).
+fn dump_machine(compiler: &str, target_args: &[String]) -> Result<String> {
+    let out = Command::new(compiler)
+        .args(target_args)
+        .arg("-dumpmachine")
+        .stdin(Stdio::null())
+        .stderr(Stdio::null())
+        .output()
+        .with_context(|| format!("run {compiler} -dumpmachine"))?;
+    let target = String::from_utf8_lossy(&out.stdout).trim().to_owned();
+    if target.is_empty() {
+        bail!("{compiler} -dumpmachine printed nothing");
+    }
+    Ok(target)
 }
 
 /// Absolute path of `program`, searching `$PATH` like `execvp`.
