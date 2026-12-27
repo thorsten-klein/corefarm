@@ -250,6 +250,10 @@ impl Daemon {
     fn handle_stub(&self, mut s: LocalStream) -> Result<()> {
         let (label, modes) = match read_frame(&mut s)? {
             StubMsg::Acquire { label, modes } => (label, modes),
+            StubMsg::CacheHit { label } => {
+                eprintln!("[corefarmd] cached {label}");
+                return Ok(());
+            }
             other => bail!("expected Acquire, got {other:?}"),
         };
         let guard = SlotGuard { sched: &self.sched, slot: self.sched.acquire(modes) };

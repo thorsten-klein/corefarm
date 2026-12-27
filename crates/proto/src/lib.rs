@@ -27,6 +27,7 @@ use std::process::ExitStatus;
 use anyhow::{Context, Result, bail};
 use serde::{Deserialize, Serialize, de::DeserializeOwned};
 
+pub mod config;
 #[cfg(feature = "tls")]
 pub mod tls;
 
@@ -204,7 +205,7 @@ pub struct Meta {
 }
 
 /// File content, zstd-compressed when that saves space.
-#[derive(Serialize, Deserialize, Debug, Clone)]
+#[derive(Serialize, Deserialize, Debug, Clone, PartialEq, Eq)]
 pub struct Blob {
     pub raw_len: u64,
     pub compressed: bool,
@@ -303,9 +304,16 @@ pub enum ExecEvent {
 /// Messages from `corefarm` to `corefarmd`.
 #[derive(Serialize, Deserialize, Debug)]
 pub enum StubMsg {
-    Acquire { label: String, modes: Modes },
+    Acquire {
+        label: String,
+        modes: Modes,
+    },
     Compile(CompileJob),
     Exec(ExecJob),
+    /// Sent instead of `Acquire` after a result cache hit, for logs and stats.
+    CacheHit {
+        label: String,
+    },
 }
 
 /// Messages from `corefarmd` to `corefarm`.
