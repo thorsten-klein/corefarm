@@ -293,7 +293,8 @@ fn write_program(path: &Path, content: &[u8]) -> Result<()> {
     #[cfg(unix)]
     {
         use std::os::unix::fs::PermissionsExt;
-        fs::set_permissions(&tmp, fs::Permissions::from_mode(0o755))?;
+        // Only served, never run here: owner-only.
+        fs::set_permissions(&tmp, fs::Permissions::from_mode(0o600))?;
     }
     fs::rename(&tmp, path).with_context(|| format!("rename to {}", path.display()))
 }

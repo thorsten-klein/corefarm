@@ -208,7 +208,8 @@ fn receive(c: &mut dyn Conn, offer: &UpdateOffer, dest: &Path) -> Result<()> {
 #[cfg(unix)]
 fn make_executable(p: &Path) -> Result<()> {
     use std::os::unix::fs::PermissionsExt;
-    fs::set_permissions(p, fs::Permissions::from_mode(0o755)).with_context(|| format!("chmod {}", p.display()))
+    // Run by the same user that installs it: owner-only.
+    fs::set_permissions(p, fs::Permissions::from_mode(0o700)).with_context(|| format!("chmod {}", p.display()))
 }
 
 #[cfg(not(unix))]
