@@ -108,7 +108,10 @@ class Helper(Proc):
 
 class Daemon(Proc):
     def __init__(self, bin_dir, workdir: pathlib.Path, helpers, local_slots=0, tls=None, exports=(), extra=()):
-        self.endpoint = (f"127.0.0.1:{free_port()}" if os.name == "nt" else str(workdir / "corefarmd.sock"))
+        # Unix socket paths are limited to ~104 bytes (macOS), and pytest's
+        # temp directories can be longer, so the socket gets a short home.
+        self.endpoint = (f"127.0.0.1:{free_port()}" if os.name == "nt"
+                         else str(pathlib.Path(tempfile.mkdtemp(prefix="cf-", dir="/tmp")) / "d.sock"))
         argv = [binary(bin_dir, "corefarmd"), "--socket", self.endpoint, "--local-slots", str(local_slots)]
         for h, slots in helpers:
             argv += ["--helper", f"{h}={slots}"]
