@@ -273,7 +273,8 @@ mod tests {
         let out = std::env::temp_dir().join(format!("corefarm-scale-{}", std::process::id()));
         let mut c = cfg();
         c.up = Some(if cfg!(windows) {
-            format!("echo %COREFARM_POOL% %COREFARM_WANTED_SLOTS%> \"{}\"", out.display())
+            // Redirect first: "3> file" would redirect handle 3, not stdout.
+            format!("> \"{}\" echo %COREFARM_POOL% %COREFARM_WANTED_SLOTS%", out.display())
         } else {
             format!("echo $COREFARM_POOL $COREFARM_WANTED_SLOTS > '{}'", out.display())
         });
