@@ -198,8 +198,7 @@ impl Daemon {
         match self.forward_exec(&addr, job, &mut fs) {
             Ok(ExecEvent::Done(mut res)) => {
                 if let Some(first) = fs.denied.first() {
-                    let why =
-                        format!("job used {first}, which is not exported; running locally (add --export to allow it)");
+                    let why = format!("job used {first}, which is not exported (add --export to allow it)");
                     eprintln!("[corefarmd] fallback {label}: {why}");
                     return DaemonMsg::Fallback(why);
                 }

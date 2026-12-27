@@ -306,6 +306,8 @@ mod tests {
         assert!(has("CFLAGS_FOR_TEST"));
     }
 
+    // Exec mode (the only user) is Unix-only, and so are these paths.
+    #[cfg(unix)]
     #[test]
     fn resolves_programs_in_path() {
         let sh = resolve_program("sh").expect("sh in PATH");
