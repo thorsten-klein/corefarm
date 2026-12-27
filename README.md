@@ -362,8 +362,8 @@ tests/
   smoke.py           portable smoke test
   e2e/sample/        sample C/C++ project used by the tests
 .github/workflows/
-  ci.yml             fmt, clippy, unit, smoke and integration tests on Linux, macOS, Windows
-  build.yml          release archives for 5 targets, GitHub release on v* tags
+  ci.yml             fmt, clippy, unit, smoke and integration tests on Linux, Windows
+  build.yml          release archives for 3 targets, GitHub release on v* tags
 ```
 
 ## Roadmap
