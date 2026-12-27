@@ -12,12 +12,16 @@
 //! not depend on having observed every file access.
 //!
 //! Entries live in a directory (default `~/.cache/corefarm/results`), one file
-//! per key, evicted least recently used beyond a size limit.
+//! per key, evicted least recently used beyond a size limit. A shared cache
+//! server (`corefarm cache serve`, see `cache_server.rs`) stores the same
+//! entries under the same keys, so machines with the same compiler and
+//! sources reuse each other's results.
 
 use std::fs;
 use std::io::Write;
 use std::path::{Path, PathBuf};
 use std::process::{Command, Stdio};
+use std::sync::atomic::{AtomicU64, Ordering};
 use std::time::SystemTime;
 
 use anyhow::{Context, Result};
@@ -37,18 +41,38 @@ pub const DEFAULT_SIZE_MB: u64 = 5120;
 pub struct Settings {
     pub dir: PathBuf,
     pub max_bytes: u64,
+    pub remote: Option<RemoteSettings>,
+}
+
+/// The shared cache server to use besides the local directory.
+#[derive(Debug, Clone, PartialEq)]
+pub struct RemoteSettings {
+    pub url: String,
+    pub token: Option<String>,
+    pub read_only: bool,
+    /// CA certificate for `https` URLs.
+    pub ca: Option<PathBuf>,
+}
+
+fn env_nonempty(name: &str) -> Option<String> {
+    std::env::var(name).ok().filter(|v| !v.is_empty())
+}
+
+fn env_flag(name: &str) -> Option<bool> {
+    std::env::var(name).ok().map(|v| !v.is_empty() && v != "0")
 }
 
 impl Settings {
     /// From `COREFARM_CACHE` (on when set to anything but `0`/empty),
-    /// `COREFARM_CACHE_DIR` and `COREFARM_CACHE_SIZE` (MB), falling back to
-    /// the config file.
+    /// `COREFARM_CACHE_DIR`, `COREFARM_CACHE_SIZE` (MB) and the
+    /// `COREFARM_CACHE_REMOTE*` variables, falling back to the config file.
+    /// Configuring a shared cache switches caching on unless it is turned
+    /// off explicitly.
     pub fn from_env() -> Option<Settings> {
-        let cfg = corefarm_proto::config::Config::load().cache;
-        let enabled = match std::env::var("COREFARM_CACHE") {
-            Ok(v) => !v.is_empty() && v != "0",
-            Err(_) => cfg.enabled.unwrap_or(false),
-        };
+        let config = corefarm_proto::config::Config::load();
+        let cfg = config.cache;
+        let remote = remote_settings(&cfg, config.daemon.tls.as_deref());
+        let enabled = env_flag("COREFARM_CACHE").or(cfg.enabled).unwrap_or(remote.is_some());
         if !enabled {
             return None;
         }
@@ -62,8 +86,21 @@ impl Settings {
             .and_then(|v| v.parse().ok())
             .or(cfg.size_mb)
             .unwrap_or(DEFAULT_SIZE_MB);
-        Some(Settings { dir, max_bytes: mb * 1024 * 1024 })
+        Some(Settings { dir, max_bytes: mb * 1024 * 1024, remote })
     }
+}
+
+fn remote_settings(cfg: &corefarm_proto::config::CacheConfig, tls_dir: Option<&Path>) -> Option<RemoteSettings> {
+    let url = env_nonempty("COREFARM_CACHE_REMOTE").or_else(|| cfg.remote.clone()).filter(|u| !u.is_empty())?;
+    Some(RemoteSettings {
+        url,
+        token: env_nonempty("COREFARM_CACHE_TOKEN").or_else(|| cfg.remote_token.clone()),
+        read_only: env_flag("COREFARM_CACHE_REMOTE_READ_ONLY").or(cfg.remote_read_only).unwrap_or(false),
+        ca: env_nonempty("COREFARM_CACHE_REMOTE_CA")
+            .map(PathBuf::from)
+            .or_else(|| cfg.remote_ca.clone())
+            .or_else(|| tls_dir.map(|d| d.join("ca.pem"))),
+    })
 }
 
 fn default_dir() -> Option<PathBuf> {
@@ -152,6 +189,56 @@ pub fn key(compiler_id: &Digest, plan: &Plan, cwd: &Path, preprocessed: &[u8]) -
     *h.finalize().as_bytes()
 }
 
+/// Event counters shown by `corefarm cache stats`.
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub enum Counter {
+    LocalHit,
+    RemoteHit,
+    Miss,
+    Upload,
+    RemoteError,
+}
+
+impl Counter {
+    fn file(self) -> &'static str {
+        match self {
+            Counter::LocalHit => "stats-local-hits",
+            Counter::RemoteHit => "stats-remote-hits",
+            Counter::Miss => "stats-misses",
+            Counter::Upload => "stats-uploads",
+            Counter::RemoteError => "stats-remote-errors",
+        }
+    }
+
+    const ALL: [Counter; 5] =
+        [Counter::LocalHit, Counter::RemoteHit, Counter::Miss, Counter::Upload, Counter::RemoteError];
+}
+
+/// The key as a file name, or `None` unless it is exactly 64 lowercase hex digits.
+pub fn parse_key(hex: &str) -> Option<Digest> {
+    if hex.len() != 64 || !hex.bytes().all(|b| b.is_ascii_digit() || (b'a'..=b'f').contains(&b)) {
+        return None;
+    }
+    let mut key = [0u8; 32];
+    for (i, k) in key.iter_mut().enumerate() {
+        *k = u8::from_str_radix(&hex[2 * i..2 * i + 2], 16).ok()?;
+    }
+    Some(key)
+}
+
+/// Distinguishes temporary files of concurrent stores within one process
+/// (the cache server stores from many threads).
+static TMP_SEQ: AtomicU64 = AtomicU64::new(0);
+
+pub fn encode(entry: &Entry) -> Result<Vec<u8>> {
+    Ok(bincode::serialize(entry)?)
+}
+
+/// Decodes entry bytes; `None` for truncated or foreign data.
+pub fn decode(data: &[u8]) -> Option<Entry> {
+    bincode::deserialize(data).ok()
+}
+
 pub struct Cache {
     settings: Settings,
 }
@@ -168,30 +255,51 @@ impl Cache {
 
     /// Looks up an entry, marking it as recently used.
     pub fn get(&self, key: &Digest) -> Option<Entry> {
+        let data = self.get_raw(key)?;
+        match decode(&data) {
+            Some(e) => Some(e),
+            None => {
+                // Truncated or from an incompatible version.
+                let _ = fs::remove_file(self.path_of(key));
+                None
+            }
+        }
+    }
+
+    /// The stored bytes of an entry, marking it as recently used.
+    pub fn get_raw(&self, key: &Digest) -> Option<Vec<u8>> {
         let path = self.path_of(key);
         let data = fs::read(&path).ok()?;
-        let entry: Entry = match bincode::deserialize(&data) {
-            Ok(e) => e,
-            Err(_) => {
-                // Truncated or from an incompatible version.
-                let _ = fs::remove_file(&path);
-                return None;
-            }
-        };
         if let Ok(f) = fs::File::options().write(true).open(&path) {
             let _ = f.set_modified(SystemTime::now());
         }
-        Some(entry)
+        Some(data)
+    }
+
+    /// Size of an entry, if present.
+    pub fn len_of(&self, key: &Digest) -> Option<u64> {
+        fs::metadata(self.path_of(key)).ok().filter(fs::Metadata::is_file).map(|m| m.len())
     }
 
     /// Stores an entry atomically, then occasionally trims the cache.
+    #[cfg(test)]
     pub fn put(&self, key: &Digest, entry: &Entry) -> Result<()> {
+        self.put_raw(key, &encode(entry)?)
+    }
+
+    /// Stores encoded entry bytes atomically, then occasionally trims the cache.
+    pub fn put_raw(&self, key: &Digest, data: &[u8]) -> Result<()> {
         let path = self.path_of(key);
         let dir = path.parent().expect("entry path has a parent");
         fs::create_dir_all(dir).with_context(|| format!("create {}", dir.display()))?;
-        let tmp = dir.join(format!(".tmp-{}-{}", std::process::id(), digest_hex(key)));
+        let seq = TMP_SEQ.fetch_add(1, Ordering::Relaxed);
+        let tmp = dir.join(format!(".tmp-{}-{seq}-{}", std::process::id(), digest_hex(key)));
         let mut f = fs::File::create(&tmp).with_context(|| format!("create {}", tmp.display()))?;
-        f.write_all(&bincode::serialize(entry)?)?;
+        if let Err(e) = f.write_all(data) {
+            drop(f);
+            let _ = fs::remove_file(&tmp);
+            return Err(e).with_context(|| format!("write {}", tmp.display()));
+        }
         drop(f);
         fs::rename(&tmp, &path).with_context(|| format!("store {}", path.display()))?;
         // Scanning the whole cache on every store would be slow; about one
@@ -248,7 +356,25 @@ impl Cache {
         for (path, _, _) in self.entries() {
             fs::remove_file(&path).with_context(|| format!("remove {}", path.display()))?;
         }
+        for c in Counter::ALL {
+            let _ = fs::remove_file(self.settings.dir.join(c.file()));
+        }
         Ok(())
+    }
+
+    /// Counts an event. Each event appends one byte to a counter file:
+    /// appends are atomic, so the many wrapper processes of a parallel build
+    /// need no lock, and the count is simply the file size. Counter files sit
+    /// in the cache directory itself, where entry scans don't look.
+    pub fn count(&self, c: Counter) {
+        let _ = fs::create_dir_all(&self.settings.dir);
+        if let Ok(mut f) = fs::File::options().create(true).append(true).open(self.settings.dir.join(c.file())) {
+            let _ = f.write_all(b".");
+        }
+    }
+
+    pub fn counter(&self, c: Counter) -> u64 {
+        fs::metadata(self.settings.dir.join(c.file())).map_or(0, |m| m.len())
     }
 
     pub fn settings(&self) -> &Settings {
@@ -310,9 +436,19 @@ mod tests {
     }
 
     #[test]
+    fn keys_parse_strictly() {
+        let k = digest(b"x");
+        assert_eq!(parse_key(&digest_hex(&k)), Some(k));
+        assert_eq!(parse_key(&digest_hex(&k).to_uppercase()), None);
+        assert_eq!(parse_key("../etc/passwd"), None);
+        assert_eq!(parse_key(&"a".repeat(63)), None);
+        assert_eq!(parse_key(&format!("{}g", "a".repeat(63))), None);
+    }
+
+    #[test]
     fn store_lookup_evict() {
         let dir = tmp("store");
-        let cache = Cache::new(Settings { dir: dir.clone(), max_bytes: 1 << 20 });
+        let cache = Cache::new(Settings { dir: dir.clone(), max_bytes: 1 << 20, remote: None });
         let entry = Entry { object: Blob::pack(&[7u8; 1000]), stdout: b"o".to_vec(), stderr: b"warning".to_vec() };
         let k = digest(b"k1");
         assert!(cache.get(&k).is_none());
@@ -326,7 +462,7 @@ mod tests {
         assert_eq!(cache.stats().0, 0);
 
         // Eviction keeps the most recently used entries.
-        let small = Cache::new(Settings { dir: dir.clone(), max_bytes: 5000 });
+        let small = Cache::new(Settings { dir: dir.clone(), max_bytes: 5000, remote: None });
         let big = Entry { object: Blob { raw_len: 2000, compressed: false, data: vec![1; 2000] }, ..entry };
         for i in 0..4u8 {
             let k = digest(&[i]);
@@ -338,8 +474,15 @@ mod tests {
         assert!(small.get(&digest(&[3])).is_some());
         assert!(small.get(&digest(&[0])).is_none());
         assert!(small.stats().1 <= 4000);
+        let before = small.stats();
+        small.count(Counter::RemoteHit);
+        small.count(Counter::RemoteHit);
+        assert_eq!(small.counter(Counter::RemoteHit), 2);
+        assert_eq!(small.counter(Counter::Upload), 0);
+        assert_eq!(small.stats(), before, "counter files are not entries");
         small.clear().unwrap();
         assert_eq!(small.stats(), (0, 0));
+        assert_eq!(small.counter(Counter::RemoteHit), 0);
         let _ = fs::remove_dir_all(&dir);
     }
 }

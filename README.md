@@ -43,7 +43,10 @@ make -j64 CC="corefarm gcc" CXX="corefarm g++"   # any OS: explicit wrapper
   finds helpers for you, shows builds in a web UI, and lets you change donated
   cores, schedules and limits at runtime.
 - **Result cache.** Identical compiles are answered from a local [cache](#result-cache)
-  with ccache-style keys.
+  with ccache-style keys, optionally backed by a shared cache server that CI fills.
+- **More than compiles.** Allowed tools (code generators, shader compilers) run on
+  helpers too, and [task files](#task-files) distribute work without a build
+  system, such as shader batches or test shards.
 - **Small.** Four self-contained binaries of a few MB each; the Linux builds are fully static.
 
 > [!NOTE]
@@ -62,6 +65,7 @@ configuration reference and examples.
 - [Quick start](#quick-start)
 - [Usage](#usage)
 - [Result cache](#result-cache)
+- [Task files](#task-files)
 - [Coordinator and web UI](#coordinator-and-web-ui)
 - [Configuration file](#configuration-file)
 - [Cross-platform](#cross-platform)
@@ -295,6 +299,10 @@ sudo sysctl -w kernel.apparmor_restrict_unprivileged_userns=0
 | `COREFARM_CACHE` | `corefarm` | `1`: use the [result cache](#result-cache); `0`: don't, even if the config file enables it |
 | `COREFARM_CACHE_DIR` | `corefarm` | Result cache directory (default `~/.cache/corefarm/results`) |
 | `COREFARM_CACHE_SIZE` | `corefarm` | Result cache size limit in MB (default 5120) |
+| `COREFARM_CACHE_REMOTE` | `corefarm` | Shared cache server, `http(s)://host:port` |
+| `COREFARM_CACHE_TOKEN` | `corefarm` | Bearer token for the shared cache |
+| `COREFARM_CACHE_REMOTE_READ_ONLY` | `corefarm` | `1`: download from the shared cache, never upload |
+| `COREFARM_CACHE_REMOTE_CA` | `corefarm` | CA certificate of an `https` shared cache (default: `ca.pem` in `[daemon] tls`) |
 | `COREFARM_CONFIG` | all | Config file to read; no other file is considered |
 | `COREFARM_FS_TRACE` | `corefarm-helper` | File to log every file request of sandboxed jobs to, for debugging |
 
@@ -318,8 +326,45 @@ interception only routes jobs, it never decides what is cached. A hit is
 answered on the initiator without asking for a slot, with or without
 `corefarmd`. Options whose output can't be reproduced from the key
 (`--coverage`, `-fprofile-*`, `-gsplit-dwarf`, `-frecord-*`, `-ftime-trace`,
-...) are never cached. See the
+...) are never cached.
+
+A team can share results through `corefarm cache serve`, a small HTTP(S)
+server with separate read and write tokens: CI uploads, developers download.
+
+```sh
+corefarm cache serve --listen 0.0.0.0:7710 --dir /var/lib/corefarm/cache \
+    --read-token-file read.tokens --write-token-file write.tokens --tls /etc/corefarm/tls
+# CI:         COREFARM_CACHE_REMOTE=https://cache:7710 COREFARM_CACHE_TOKEN=<write token>
+# developers: [cache] remote = "https://cache:7710", remote_token = "<read token>", remote_read_only = true
+```
+
+Order: local cache, then the shared cache (hits are kept locally), then the
+compile, whose result is uploaded unless read-only. Any shared-cache problem
+is a miss and never breaks the build. See the
 [cache documentation](https://thorsten-klein.github.io/corefarm/cache.html).
+
+## Task files
+
+`corefarm tasks FILE [-j N] [--keep-going]` runs commands described in a TOML
+file in dependency order and in parallel, each through `corefarmd`: on a helper
+in exec mode when allowed (`remote = true`, the default), locally otherwise.
+
+```toml
+[[task]]
+id = "blur.frag"
+command = ["glslc", "-O", "shaders/blur.frag", "-o", "out/blur.spv"]
+
+[[task]]
+id = "pack"
+command = ["python3", "pack.py", "out/"]
+after = ["blur.frag"]
+remote = false
+```
+
+Programs besides compilers that intercepted builds may send to helpers are
+listed in `[daemon] remote_tools = ["protoc", "glslc"]` (or `corefarm run
+--exec`); everything else runs locally. See the
+[task file documentation](https://thorsten-klein.github.io/corefarm/tasks.html).
 
 ## Coordinator and web UI
 

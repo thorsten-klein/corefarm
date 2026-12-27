@@ -10,7 +10,9 @@ use std::process::Command;
 pub const USAGE: &str = "\
 usage: corefarm <program> [args...]
        corefarm run [--intercept PROG,...] [--exec PROG,...] -- <command> [args...]
+       corefarm tasks FILE [-j N] [--keep-going]
        corefarm cache [stats|clear]
+       corefarm cache serve --listen ADDR --dir DIR [OPTIONS]
 
 Wrapper mode runs one program through corefarmd (CC=\"corefarm gcc\").
 
@@ -20,13 +22,21 @@ run (Linux) starts <command> with process interception:
   --exec PROG,...       non-compiler programs that may run remotely in the sandbox; they are
                         intercepted too. Only list deterministic tools that read files and write
                         files, nothing else (code generators, compilers for other languages).
+                        Adds to [daemon] remote_tools from the config file.
 
-cache shows or clears the local result cache.
+tasks runs the commands described in a TOML task file, in dependency order and in parallel,
+each through corefarmd (see corefarm tasks --help).
+
+cache shows or clears the local result cache; cache serve runs a shared cache server
+(see corefarm cache serve --help).
 
 Environment:
   COREFARM_SOCKET    corefarmd endpoint
   COREFARM_CACHE     1: reuse results of identical compiles (key: compiler, options, preprocessed source)
   COREFARM_CACHE_DIR, COREFARM_CACHE_SIZE (MB)
+  COREFARM_CACHE_REMOTE  shared cache server, http(s)://host:port
+  COREFARM_CACHE_TOKEN   bearer token for it; COREFARM_CACHE_REMOTE_READ_ONLY=1: never upload
+  COREFARM_CACHE_REMOTE_CA  CA certificate of an https server
   COREFARM_VERBOSE   explain local fallbacks
   COREFARM_NO_EXEC   never use sandboxed remote execution";
 
@@ -93,6 +103,13 @@ fn run(args: &[std::ffi::OsString]) -> anyhow::Result<i32> {
         bail!("no command given\n{USAGE}");
     }
 
+    // The allow list from the config file: these tools may go to helpers,
+    // so they have to be intercepted. Everything else runs locally.
+    for t in corefarm_proto::config::Config::load().daemon.remote_tools {
+        if !exec.contains(&t) {
+            exec.push(t);
+        }
+    }
     let mut names = intercept.unwrap_or_else(default_intercepts);
     for e in &exec {
         if !names.contains(e) {

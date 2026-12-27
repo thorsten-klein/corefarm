@@ -135,7 +135,9 @@ dependencies = [
  "blake3",
  "corefarm-proto",
  "libc",
+ "rustls",
  "serde",
+ "toml",
 ]
 
 [[package]]

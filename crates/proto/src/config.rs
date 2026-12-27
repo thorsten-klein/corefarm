@@ -17,6 +17,7 @@
 //! tls = "/home/me/.config/corefarm/tls"
 //! timeout = 600
 //! allow_network = false
+//! remote_tools = ["glslc", "protoc"]
 //!
 //! [helper]
 //! listen = "0.0.0.0:7700"
@@ -29,6 +30,9 @@
 //! [cache]
 //! enabled = true
 //! size_mb = 5120
+//! remote = "https://cache.example.com:7710"
+//! remote_token = "..."
+//! remote_read_only = true
 //!
 //! [coordinator]
 //! listen = "0.0.0.0:7690"
@@ -62,6 +66,10 @@ pub struct DaemonConfig {
     /// Ask helpers to give this initiator's exec jobs network access.
     /// Granted only by helpers whose own `allow_network` is on.
     pub allow_network: Option<bool>,
+    /// Programs besides compilers (by file name) that `corefarm run`
+    /// intercepts and may send to helpers in exec mode. Everything else runs
+    /// locally.
+    pub remote_tools: Vec<String>,
 }
 
 #[derive(Deserialize, Debug, Default, Clone, PartialEq)]
@@ -97,6 +105,15 @@ pub struct CacheConfig {
     pub enabled: Option<bool>,
     pub dir: Option<PathBuf>,
     pub size_mb: Option<u64>,
+    /// Shared cache server, `http://host:port` or `https://host:port`.
+    pub remote: Option<String>,
+    /// Bearer token sent to the shared cache.
+    pub remote_token: Option<String>,
+    /// Only download from the shared cache, never upload.
+    pub remote_read_only: Option<bool>,
+    /// CA certificate that signed the cache server's certificate (`https`).
+    /// Default: `ca.pem` in the `[daemon] tls` directory.
+    pub remote_ca: Option<PathBuf>,
 }
 
 #[derive(Deserialize, Debug, Default, Clone, PartialEq)]
@@ -185,6 +202,7 @@ mod tests {
             local_slots = 8
             helpers = ["a:7700=16", "b:7700"]
             exports = ["/sdk"]
+            remote_tools = ["glslc"]
             [helper]
             slots = 4
             schedule = ["18:00-08:00"]
@@ -193,6 +211,8 @@ mod tests {
             [cache]
             enabled = true
             size_mb = 100
+            remote = "http://cache:7710"
+            remote_read_only = true
             [coordinator]
             ui = "127.0.0.1:7680"
             "#,
@@ -205,6 +225,9 @@ mod tests {
         assert_eq!(c.helper.allow_network, Some(true));
         assert_eq!(c.daemon.allow_network, None);
         assert_eq!(c.cache.enabled, Some(true));
+        assert_eq!(c.daemon.remote_tools, ["glslc"]);
+        assert_eq!(c.cache.remote.as_deref(), Some("http://cache:7710"));
+        assert_eq!(c.cache.remote_read_only, Some(true));
         assert_eq!(c.coordinator.ui.as_deref(), Some("127.0.0.1:7680"));
     }
 

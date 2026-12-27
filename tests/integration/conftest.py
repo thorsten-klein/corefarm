@@ -209,7 +209,10 @@ class Farm:
         return binary(self.bin_dir, "corefarm")
 
     def run(self, argv, cwd, check=True, **env_extra) -> subprocess.CompletedProcess:
-        r = subprocess.run(argv, cwd=cwd, env=self.env(**env_extra), capture_output=True, text=True)
+        # No stdin: corefarm keeps tools that might read it local, and the
+        # suite shouldn't depend on how pytest itself was started.
+        r = subprocess.run(argv, cwd=cwd, env=self.env(**env_extra), capture_output=True, text=True,
+                           stdin=subprocess.DEVNULL)
         if check and r.returncode != 0:
             raise AssertionError(f"{argv} exited {r.returncode}\nstdout:\n{r.stdout}\nstderr:\n{r.stderr}\n"
                                  + self.logs())

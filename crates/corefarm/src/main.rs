@@ -3,6 +3,8 @@
 //! ```text
 //! corefarm <program> [args...]                 run one job through corefarmd
 //! corefarm run [--intercept a,b] -- <cmd...>   run a build with interception (Linux)
+//! corefarm tasks FILE [-j N]                   run the commands of a task file
+//! corefarm cache [stats|clear|serve]           local result cache, shared cache server
 //! ```
 //!
 //! As a wrapper (`CC="corefarm gcc"`, or via the interception shim), it asks
@@ -17,8 +19,12 @@
 
 mod args;
 mod cache;
+mod cache_server;
+mod http;
 mod outputs;
+mod remote;
 mod run;
+mod tasks;
 
 use std::ffi::OsString;
 use std::io::Write;
@@ -56,6 +62,7 @@ fn main() {
             exit(0);
         }
         Some("run") => exit(run::main(&argv[1..])),
+        Some("tasks") => exit(tasks::main(&argv[1..])),
         Some("cache") => exit(cache_cmd(&argv[1..])),
         _ => {}
     }
@@ -64,7 +71,7 @@ fn main() {
 
     let miss = match prepare_cache(&argv) {
         Ok(Prepared::Done(code)) => exit(code),
-        Ok(Prepared::Miss(m)) => Some(m),
+        Ok(Prepared::Miss(m)) => Some(*m),
         Ok(Prepared::Skip) => None,
         Err(e) => {
             if verbose() {
@@ -98,8 +105,11 @@ fn main() {
     exit(code);
 }
 
-/// `corefarm cache [stats|clear]`.
+/// `corefarm cache [stats|clear|serve]`.
 fn cache_cmd(args: &[OsString]) -> i32 {
+    if args.first().is_some_and(|a| a == "serve") {
+        return cache_server::main(&args[1..]);
+    }
     let enabled = cache::Settings::from_env();
     let is_enabled = enabled.is_some();
     // Inspecting or clearing works while the cache is switched off, too.
@@ -120,6 +130,7 @@ fn cache_cmd(args: &[OsString]) -> i32 {
             println!("enabled:   {}", if is_enabled { "yes" } else { "no (set COREFARM_CACHE=1 or [cache] enabled)" });
             println!("entries:   {n}");
             println!("size:      {:.1} MiB of {} MiB", bytes as f64 / 1048576.0, c.settings().max_bytes / 1048576);
+            print_counters(&c);
             0
         }
         "clear" => match c.clear() {
@@ -133,9 +144,24 @@ fn cache_cmd(args: &[OsString]) -> i32 {
             }
         },
         other => {
-            eprintln!("corefarm cache: unknown command {other:?} (use stats or clear)");
+            eprintln!("corefarm cache: unknown command {other:?} (use stats, clear or serve)");
             2
         }
+    }
+}
+
+fn print_counters(c: &cache::Cache) {
+    use cache::Counter;
+    println!("hits:      {} local, {} shared", c.counter(Counter::LocalHit), c.counter(Counter::RemoteHit));
+    println!("misses:    {}", c.counter(Counter::Miss));
+    match &c.settings().remote {
+        Some(r) => {
+            let mode = if r.read_only { "read-only" } else { "read-write" };
+            println!("shared:    {} ({mode})", r.url);
+            println!("uploads:   {}", c.counter(Counter::Upload));
+            println!("errors:    {} (shared cache unreachable or refused)", c.counter(Counter::RemoteError));
+        }
+        None => println!("shared:    none"),
     }
 }
 
@@ -164,13 +190,14 @@ enum Prepared {
     /// Answered from the cache, or preprocessing failed: exit with this code.
     Done(i32),
     /// Not cached yet; run the job and store its result.
-    Miss(CacheMiss),
+    Miss(Box<CacheMiss>),
     /// Cache off, or this job can't be cached.
     Skip,
 }
 
 struct CacheMiss {
     cache: cache::Cache,
+    remote: Option<remote::Remote>,
     key: Digest,
     output: PathBuf,
     preprocessed: Vec<u8>,
@@ -181,8 +208,59 @@ impl CacheMiss {
     fn store(self) -> Result<()> {
         let object = std::fs::read(&self.output).with_context(|| format!("read {}", self.output.display()))?;
         let (stdout, stderr) = CAPTURE.lock().unwrap().take().unwrap_or_default();
-        self.cache.put(&self.key, &cache::Entry { object: Blob::pack(&object), stdout, stderr })
+        let data = cache::encode(&cache::Entry { object: Blob::pack(&object), stdout, stderr })?;
+        self.cache.put_raw(&self.key, &data)?;
+        if let Some(r) = self.remote.as_ref().filter(|r| !r.read_only() && !r.backing_off()) {
+            match r.put(&self.key, &data) {
+                Ok(()) => self.cache.count(cache::Counter::Upload),
+                Err(e) => remote_error(&self.cache, "upload", &e),
+            }
+        }
+        Ok(())
     }
+}
+
+fn remote_error(cache: &cache::Cache, what: &str, e: &anyhow::Error) {
+    cache.count(cache::Counter::RemoteError);
+    if verbose() {
+        eprintln!("corefarm: shared cache {what}: {e:#}");
+    }
+}
+
+/// The shared cache client, if one is configured and usable.
+fn open_remote(settings: &cache::Settings) -> Option<remote::Remote> {
+    let r = settings.remote.as_ref()?;
+    match remote::Remote::new(r, &settings.dir) {
+        Ok(remote) => Some(remote),
+        Err(e) => {
+            if verbose() {
+                eprintln!("corefarm: shared cache {}: {e:#}", r.url);
+            }
+            None
+        }
+    }
+}
+
+/// Looks a key up locally, then in the shared cache. Shared hits are kept
+/// locally, so the next build doesn't need the network.
+fn lookup(cache: &cache::Cache, remote: Option<&remote::Remote>, key: &Digest) -> Option<(cache::Entry, bool)> {
+    if let Some(hit) = cache.get(key) {
+        return Some((hit, false));
+    }
+    let r = remote.filter(|r| !r.backing_off())?;
+    let data = match r.get(key) {
+        Ok(data) => data?,
+        Err(e) => {
+            remote_error(cache, "lookup", &e);
+            return None;
+        }
+    };
+    let Some(entry) = cache::decode(&data) else {
+        remote_error(cache, "lookup", &anyhow::anyhow!("undecodable entry"));
+        return None;
+    };
+    let _ = cache.put_raw(key, &data);
+    Some((entry, true))
 }
 
 /// Looks the compile up in the result cache (when enabled). Preprocesses
@@ -212,27 +290,31 @@ fn prepare_cache(argv: &[OsString]) -> Result<Prepared> {
     }
     let cwd = std::env::current_dir()?;
     let key = cache::key(&id, &plan, &cwd, &pre.stdout);
+    let remote = open_remote(&settings);
     let cache = cache::Cache::new(settings);
 
-    if let Some(hit) = cache.get(&key) {
+    if let Some((hit, shared)) = lookup(&cache, remote.as_ref(), &key) {
         let object = hit.object.unpack()?;
         outputs::write_atomic(Path::new(&plan.output), &object, None)?;
         let _ = std::io::stdout().write_all(&hit.stdout);
         let _ = std::io::stderr().write_all(&hit.stderr);
+        cache.count(if shared { cache::Counter::RemoteHit } else { cache::Counter::LocalHit });
         if verbose() {
-            eprintln!("corefarm: cache hit for {}", plan.source);
+            eprintln!("corefarm: {}cache hit for {}", if shared { "shared " } else { "" }, plan.source);
         }
         report_cache_hit(&plan.source);
         return Ok(Prepared::Done(0));
     }
+    cache.count(cache::Counter::Miss);
     *CAPTURE.lock().unwrap() = Some((Vec::new(), Vec::new()));
-    Ok(Prepared::Miss(CacheMiss {
+    Ok(Prepared::Miss(Box::new(CacheMiss {
         cache,
+        remote,
         key,
         output: PathBuf::from(&plan.output),
         preprocessed: pre.stdout,
         preprocess_stderr: pre.stderr,
-    }))
+    })))
 }
 
 /// Tells corefarmd about a cache hit, for its log and statistics.
@@ -252,23 +334,59 @@ fn allow_network() -> bool {
     std::env::var("COREFARM_ALLOW_NETWORK").is_ok_and(|v| !v.is_empty() && v != "0")
 }
 
-/// Programs (by file name) the user asked to distribute besides compilers.
+/// Programs (by file name) the user allowed to run on helpers besides
+/// compilers: `COREFARM_EXEC` (set by `corefarm run --exec` and `corefarm
+/// tasks`) plus `[daemon] remote_tools`.
 fn extra_programs() -> Vec<String> {
-    std::env::var("COREFARM_EXEC")
+    let mut list: Vec<String> = std::env::var("COREFARM_EXEC")
         .unwrap_or_default()
         .split([':', ','])
         .filter(|s| !s.is_empty())
         .map(String::from)
-        .collect()
+        .collect();
+    list.extend(corefarm_proto::config::Config::load().daemon.remote_tools);
+    list
 }
 
 /// Which remote modes are possible for this invocation.
 fn modes_for(program: &str, args: &[String], plan: Option<&args::Plan>) -> Modes {
     let name = compiler_basename(program);
     let exec_supported = cfg!(target_os = "linux") && std::env::var_os("COREFARM_NO_EXEC").is_none();
-    let exec = exec_supported
-        && if is_compiler_name(name) { args::exec_eligible(args) } else { extra_programs().iter().any(|p| p == name) };
+    let exec =
+        exec_supported && if is_compiler_name(name) { args::exec_eligible(args) } else { tool_may_run_remotely(name) };
     Modes { compile: plan.is_some(), exec }
+}
+
+/// A non-compiler program may go to a helper when it is allowed and isn't
+/// reading data from stdin.
+fn tool_may_run_remotely(name: &str) -> bool {
+    if !extra_programs().iter().any(|p| p == name) {
+        return false;
+    }
+    if stdin_carries_data() {
+        if verbose() {
+            eprintln!("corefarm: {name} may read stdin, which remote jobs don't get; running locally");
+        }
+        return false;
+    }
+    true
+}
+
+/// Whether stdin is a pipe, file or socket, i.e. likely input for the
+/// program. Remote jobs get no stdin, so such tools run locally.
+#[cfg(unix)]
+fn stdin_carries_data() -> bool {
+    // SAFETY: fstat only writes into the provided struct.
+    let mut st: libc::stat = unsafe { std::mem::zeroed() };
+    if unsafe { libc::fstat(0, &mut st) } != 0 {
+        return false;
+    }
+    matches!(st.st_mode & libc::S_IFMT, libc::S_IFIFO | libc::S_IFREG | libc::S_IFSOCK)
+}
+
+#[cfg(not(unix))]
+fn stdin_carries_data() -> bool {
+    false
 }
 
 fn try_remote(argv: &[OsString], miss: Option<&CacheMiss>) -> Result<Outcome> {
@@ -292,9 +410,11 @@ fn try_remote(argv: &[OsString], miss: Option<&CacheMiss>) -> Result<Outcome> {
         }
     };
 
-    let label = match &plan {
-        Some(p) => p.source.clone(),
-        None => args::label(program, rest),
+    // `corefarm tasks` names jobs by task id.
+    let label = match (std::env::var("COREFARM_LABEL").ok().filter(|l| !l.is_empty()), &plan) {
+        (Some(l), _) => l,
+        (None, Some(p)) => p.source.clone(),
+        (None, None) => args::label(program, rest),
     };
     write_frame(&mut sock, &StubMsg::Acquire { label, modes })?;
     let mode = match read_frame(&mut sock)? {

@@ -23,13 +23,15 @@ One file holds the settings of all programs, each in its own section:
      - the helper, see :doc:`corefarm-helper`
    * - ``[cache]``
      - ``corefarm``
-     - the result cache, see :doc:`../cache`
+     - the result cache and the shared cache client, see :doc:`../cache`
    * - ``[coordinator]``
      - ``corefarm-coordinator``
      - the coordinator, see :doc:`corefarm-coordinator`
 
 Each program reads only its own section, so the same file can be shared by
-all programs on a machine.
+all programs on a machine. The exceptions are on the initiator: ``corefarm``
+also reads ``[daemon] socket``, ``[daemon] remote_tools`` and, for the
+shared cache's CA, ``[daemon] tls``.
 
 Where it is read from
 ---------------------
@@ -55,6 +57,9 @@ file instead of adding to it:
 * ``corefarmd --helper ...`` replaces ``[daemon] helpers``,
 * ``corefarmd --export ...`` replaces ``[daemon] exports``,
 * ``corefarm-helper --schedule ...`` replaces ``[helper] schedule``.
+
+``corefarm run --exec`` and :envvar:`COREFARM_EXEC` *add* to
+``[daemon] remote_tools``.
 
 For the result cache, the ``COREFARM_CACHE*`` environment variables override
 the ``[cache]`` section.
@@ -93,6 +98,7 @@ optional; a real file usually needs a handful.
    tls = "/home/me/.config/corefarm/tls"
    timeout = 600
    allow_network = false                       # ask helpers for network access
+   remote_tools = ["protoc", "glslc"]          # default: none
 
    [helper]
    listen = "0.0.0.0:7700"                     # default: 127.0.0.1:7700
@@ -113,6 +119,10 @@ optional; a real file usually needs a handful.
    enabled = true                              # default: false
    dir = "/home/me/.cache/corefarm/results"
    size_mb = 5120
+   remote = "https://cache.example.com:7710"   # default: none
+   remote_token = "..."
+   remote_read_only = true                     # default: false
+   remote_ca = "/home/me/.config/corefarm/tls/ca.pem"   # default: ca.pem in [daemon] tls
 
    [coordinator]
    listen = "0.0.0.0:7690"
@@ -159,6 +169,13 @@ Reference
    * - ``allow_network``
      - boolean
      - :option:`corefarmd --allow-network`
+   * - ``remote_tools``
+     - list of strings
+     - Read by ``corefarm``, not ``corefarmd``. Programs besides compilers,
+       by file name, that ``corefarm run`` intercepts and that may run on
+       helpers in exec mode; all other programs run locally. Same as
+       :option:`corefarm run --exec`, which adds to this list. See
+       :ref:`remote-tools`.
 
 ``[helper]``
 ~~~~~~~~~~~~
@@ -230,6 +247,22 @@ Reference
    * - ``size_mb``
      - integer (MB)
      - :envvar:`COREFARM_CACHE_SIZE`. Default: 5120.
+   * - ``remote``
+     - string
+     - :envvar:`COREFARM_CACHE_REMOTE`: the :ref:`shared cache server
+       <shared-cache>`, ``http(s)://host:port``. Setting it enables the
+       cache unless ``enabled = false``.
+   * - ``remote_token``
+     - string
+     - :envvar:`COREFARM_CACHE_TOKEN`. Keep the file private
+       (``chmod 600``) when it holds a token.
+   * - ``remote_read_only``
+     - boolean
+     - :envvar:`COREFARM_CACHE_REMOTE_READ_ONLY`. Default: ``false``.
+   * - ``remote_ca``
+     - path
+     - :envvar:`COREFARM_CACHE_REMOTE_CA`. Default: ``ca.pem`` in the
+       ``[daemon] tls`` directory.
 
 ``[coordinator]``
 ~~~~~~~~~~~~~~~~~
@@ -268,6 +301,9 @@ no options and every build uses the result cache:
 
    [cache]
    enabled = true
+   remote = "https://coord.example.com:7710"
+   remote_token = "<read token>"
+   remote_read_only = true
 
 A workstation's ``/etc/corefarm/config.toml``, donating four cores outside
 office hours:

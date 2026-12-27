@@ -39,6 +39,15 @@ Example: several tools
 
    $ corefarm run --exec protoc,flatc,glslangValidator -- ninja -C build -j64
 
+To allow the same tools for every build, list them once in the
+:doc:`configuration file <../configuration/config-file>` instead
+(see :ref:`remote-tools`):
+
+.. code-block:: toml
+
+   [daemon]
+   remote_tools = ["protoc", "flatc", "glslangValidator"]
+
 Without ``corefarm run``
 ------------------------
 
