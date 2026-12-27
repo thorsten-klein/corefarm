@@ -1,0 +1,455 @@
+//! What a helper may read from this machine, and serving those reads.
+//!
+//! A sandboxed job sees the initiator's whole tree as its root, but
+//! `corefarmd` only serves paths under *export roots*: system directories,
+//! the job's project root and anything given with `--export`. Ancestors of a
+//! root (`/`, `/home`, ...) can be listed, but only show children that lead to
+//! a root; other children are listed as `Denied`.
+//!
+//! When a job touches a path that exists here but is not exported, the job
+//! is marked; its remote result is discarded and it runs locally instead,
+//! since it may have depended on that file.
+
+use std::collections::HashMap;
+use std::fs;
+use std::io::Read;
+#[cfg(unix)]
+use std::os::unix::fs::{MetadataExt, PermissionsExt};
+use std::path::{Component, Path, PathBuf};
+use std::sync::Mutex;
+
+use corefarm_proto::{Blob, Digest, FileKind, FsReply, FsRequest, Meta, Output, digest};
+
+pub const ENOENT: i32 = 2;
+pub const EIO: i32 = 5;
+pub const EACCES: i32 = 13;
+pub const EINVAL: i32 = 22;
+pub const ESTALE: i32 = 116;
+
+/// Read-only system locations every job may use.
+pub const SYSTEM_ROOTS: &[&str] = &[
+    "/usr",
+    "/bin",
+    "/sbin",
+    "/lib",
+    "/lib32",
+    "/lib64",
+    "/libx32",
+    "/opt",
+    "/nix/store",
+    "/etc/alternatives",
+    "/etc/ld.so.cache",
+    "/etc/ld.so.conf",
+    "/etc/ld.so.conf.d",
+];
+
+#[derive(Debug, PartialEq, Eq)]
+pub enum Access {
+    Allowed,
+    /// A parent directory of an export root.
+    Ancestor,
+    Denied,
+}
+
+/// Absolute, normalized path without `.`/`..` components, or `None`.
+pub fn normalize(path: &str) -> Option<PathBuf> {
+    let p = Path::new(path);
+    if !p.is_absolute() {
+        return None;
+    }
+    let mut out = PathBuf::from("/");
+    for c in p.components() {
+        match c {
+            Component::RootDir => {}
+            Component::Normal(n) => out.push(n),
+            Component::CurDir | Component::ParentDir | Component::Prefix(_) => return None,
+        }
+    }
+    Some(out)
+}
+
+/// The project a working directory belongs to: the nearest ancestor holding
+/// `.git`, else the directory itself.
+pub fn project_root(cwd: &Path) -> PathBuf {
+    let mut dir = Some(cwd);
+    while let Some(d) = dir {
+        if d.join(".git").exists() {
+            return d.to_path_buf();
+        }
+        dir = d.parent();
+    }
+    cwd.to_path_buf()
+}
+
+pub struct Exports {
+    roots: Vec<PathBuf>,
+}
+
+impl Exports {
+    pub fn new(roots: impl IntoIterator<Item = PathBuf>) -> Self {
+        let mut roots: Vec<PathBuf> = roots.into_iter().collect();
+        roots.sort();
+        roots.dedup();
+        Exports { roots }
+    }
+
+    pub fn classify(&self, path: &Path) -> Access {
+        if self.roots.iter().any(|r| path.starts_with(r)) {
+            Access::Allowed
+        } else if self.roots.iter().any(|r| r.starts_with(path)) {
+            Access::Ancestor
+        } else {
+            Access::Denied
+        }
+    }
+
+    /// Whether outputs may be written to `path` (inside the project only).
+    pub fn writable(project: &Path, path: &Path) -> bool {
+        path.starts_with(project) && path != project
+    }
+}
+
+/// Identity of a file version: device, inode, size, mtime and ctime (ns).
+type FileKey = (u64, u64, u64, i64, i64);
+
+/// Content hashes keyed by file identity, so unchanged files are hashed once
+/// per `corefarmd` lifetime.
+#[derive(Default)]
+pub struct HashCache {
+    map: Mutex<HashMap<FileKey, Digest>>,
+}
+
+impl HashCache {
+    fn get_or_compute(&self, path: &Path, m: &fs::Metadata) -> Option<Digest> {
+        let key = file_key(m);
+        if let Some(d) = self.map.lock().unwrap().get(&key) {
+            return Some(*d);
+        }
+        let mut data = Vec::with_capacity(m.len() as usize);
+        fs::File::open(path).ok()?.read_to_end(&mut data).ok()?;
+        let d = digest(&data);
+        let mut map = self.map.lock().unwrap();
+        if map.len() > 1_000_000 {
+            map.clear();
+        }
+        map.insert(key, d);
+        Some(d)
+    }
+}
+
+#[cfg(unix)]
+fn file_key(m: &fs::Metadata) -> FileKey {
+    (m.dev(), m.ino(), m.len(), m.mtime() * 1_000_000_000 + m.mtime_nsec(), m.ctime() * 1_000_000_000 + m.ctime_nsec())
+}
+
+#[cfg(not(unix))]
+fn file_key(m: &fs::Metadata) -> FileKey {
+    let mtime =
+        m.modified().ok().and_then(|t| t.duration_since(std::time::UNIX_EPOCH).ok()).map_or(0, |d| d.as_nanos() as i64);
+    (0, 0, m.len(), mtime, 0)
+}
+
+fn meta_of(path: &Path, m: &fs::Metadata, hashes: Option<&HashCache>) -> Meta {
+    let ft = m.file_type();
+    let kind = if ft.is_symlink() {
+        FileKind::Symlink
+    } else if ft.is_dir() {
+        FileKind::Dir
+    } else if ft.is_file() {
+        FileKind::File
+    } else {
+        FileKind::Other
+    };
+    #[cfg(unix)]
+    let (mode, uid, gid, mtime_ns) =
+        (m.permissions().mode() & 0o7777, m.uid(), m.gid(), m.mtime() * 1_000_000_000 + m.mtime_nsec());
+    #[cfg(not(unix))]
+    let (mode, uid, gid, mtime_ns) = (if m.permissions().readonly() { 0o555 } else { 0o755 }, 0, 0, 0);
+    Meta {
+        kind,
+        size: m.len(),
+        mode,
+        uid,
+        gid,
+        mtime_ns,
+        target: if kind == FileKind::Symlink {
+            fs::read_link(path).ok().map(|t| t.to_string_lossy().into_owned())
+        } else {
+            None
+        },
+        hash: if kind == FileKind::File { hashes.and_then(|h| h.get_or_compute(path, m)) } else { None },
+    }
+}
+
+fn denied_meta() -> Meta {
+    Meta { kind: FileKind::Denied, size: 0, mode: 0, uid: 0, gid: 0, mtime_ns: 0, target: None, hash: None }
+}
+
+fn errno(e: &std::io::Error) -> i32 {
+    e.raw_os_error().unwrap_or(EIO)
+}
+
+/// Serves one job's file system requests.
+pub struct JobFs<'a> {
+    pub exports: Exports,
+    pub hashes: &'a HashCache,
+    /// Existing, unexported paths the job tried to use.
+    pub denied: Vec<String>,
+    pub bytes_served: u64,
+}
+
+impl<'a> JobFs<'a> {
+    pub fn new(exports: Exports, hashes: &'a HashCache) -> Self {
+        JobFs { exports, hashes, denied: Vec::new(), bytes_served: 0 }
+    }
+
+    fn deny(&mut self, path: &Path) -> i32 {
+        if fs::symlink_metadata(path).is_ok() {
+            if self.denied.len() < 100 {
+                self.denied.push(path.display().to_string());
+            }
+            EACCES
+        } else {
+            ENOENT
+        }
+    }
+
+    pub fn serve(&mut self, req: FsRequest) -> FsReply {
+        match req {
+            FsRequest::Stat(p) => FsReply::Stat(self.stat(&p)),
+            FsRequest::ReadDir(p) => FsReply::ReadDir(self.read_dir(&p)),
+            FsRequest::Read { path, hash } => FsReply::Read(self.read(&path, hash)),
+        }
+    }
+
+    fn stat(&mut self, p: &str) -> Result<Meta, i32> {
+        let path = normalize(p).ok_or(EINVAL)?;
+        let access = self.exports.classify(&path);
+        if access == Access::Denied {
+            // A directory can be passed through without revealing anything
+            // but its existence; whatever the job looks up below it is
+            // checked on its own.
+            if let Ok(m) = fs::symlink_metadata(&path) {
+                if m.is_dir() {
+                    return Ok(Meta { kind: FileKind::Opaque, size: 0, mtime_ns: 0, ..meta_of(&path, &m, None) });
+                }
+            }
+            return Err(self.deny(&path));
+        }
+        let m = fs::symlink_metadata(&path).map_err(|e| errno(&e))?;
+        let hashes = (access == Access::Allowed).then_some(self.hashes);
+        Ok(meta_of(&path, &m, hashes))
+    }
+
+    fn read_dir(&mut self, p: &str) -> Result<Vec<(String, Meta)>, i32> {
+        let path = normalize(p).ok_or(EINVAL)?;
+        let access = self.exports.classify(&path);
+        if access == Access::Denied {
+            return Err(self.deny(&path));
+        }
+        let mut out = Vec::new();
+        for e in fs::read_dir(&path).map_err(|e| errno(&e))?.flatten() {
+            let name = e.file_name().to_string_lossy().into_owned();
+            let child = path.join(&name);
+            if access == Access::Ancestor && self.exports.classify(&child) == Access::Denied {
+                out.push((name, denied_meta()));
+                continue;
+            }
+            if let Ok(m) = fs::symlink_metadata(&child) {
+                out.push((name, meta_of(&child, &m, None)));
+            }
+        }
+        out.sort_by(|a, b| a.0.cmp(&b.0));
+        Ok(out)
+    }
+
+    fn read(&mut self, p: &str, hash: Option<Digest>) -> Result<Blob, i32> {
+        let path = normalize(p).ok_or(EINVAL)?;
+        if self.exports.classify(&path) != Access::Allowed {
+            return Err(self.deny(&path));
+        }
+        let m = fs::symlink_metadata(&path).map_err(|e| errno(&e))?;
+        if !m.is_file() {
+            return Err(EINVAL);
+        }
+        let data = fs::read(&path).map_err(|e| errno(&e))?;
+        if let Some(h) = hash {
+            if digest(&data) != h {
+                return Err(ESTALE);
+            }
+        }
+        self.bytes_served += data.len() as u64;
+        Ok(Blob::pack(&data))
+    }
+}
+
+/// Directories the sandbox keeps private to the job: whatever it writes there
+/// is gone afterwards.
+const PRIVATE_DIRS: &[&str] = &["/tmp", "/dev/shm"];
+
+/// The first argument naming a path in a private directory, unless the project
+/// itself lives there. Such a job may write a file the initiator expects
+/// (`-o /tmp/x.o`), which the sandbox would silently drop.
+pub fn private_path_arg<'a>(project: &Path, argv: &'a [String]) -> Option<&'a str> {
+    let private = |p: &str| {
+        PRIVATE_DIRS.iter().any(|d| {
+            p.strip_prefix(d).is_some_and(|rest| rest.is_empty() || rest.starts_with('/')) && !project.starts_with(d)
+        })
+    };
+    // Also catches joined forms such as `-o/tmp/x` or `--out=/tmp/x`.
+    argv.iter().skip(1).map(String::as_str).find(|a| a.find('/').is_some_and(|i| private(&a[i..])))
+}
+
+/// Checks that every output of a job lies inside its project.
+pub fn validate_outputs(project: &Path, outputs: &[Output]) -> Result<(), String> {
+    for o in outputs {
+        let path = normalize(o.path()).ok_or_else(|| format!("invalid output path {:?}", o.path()))?;
+        // Directories leading to the project are copied up by overlayfs; they
+        // need no action here and are dropped by `relevant_outputs`.
+        if let Output::Dir { .. } = o {
+            if project.starts_with(&path) {
+                continue;
+            }
+        }
+        if !Exports::writable(project, &path) {
+            return Err(format!("output {} is outside project {}", path.display(), project.display()));
+        }
+    }
+    Ok(())
+}
+
+/// Drops directory entries for the project's own ancestors.
+pub fn relevant_outputs(project: &Path, outputs: Vec<Output>) -> Vec<Output> {
+    outputs.into_iter().filter(|o| !matches!(o, Output::Dir { path, .. } if project.starts_with(path))).collect()
+}
+
+// Unix paths throughout; exec mode, which uses this module, is Linux-only.
+#[cfg(all(test, unix))]
+mod tests {
+    use super::*;
+
+    fn exports(roots: &[&str]) -> Exports {
+        Exports::new(roots.iter().map(PathBuf::from))
+    }
+
+    #[test]
+    fn normalize_rejects_traversal() {
+        assert_eq!(normalize("/usr/include"), Some(PathBuf::from("/usr/include")));
+        assert_eq!(normalize("/usr//include/"), Some(PathBuf::from("/usr/include")));
+        assert_eq!(normalize("/usr/./include"), Some(PathBuf::from("/usr/include")));
+        assert_eq!(normalize("/usr/../etc/shadow"), None);
+        assert_eq!(normalize("relative"), None);
+    }
+
+    #[test]
+    fn classification() {
+        let e = exports(&["/usr", "/home/u/proj"]);
+        assert_eq!(e.classify(Path::new("/usr")), Access::Allowed);
+        assert_eq!(e.classify(Path::new("/usr/include/stdio.h")), Access::Allowed);
+        assert_eq!(e.classify(Path::new("/home/u/proj/src/a.c")), Access::Allowed);
+        assert_eq!(e.classify(Path::new("/")), Access::Ancestor);
+        assert_eq!(e.classify(Path::new("/home")), Access::Ancestor);
+        assert_eq!(e.classify(Path::new("/home/u")), Access::Ancestor);
+        assert_eq!(e.classify(Path::new("/home/u/.ssh/id_rsa")), Access::Denied);
+        assert_eq!(e.classify(Path::new("/home/u/project2")), Access::Denied);
+        assert_eq!(e.classify(Path::new("/usrx")), Access::Denied);
+        assert_eq!(e.classify(Path::new("/etc/shadow")), Access::Denied);
+    }
+
+    #[test]
+    fn project_root_finds_git() {
+        let base = std::env::temp_dir().join(format!("corefarm-proj-{}", std::process::id()));
+        let sub = base.join("a/b");
+        fs::create_dir_all(&sub).unwrap();
+        assert_eq!(project_root(&sub), sub, "no .git: cwd itself");
+        fs::create_dir(base.join(".git")).unwrap();
+        assert_eq!(project_root(&sub), base);
+        let _ = fs::remove_dir_all(&base);
+    }
+
+    #[test]
+    fn output_validation() {
+        let proj = Path::new("/home/u/proj");
+        let file = |p: &str| Output::File { path: p.into(), mode: 0o644, data: Blob::pack(b"") };
+        let dir = |p: &str| Output::Dir { path: p.into(), mode: 0o755 };
+        assert!(validate_outputs(proj, &[dir("/home"), dir("/home/u/proj"), file("/home/u/proj/a.o")]).is_ok());
+        assert!(validate_outputs(proj, &[file("/home/u/.bashrc")]).is_err());
+        assert!(validate_outputs(proj, &[file("/home/u/proj/../x")]).is_err());
+        assert!(validate_outputs(proj, &[Output::Deleted { path: "/etc/passwd".into() }]).is_err());
+        let kept = relevant_outputs(proj, vec![dir("/home"), dir("/home/u/proj/obj"), file("/home/u/proj/a.o")]);
+        assert_eq!(kept.len(), 2);
+    }
+
+    #[test]
+    fn private_path_args() {
+        let v = |a: &[&str]| a.iter().map(|s| s.to_string()).collect::<Vec<_>>();
+        let home = Path::new("/home/u/p");
+        assert_eq!(private_path_arg(home, &v(&["cc", "-c", "a.c", "-o", "/tmp/a.o"])), Some("/tmp/a.o"));
+        assert_eq!(private_path_arg(home, &v(&["cc", "-o/tmp/a.o"])), Some("-o/tmp/a.o"));
+        assert_eq!(private_path_arg(home, &v(&["cc", "-MF", "/dev/shm/a.d"])), Some("/dev/shm/a.d"));
+        assert_eq!(private_path_arg(home, &v(&["cc", "-c", "a.c", "-I/tmpx", "-o", "a.o"])), None);
+        assert_eq!(private_path_arg(Path::new("/tmp/p"), &v(&["cc", "-o", "/tmp/p/a.o"])), None);
+        assert_eq!(private_path_arg(home, &v(&["/tmp/bin/cc", "-c", "a.c"])), None);
+    }
+
+    #[test]
+    fn serves_only_exports_and_records_denials() {
+        let base = std::env::temp_dir().join(format!("corefarm-exports-{}", std::process::id()));
+        let proj = base.join("proj");
+        let secret = base.join("secret");
+        fs::create_dir_all(proj.join("src")).unwrap();
+        fs::create_dir_all(&secret).unwrap();
+        fs::write(proj.join("src/a.c"), b"int a;").unwrap();
+        fs::write(secret.join("key"), b"hunter2").unwrap();
+        let hashes = HashCache::default();
+        let mut j = JobFs::new(Exports::new([proj.clone()]), &hashes);
+
+        // Allowed file: metadata with hash, content readable.
+        let FsReply::Stat(Ok(m)) = j.serve(FsRequest::Stat(proj.join("src/a.c").display().to_string())) else {
+            panic!()
+        };
+        assert_eq!(m.hash, Some(digest(b"int a;")));
+        let FsReply::Read(Ok(b)) =
+            j.serve(FsRequest::Read { path: proj.join("src/a.c").display().to_string(), hash: m.hash })
+        else {
+            panic!()
+        };
+        assert_eq!(b.unpack().unwrap(), b"int a;");
+
+        // Stale hash.
+        assert!(matches!(
+            j.serve(FsRequest::Read { path: proj.join("src/a.c").display().to_string(), hash: Some(digest(b"x")) }),
+            FsReply::Read(Err(ESTALE))
+        ));
+
+        // Ancestor listing hides the secret dir as Denied.
+        let FsReply::ReadDir(Ok(entries)) = j.serve(FsRequest::ReadDir(base.display().to_string())) else { panic!() };
+        let kinds: HashMap<_, _> = entries.into_iter().map(|(n, m)| (n, m.kind)).collect();
+        assert_eq!(kinds["proj"], FileKind::Dir);
+        assert_eq!(kinds["secret"], FileKind::Denied);
+        assert!(j.denied.is_empty(), "listing alone is not a denial");
+
+        // Touching the secret: refused and recorded. Missing paths are just ENOENT.
+        let key = secret.join("key").display().to_string();
+        assert!(matches!(j.serve(FsRequest::Stat(key.clone())), FsReply::Stat(Err(EACCES))));
+        assert!(matches!(j.serve(FsRequest::Read { path: key.clone(), hash: None }), FsReply::Read(Err(EACCES))));
+        assert!(matches!(
+            j.serve(FsRequest::Stat(base.join("nope").display().to_string())),
+            FsReply::Stat(Err(ENOENT))
+        ));
+        assert_eq!(j.denied, vec![key.clone(), key.clone()]);
+
+        // An unexported directory can be passed through (opaque), not listed.
+        let FsReply::Stat(Ok(m)) = j.serve(FsRequest::Stat(secret.display().to_string())) else { panic!() };
+        assert_eq!(m.kind, FileKind::Opaque);
+        assert_eq!(j.denied.len(), 2, "passing through is not a denial");
+        assert!(matches!(
+            j.serve(FsRequest::Stat(secret.join("bin/as").display().to_string())),
+            FsReply::Stat(Err(ENOENT))
+        ));
+        assert!(matches!(j.serve(FsRequest::ReadDir(secret.display().to_string())), FsReply::ReadDir(Err(EACCES))));
+        assert_eq!(j.denied.len(), 3);
+        assert!(matches!(j.serve(FsRequest::Stat("/x/../etc/passwd".into())), FsReply::Stat(Err(EINVAL))));
+        let _ = fs::remove_dir_all(&base);
+    }
+}

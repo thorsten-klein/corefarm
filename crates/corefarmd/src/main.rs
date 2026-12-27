@@ -1,51 +1,73 @@
 //! `corefarmd`: initiator daemon.
 //!
-//! Listens on a unix socket for `corefarm` connections. Each job gets a slot:
-//! a local one first (local-first), else a free helper slot. Remote jobs are
-//! forwarded to the helper over TCP. If a helper fails, it is marked down for
-//! a while and the stub is told to compile locally.
+//! Listens on a local socket for `corefarm` connections. Each job gets a slot:
+//! a local one first (local-first), else a free slot on a helper that can run
+//! it. Remote jobs run in one of two modes:
+//!
+//! - `Compile`: the stub preprocessed the source; the helper compiles it.
+//! - `Exec`: the helper runs the original command in a sandbox and reads this
+//!   machine's files through `corefarmd` (see `exports.rs` for what it may read).
+//!
+//! If a helper fails, it is marked down for a while and the stub runs the job
+//! locally.
+
+mod exports;
+mod sched;
 
 use std::io::Read;
 use std::net::{TcpStream, ToSocketAddrs};
+use std::path::{Path, PathBuf};
 use std::process::exit;
-use std::sync::{Arc, Condvar, Mutex};
+use std::sync::Arc;
 use std::thread;
 use std::time::{Duration, Instant};
 
 use anyhow::{Context, Result, bail};
 use corefarm_proto::ipc::{self, LocalStream};
 use corefarm_proto::{
-    CompileJob, DaemonMsg, HelperReply, HelperRequest, PROTOCOL_VERSION, StubMsg, read_frame, write_frame,
+    CompileJob, Conn, DaemonMsg, ExecEvent, ExecJob, HelperReply, HelperRequest, Mode, PROTOCOL_VERSION, Platform,
+    StubMsg, read_frame, write_frame,
 };
 
+use crate::exports::{Exports, HashCache, JobFs, SYSTEM_ROOTS, normalize, project_root};
+use crate::sched::{Helper, Scheduler, Slot, SlotGuard};
+
 const USAGE: &str = "\
-usage: corefarmd [--socket ENDPOINT] [--local-slots N] [--helper HOST:PORT[=SLOTS]]... [--timeout SECS]
+usage: corefarmd [OPTIONS]
+       corefarmd gen-certs DIR
 
   --socket ENDPOINT    where stubs connect. Unix: socket path (default: $COREFARM_SOCKET,
                        $XDG_RUNTIME_DIR/corefarm.sock or /tmp/corefarm-<uid>.sock).
                        Windows: loopback HOST:PORT (default: $COREFARM_SOCKET or 127.0.0.1:7799)
   --local-slots N      jobs run on this machine before using helpers (default: number of CPUs)
   --helper ADDR=SLOTS  helper address and its slot count (default slots: 4); repeatable
-  --timeout SECS       max time to wait for a helper result (default: 600)";
+  --export DIR         let sandboxed jobs read DIR (besides system dirs and the project); repeatable
+  --tls DIR            use mutual TLS; uses DIR/ca.pem, DIR/initiator.pem, DIR/initiator.key
+  --timeout SECS       max time to wait for a helper result (default: 600)
 
-const HELPER_DOWN_FOR: Duration = Duration::from_secs(30);
+gen-certs DIR          create a farm CA and certificates for helpers and initiators in DIR";
+
 const CONNECT_TIMEOUT: Duration = Duration::from_secs(5);
 
 struct Config {
     socket: String,
     local_slots: usize,
     helpers: Vec<(String, usize)>,
+    exports: Vec<PathBuf>,
+    tls: Option<PathBuf>,
     timeout: Duration,
 }
 
-fn parse_args() -> Result<Config> {
+fn parse_args(args: impl Iterator<Item = String>) -> Result<Config> {
     let mut cfg = Config {
         socket: ipc::default_endpoint(),
         local_slots: thread::available_parallelism().map(|n| n.get()).unwrap_or(1),
         helpers: Vec::new(),
+        exports: Vec::new(),
+        tls: None,
         timeout: Duration::from_secs(600),
     };
-    let mut it = std::env::args().skip(1);
+    let mut it = args;
     while let Some(a) = it.next() {
         let mut value = || it.next().with_context(|| format!("{a} needs a value"));
         match a.as_str() {
@@ -59,9 +81,19 @@ fn parse_args() -> Result<Config> {
                 };
                 cfg.helpers.push((addr, slots));
             }
+            "--export" => {
+                let v = value()?;
+                let p = std::fs::canonicalize(&v).with_context(|| format!("--export {v}"))?;
+                cfg.exports.push(p);
+            }
+            "--tls" => cfg.tls = Some(value()?.into()),
             "--timeout" => cfg.timeout = Duration::from_secs(value()?.parse().context("--timeout")?),
             "-h" | "--help" => {
                 println!("{USAGE}");
+                exit(0);
+            }
+            "-V" | "--version" => {
+                println!("corefarmd {}", env!("CARGO_PKG_VERSION"));
                 exit(0);
             }
             other => bail!("unknown argument: {other}\n{USAGE}"),
@@ -70,168 +102,181 @@ fn parse_args() -> Result<Config> {
     Ok(cfg)
 }
 
-#[derive(Clone, Copy, Debug)]
-enum Slot {
-    Local,
-    /// Local run that doesn't count against slots: used when there are no
-    /// local slots and no helper is up, so jobs never wait forever.
-    Unmetered,
-    Remote(usize),
+/// State shared by all stub connections.
+struct Daemon {
+    sched: Scheduler,
+    hashes: HashCache,
+    exports: Vec<PathBuf>,
+    tls: Option<Arc<rustls::ClientConfig>>,
+    timeout: Duration,
+    session: u64,
 }
 
-struct Helper {
-    addr: String,
-    free: usize,
-    down_until: Option<Instant>,
-}
-
-impl Helper {
-    fn is_up(&self, now: Instant) -> bool {
-        self.down_until.is_none_or(|t| t <= now)
+impl Daemon {
+    /// Opens a connection to a helper, over TLS when configured.
+    fn connect(&self, addr: &str, timeout: Duration) -> Result<Box<dyn Conn>> {
+        let sa = addr.to_socket_addrs()?.next().with_context(|| format!("cannot resolve {addr}"))?;
+        let s = TcpStream::connect_timeout(&sa, CONNECT_TIMEOUT)?;
+        s.set_nodelay(true)?;
+        s.set_read_timeout(Some(timeout))?;
+        s.set_write_timeout(Some(timeout))?;
+        Ok(match &self.tls {
+            Some(cfg) => Box::new(corefarm_proto::tls::connect(cfg, s)?),
+            None => Box::new(s),
+        })
     }
-}
 
-struct State {
-    local_free: usize,
-    helpers: Vec<Helper>,
-}
-
-struct Scheduler {
-    local_total: usize,
-    state: Mutex<State>,
-    cv: Condvar,
-}
-
-impl Scheduler {
-    fn new(cfg: &Config) -> Self {
-        let helpers = cfg
-            .helpers
-            .iter()
-            .map(|(addr, slots)| Helper { addr: addr.clone(), free: *slots, down_until: None })
-            .collect();
-        Scheduler {
-            local_total: cfg.local_slots,
-            state: Mutex::new(State { local_free: cfg.local_slots, helpers }),
-            cv: Condvar::new(),
+    fn probe(&self, i: usize) {
+        let addr = self.sched.helper_addr(i);
+        let r = (|| -> Result<_> {
+            let mut c = self.connect(&addr, Duration::from_secs(5))?;
+            write_frame(&mut c, &HelperRequest::Hello { version: PROTOCOL_VERSION })?;
+            match read_frame(&mut c)? {
+                HelperReply::Hello(info) => Ok(info),
+                other => bail!("unexpected reply {other:?}"),
+            }
+        })();
+        match r {
+            Ok(info) if info.version == PROTOCOL_VERSION => {
+                eprintln!(
+                    "[corefarmd] helper {addr}: {}/{}, sandbox: {}, slots: {}",
+                    info.platform.os,
+                    info.platform.arch,
+                    if info.sandbox { "yes" } else { "no" },
+                    info.slots
+                );
+                self.sched.set_info(i, info);
+            }
+            Ok(info) => {
+                eprintln!("[corefarmd] helper {addr} speaks protocol {}, need {PROTOCOL_VERSION}", info.version);
+                self.sched.mark_down(i);
+            }
+            Err(e) => {
+                eprintln!("[corefarmd] helper {addr} unreachable: {e:#}");
+                self.sched.mark_down(i);
+            }
         }
     }
 
-    fn acquire(&self) -> Slot {
-        let mut st = self.state.lock().unwrap();
+    fn forward_compile(&self, addr: &str, job: CompileJob) -> Result<HelperReply> {
+        let mut c = self.connect(addr, self.timeout)?;
+        write_frame(&mut c, &HelperRequest::Compile { version: PROTOCOL_VERSION, job })?;
+        read_frame(&mut c)
+    }
+
+    /// Runs an exec job on a helper, serving its file system requests.
+    fn forward_exec(&self, addr: &str, job: ExecJob, fs: &mut JobFs) -> Result<ExecEvent> {
+        let mut c = self.connect(addr, self.timeout)?;
+        write_frame(&mut c, &HelperRequest::Exec { version: PROTOCOL_VERSION, job })?;
         loop {
-            let now = Instant::now();
-            if st.local_free > 0 {
-                st.local_free -= 1;
-                return Slot::Local;
+            match read_frame(&mut c)? {
+                ExecEvent::Fs(req) => write_frame(&mut c, &fs.serve(req))?,
+                done => return Ok(done),
             }
-            let best = st
-                .helpers
-                .iter()
-                .enumerate()
-                .filter(|(_, h)| h.free > 0 && h.is_up(now))
-                .max_by_key(|(_, h)| h.free)
-                .map(|(i, _)| i);
-            if let Some(i) = best {
-                st.helpers[i].free -= 1;
-                return Slot::Remote(i);
+        }
+    }
+
+    fn exec_remote(&self, i: usize, label: &str, mut job: ExecJob, start: Instant) -> DaemonMsg {
+        let addr = self.sched.helper_addr(i);
+        let Some(cwd) = normalize(&job.cwd) else { return DaemonMsg::Fallback("relative cwd".into()) };
+        let project = project_root(&cwd);
+        if let Some(arg) = exports::private_path_arg(&project, &job.argv) {
+            let why = format!("argument {arg} points into a directory private to the sandbox");
+            eprintln!("[corefarmd] fallback {label}: {why}");
+            return DaemonMsg::Fallback(why);
+        }
+        let roots = SYSTEM_ROOTS.iter().map(PathBuf::from).chain(self.exports.iter().cloned()).chain([project.clone()]);
+        let mut fs = JobFs::new(Exports::new(roots), &self.hashes);
+        job.session = self.session;
+        job.project = project.display().to_string();
+        job.immutable = SYSTEM_ROOTS
+            .iter()
+            .filter(|r| Path::new(r).exists() && !project.starts_with(r))
+            .map(|r| r.to_string())
+            .collect();
+
+        match self.forward_exec(&addr, job, &mut fs) {
+            Ok(ExecEvent::Done(mut res)) => {
+                if let Some(first) = fs.denied.first() {
+                    let why = format!("job used {first}, which is not exported (add --export to allow it)");
+                    eprintln!("[corefarmd] fallback {label}: {why}");
+                    return DaemonMsg::Fallback(why);
+                }
+                if let Err(why) = exports::validate_outputs(&project, &res.outputs) {
+                    eprintln!("[corefarmd] fallback {label}: {why}");
+                    return DaemonMsg::Fallback(why);
+                }
+                res.outputs = exports::relevant_outputs(&project, res.outputs);
+                eprintln!(
+                    "[corefarmd] remote {addr} exec {label} {}ms (served {} KiB)",
+                    start.elapsed().as_millis(),
+                    fs.bytes_served / 1024
+                );
+                DaemonMsg::ExecDone(res)
             }
-            if self.local_total == 0 && !st.helpers.iter().any(|h| h.is_up(now)) {
-                return Slot::Unmetered;
+            Ok(ExecEvent::Rejected(why)) => {
+                eprintln!("[corefarmd] fallback {label}: {addr} rejected job: {why}");
+                DaemonMsg::Fallback(format!("{addr} rejected job: {why}"))
             }
-            // Timeout so that helpers coming back from "down" are noticed.
-            st = self.cv.wait_timeout(st, Duration::from_millis(500)).unwrap().0;
+            Ok(ExecEvent::Fs(_)) => unreachable!("forward_exec handles Fs"),
+            Err(e) => {
+                self.sched.mark_down(i);
+                eprintln!("[corefarmd] fallback {label}: {addr}: {e:#} (helper marked down)");
+                DaemonMsg::Fallback(format!("{addr}: {e:#}"))
+            }
         }
     }
 
-    fn release(&self, slot: Slot) {
-        let mut st = self.state.lock().unwrap();
-        match slot {
-            Slot::Local => st.local_free += 1,
-            Slot::Remote(i) => st.helpers[i].free += 1,
-            Slot::Unmetered => return,
-        }
-        drop(st);
-        self.cv.notify_one();
-    }
-
-    fn mark_down(&self, i: usize) {
-        self.state.lock().unwrap().helpers[i].down_until = Some(Instant::now() + HELPER_DOWN_FOR);
-    }
-
-    fn helper_addr(&self, i: usize) -> String {
-        self.state.lock().unwrap().helpers[i].addr.clone()
-    }
-}
-
-struct SlotGuard<'a> {
-    sched: &'a Scheduler,
-    slot: Slot,
-}
-
-impl Drop for SlotGuard<'_> {
-    fn drop(&mut self) {
-        self.sched.release(self.slot);
-    }
-}
-
-fn log(what: &str, source: &str, start: Instant) {
-    eprintln!("[corefarmd] {what} {source} {}ms", start.elapsed().as_millis());
-}
-
-fn handle_stub(sched: &Scheduler, timeout: Duration, mut s: LocalStream) -> Result<()> {
-    let source = match read_frame(&mut s)? {
-        StubMsg::Acquire { source } => source,
-        other => bail!("expected Acquire, got {other:?}"),
-    };
-    let guard = SlotGuard { sched, slot: sched.acquire() };
-    let start = Instant::now();
-
-    match guard.slot {
-        Slot::Local | Slot::Unmetered => {
-            write_frame(&mut s, &DaemonMsg::RunLocal)?;
-            // The stub keeps the connection open while the compiler runs;
-            // EOF (stub exit) frees the slot.
-            let _ = s.read(&mut [0u8; 1]);
-            log("local", &source, start);
-        }
-        Slot::Remote(i) => {
-            write_frame(&mut s, &DaemonMsg::RunRemote)?;
-            let job = match read_frame(&mut s) {
-                Ok(StubMsg::Compile(job)) => job,
-                // Stub exited without sending a job, e.g. preprocessing failed.
-                Err(_) => return Ok(()),
-                Ok(other) => bail!("expected Compile, got {other:?}"),
-            };
-            let addr = sched.helper_addr(i);
-            let reply = match forward(&addr, job, timeout) {
-                Ok(HelperReply::Done(res)) => {
-                    log(&format!("remote {addr}"), &source, start);
-                    DaemonMsg::Done(res)
-                }
-                Ok(HelperReply::Rejected(why)) => {
-                    eprintln!("[corefarmd] fallback {source}: {addr} rejected job: {why}");
-                    DaemonMsg::Fallback(format!("{addr} rejected job: {why}"))
-                }
-                Err(e) => {
-                    sched.mark_down(i);
-                    eprintln!("[corefarmd] fallback {source}: {addr}: {e:#} (helper marked down)");
-                    DaemonMsg::Fallback(format!("{addr}: {e:#}"))
-                }
-            };
-            write_frame(&mut s, &reply)?;
+    fn compile_remote(&self, i: usize, label: &str, job: CompileJob, start: Instant) -> DaemonMsg {
+        let addr = self.sched.helper_addr(i);
+        match self.forward_compile(&addr, job) {
+            Ok(HelperReply::Done(res)) => {
+                eprintln!("[corefarmd] remote {addr} compile {label} {}ms", start.elapsed().as_millis());
+                DaemonMsg::Done(res)
+            }
+            Ok(HelperReply::Rejected(why)) => {
+                eprintln!("[corefarmd] fallback {label}: {addr} rejected job: {why}");
+                DaemonMsg::Fallback(format!("{addr} rejected job: {why}"))
+            }
+            Ok(other) => DaemonMsg::Fallback(format!("{addr}: unexpected reply {other:?}")),
+            Err(e) => {
+                self.sched.mark_down(i);
+                eprintln!("[corefarmd] fallback {label}: {addr}: {e:#} (helper marked down)");
+                DaemonMsg::Fallback(format!("{addr}: {e:#}"))
+            }
         }
     }
-    Ok(())
-}
 
-fn forward(addr: &str, job: CompileJob, timeout: Duration) -> Result<HelperReply> {
-    let sa = addr.to_socket_addrs()?.next().with_context(|| format!("cannot resolve {addr}"))?;
-    let mut s = TcpStream::connect_timeout(&sa, CONNECT_TIMEOUT)?;
-    s.set_nodelay(true)?;
-    s.set_read_timeout(Some(timeout))?;
-    s.set_write_timeout(Some(timeout))?;
-    write_frame(&mut s, &HelperRequest::Compile { version: PROTOCOL_VERSION, job })?;
-    read_frame(&mut s)
+    fn handle_stub(&self, mut s: LocalStream) -> Result<()> {
+        let (label, modes) = match read_frame(&mut s)? {
+            StubMsg::Acquire { label, modes } => (label, modes),
+            other => bail!("expected Acquire, got {other:?}"),
+        };
+        let guard = SlotGuard { sched: &self.sched, slot: self.sched.acquire(modes) };
+        let start = Instant::now();
+
+        match guard.slot {
+            Slot::Local | Slot::Unmetered => {
+                write_frame(&mut s, &DaemonMsg::RunLocal)?;
+                // The stub keeps the connection open while the job runs;
+                // EOF (stub exit) frees the slot.
+                let _ = s.read(&mut [0u8; 1]);
+                eprintln!("[corefarmd] local {label} {}ms", start.elapsed().as_millis());
+            }
+            Slot::Remote(i, mode) => {
+                write_frame(&mut s, &DaemonMsg::RunRemote(mode))?;
+                let reply = match (mode, read_frame(&mut s)) {
+                    (Mode::Compile, Ok(StubMsg::Compile(job))) => self.compile_remote(i, &label, job, start),
+                    (Mode::Exec, Ok(StubMsg::Exec(job))) => self.exec_remote(i, &label, job, start),
+                    // Stub exited without sending a job, e.g. preprocessing failed.
+                    (_, Err(_)) => return Ok(()),
+                    (_, Ok(other)) => bail!("expected a {mode:?} job, got {other:?}"),
+                };
+                write_frame(&mut s, &reply)?;
+            }
+        }
+        Ok(())
+    }
 }
 
 /// Unix: removes a socket left over from a previous run, refusing to touch
@@ -271,19 +316,81 @@ fn restrict_endpoint(_addr: &str) -> Result<()> {
     Ok(())
 }
 
+fn session_id() -> u64 {
+    let nanos = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map_or(0, |d| d.as_nanos() as u64);
+    nanos ^ (u64::from(std::process::id()) << 32)
+}
+
 fn run() -> Result<()> {
-    let cfg = parse_args()?;
+    let mut args = std::env::args().skip(1).peekable();
+    if args.peek().map(String::as_str) == Some("gen-certs") {
+        let dir = args.nth(1).context("gen-certs needs a directory")?;
+        let written = corefarm_proto::tls::generate(Path::new(&dir))?;
+        for p in &written {
+            println!("wrote {}", p.display());
+        }
+        println!(
+            "\nHelpers need ca.pem, helper.pem and helper.key   (corefarm-helper --tls DIR)\n\
+             Initiators need ca.pem, initiator.pem and initiator.key   (corefarmd --tls DIR)\n\
+             Keep ca.key offline; it can issue certificates the whole farm trusts."
+        );
+        return Ok(());
+    }
+    let cfg = parse_args(args)?;
+    let tls = match &cfg.tls {
+        Some(dir) => {
+            Some(corefarm_proto::tls::client_config(&corefarm_proto::tls::TlsFiles::in_dir(dir, "initiator"))?)
+        }
+        None => None,
+    };
+    let helpers = cfg.helpers.iter().map(|(a, n)| Helper::new(a.clone(), *n)).collect();
+    let daemon = Arc::new(Daemon {
+        sched: Scheduler::new(cfg.local_slots, helpers, Platform::current()),
+        hashes: HashCache::default(),
+        exports: cfg.exports.clone(),
+        tls,
+        timeout: cfg.timeout,
+        session: session_id(),
+    });
+
+    // Learn helper capabilities before taking jobs, then keep checking.
+    let probes: Vec<_> = (0..daemon.sched.helper_count())
+        .map(|i| {
+            let d = Arc::clone(&daemon);
+            thread::spawn(move || d.probe(i))
+        })
+        .collect();
+    for p in probes {
+        let _ = p.join();
+    }
+    {
+        let d = Arc::clone(&daemon);
+        thread::spawn(move || {
+            let mut round = 0u64;
+            loop {
+                thread::sleep(Duration::from_secs(5));
+                round += 1;
+                for i in 0..d.sched.helper_count() {
+                    // Down or unknown helpers every 5 s, healthy ones every minute.
+                    if d.sched.needs_probe(i) || round % 12 == 0 {
+                        d.probe(i);
+                    }
+                }
+            }
+        });
+    }
+
     prepare_endpoint(&cfg.socket)?;
     let listener = ipc::bind(&cfg.socket).with_context(|| format!("bind {}", cfg.socket))?;
     restrict_endpoint(&cfg.socket)?;
     eprintln!(
-        "[corefarmd] listening on {} (local slots: {}, helpers: {})",
+        "[corefarmd] listening on {} (local slots: {}, helpers: {}, tls: {})",
         cfg.socket,
         cfg.local_slots,
         cfg.helpers.iter().map(|(a, n)| format!("{a}={n}")).collect::<Vec<_>>().join(", "),
+        if cfg.tls.is_some() { "yes" } else { "no" },
     );
 
-    let sched = Arc::new(Scheduler::new(&cfg));
     for conn in listener.incoming() {
         let s = match conn {
             Ok(s) => s,
@@ -292,10 +399,9 @@ fn run() -> Result<()> {
                 continue;
             }
         };
-        let sched = Arc::clone(&sched);
-        let timeout = cfg.timeout;
+        let d = Arc::clone(&daemon);
         thread::spawn(move || {
-            if let Err(e) = handle_stub(&sched, timeout, s) {
+            if let Err(e) = d.handle_stub(s) {
                 eprintln!("[corefarmd] stub connection: {e:#}");
             }
         });

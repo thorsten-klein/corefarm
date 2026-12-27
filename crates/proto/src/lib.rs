@@ -1,19 +1,25 @@
 //! Wire protocol shared by `corefarm`, `corefarmd` and `corefarm-helper`.
 //!
 //! Every message is one frame: a big-endian `u32` length followed by that many
-//! bytes of bincode-encoded payload.
+//! bytes of bincode-encoded payload (little-endian, fixed-width integers).
 //!
 //! Conversations:
 //!
 //! ```text
-//! stub  -> corefarmd    Acquire{source}
-//! corefarmd  -> stub    RunLocal                      (stub runs compiler, holds socket open, EOF frees slot)
-//!               |  RunRemote
-//! stub  -> corefarmd    Compile(job)                  (only after RunRemote)
-//! corefarmd  -> helper  HelperRequest::Compile{version, job}
-//! helper-> corefarmd    HelperReply::Done(result) | Rejected(reason)
-//! corefarmd  -> stub    Done(result) | Fallback(reason)   (Fallback: stub compiles locally)
+//! stub      -> corefarmd  Acquire{label, modes}
+//! corefarmd -> stub       RunLocal                 (stub runs locally, holds socket; EOF frees slot)
+//!                       | RunRemote(mode)
+//! stub      -> corefarmd  Compile(job) | Exec(job) (matching mode)
+//! corefarmd -> stub       Done(result) | ExecDone(result) | Fallback(reason)
+//!
+//! corefarmd -> helper     Hello{version}                       -> HelperReply::Hello(info)
+//! corefarmd -> helper     Compile{version, job}                -> HelperReply::Done | Rejected
+//! corefarmd -> helper     Exec{version, job}
+//! helper    -> corefarmd  ExecEvent::Fs(req)  ... corefarmd -> helper FsReply   (repeated)
+//! helper    -> corefarmd  ExecEvent::Done(result) | Rejected(reason)
 //! ```
+//!
+//! One helper request per TCP connection.
 
 use std::io::{Read, Write};
 use std::process::ExitStatus;
@@ -21,11 +27,25 @@ use std::process::ExitStatus;
 use anyhow::{Context, Result, bail};
 use serde::{Deserialize, Serialize, de::DeserializeOwned};
 
+#[cfg(feature = "tls")]
+pub mod tls;
+
 /// Bumped on any incompatible change to the helper protocol.
-pub const PROTOCOL_VERSION: u32 = 1;
+pub const PROTOCOL_VERSION: u32 = 2;
 
 /// Upper bound for a single frame. Protects against garbage length headers.
 const MAX_FRAME: usize = 1 << 30;
+
+/// Content hash (BLAKE3) used for the helper's content-addressed cache.
+pub type Digest = [u8; 32];
+
+pub fn digest(data: &[u8]) -> Digest {
+    *blake3::hash(data).as_bytes()
+}
+
+pub fn digest_hex(d: &Digest) -> String {
+    d.iter().map(|b| format!("{b:02x}")).collect()
+}
 
 #[derive(Serialize, Deserialize, Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Lang {
@@ -50,6 +70,10 @@ impl Lang {
         }
     }
 }
+
+// ---------------------------------------------------------------------------
+// Mode 1 (M0): preprocessed compile. Works across OSes and architectures.
+// ---------------------------------------------------------------------------
 
 #[derive(Serialize, Deserialize, Debug, Clone)]
 pub struct CompileJob {
@@ -79,26 +103,228 @@ pub struct CompileResult {
     pub object: Option<Vec<u8>>,
 }
 
+// ---------------------------------------------------------------------------
+// Mode 2 (M1+): sandboxed exec. The helper runs the initiator's own command
+// and binaries inside a sandbox whose root file system is served, file by
+// file, by the initiator. Requires same OS and architecture on both sides.
+// ---------------------------------------------------------------------------
+
+/// How a remote job is run.
+#[derive(Serialize, Deserialize, Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Mode {
+    /// Preprocess locally, compile remotely (any OS/arch combination).
+    Compile,
+    /// Run the original command in a sandbox on the helper (same OS/arch).
+    Exec,
+}
+
+/// Which modes a stub can offer for one job.
+#[derive(Serialize, Deserialize, Debug, Clone, Copy, Default, PartialEq, Eq)]
+pub struct Modes {
+    pub compile: bool,
+    pub exec: bool,
+}
+
+#[derive(Serialize, Deserialize, Debug, Clone, PartialEq, Eq)]
+pub struct Platform {
+    pub os: String,
+    pub arch: String,
+}
+
+impl Platform {
+    pub fn current() -> Self {
+        Platform { os: std::env::consts::OS.into(), arch: std::env::consts::ARCH.into() }
+    }
+}
+
+/// Helper capabilities, the answer to `HelperRequest::Hello`.
+#[derive(Serialize, Deserialize, Debug, Clone)]
+pub struct HelperInfo {
+    pub version: u32,
+    pub platform: Platform,
+    /// Whether this helper can run `Exec` jobs (Linux with user namespaces,
+    /// FUSE and overlayfs available).
+    pub sandbox: bool,
+    pub slots: u32,
+}
+
+#[derive(Serialize, Deserialize, Debug, Clone)]
+pub struct ExecJob {
+    /// Command line. `argv[0]` is an absolute path on the initiator.
+    pub argv: Vec<String>,
+    pub env: Vec<(String, String)>,
+    /// Absolute working directory on the initiator.
+    pub cwd: String,
+    /// Initiator user and group. Files they own appear owned by the sandbox user.
+    pub uid: u32,
+    pub gid: u32,
+    pub umask: u32,
+    /// Short description for logs.
+    pub label: String,
+    /// Identifies one `corefarmd` instance. Metadata of `immutable` paths may
+    /// be cached by the helper across jobs of the same session.
+    pub session: u64,
+    /// Path prefixes whose contents don't change during a session (system dirs).
+    pub immutable: Vec<String>,
+    /// The job's project root on the initiator; outputs may only land below it.
+    pub project: String,
+}
+
+#[derive(Serialize, Deserialize, Debug, Clone, Copy, PartialEq, Eq)]
+pub enum FileKind {
+    File,
+    Dir,
+    Symlink,
+    /// Sockets, FIFOs, devices: not served.
+    Other,
+    /// Exists on the initiator but is not exported. Only appears in listings,
+    /// so a helper can tell `corefarmd` when a job tries to use it.
+    Denied,
+    /// An unexported directory the job may pass through but not list, so
+    /// lookups of paths below it (`$PATH` entries under `/home`, say) can be
+    /// answered one by one: missing paths are harmless, existing ones are
+    /// denied.
+    Opaque,
+}
+
+/// File metadata as seen on the initiator (`lstat`, symlinks not followed).
+#[derive(Serialize, Deserialize, Debug, Clone, PartialEq, Eq)]
+pub struct Meta {
+    pub kind: FileKind,
+    pub size: u64,
+    /// Permission bits (`st_mode & 0o7777`).
+    pub mode: u32,
+    pub uid: u32,
+    pub gid: u32,
+    pub mtime_ns: i64,
+    /// Symlink target.
+    pub target: Option<String>,
+    /// Content hash of regular files.
+    pub hash: Option<Digest>,
+}
+
+/// File content, zstd-compressed when that saves space.
+#[derive(Serialize, Deserialize, Debug, Clone)]
+pub struct Blob {
+    pub raw_len: u64,
+    pub compressed: bool,
+    pub data: Vec<u8>,
+}
+
+impl Blob {
+    pub fn pack(raw: &[u8]) -> Blob {
+        if raw.len() >= 256 {
+            if let Ok(c) = zstd::bulk::compress(raw, 1) {
+                if c.len() < raw.len() {
+                    return Blob { raw_len: raw.len() as u64, compressed: true, data: c };
+                }
+            }
+        }
+        Blob { raw_len: raw.len() as u64, compressed: false, data: raw.to_vec() }
+    }
+
+    pub fn unpack(self) -> Result<Vec<u8>> {
+        if !self.compressed {
+            return Ok(self.data);
+        }
+        let len = usize::try_from(self.raw_len).context("blob too large")?;
+        if len > MAX_FRAME * 4 {
+            bail!("blob too large: {len} bytes");
+        }
+        let out = zstd::bulk::decompress(&self.data, len).context("decompress blob")?;
+        if out.len() != len {
+            bail!("blob length mismatch: {} != {len}", out.len());
+        }
+        Ok(out)
+    }
+}
+
+/// File system requests from the helper's sandbox to the initiator.
+#[derive(Serialize, Deserialize, Debug, Clone, PartialEq, Eq)]
+pub enum FsRequest {
+    Stat(String),
+    ReadDir(String),
+    /// Read a whole regular file. `hash` is what `Stat` reported; the reply
+    /// fails with `ESTALE` if the content changed since.
+    Read {
+        path: String,
+        hash: Option<Digest>,
+    },
+}
+
+/// Errors are `errno` values.
+#[derive(Serialize, Deserialize, Debug, Clone)]
+pub enum FsReply {
+    Stat(Result<Meta, i32>),
+    ReadDir(Result<Vec<(String, Meta)>, i32>),
+    Read(Result<Blob, i32>),
+}
+
+/// A file system change made by a sandboxed job, applied on the initiator.
+#[derive(Serialize, Deserialize, Debug, Clone)]
+pub enum Output {
+    File { path: String, mode: u32, data: Blob },
+    Dir { path: String, mode: u32 },
+    Symlink { path: String, target: String },
+    Deleted { path: String },
+}
+
+impl Output {
+    pub fn path(&self) -> &str {
+        match self {
+            Output::File { path, .. }
+            | Output::Dir { path, .. }
+            | Output::Symlink { path, .. }
+            | Output::Deleted { path } => path,
+        }
+    }
+}
+
+#[derive(Serialize, Deserialize, Debug, Clone)]
+pub struct ExecResult {
+    pub exit_code: i32,
+    pub stdout: Vec<u8>,
+    pub stderr: Vec<u8>,
+    pub outputs: Vec<Output>,
+}
+
+/// Messages from the helper to `corefarmd` while an `Exec` job runs.
+#[derive(Serialize, Deserialize, Debug)]
+pub enum ExecEvent {
+    Fs(FsRequest),
+    Done(ExecResult),
+    Rejected(String),
+}
+
+// ---------------------------------------------------------------------------
+// Envelopes
+// ---------------------------------------------------------------------------
+
 /// Messages from `corefarm` to `corefarmd`.
 #[derive(Serialize, Deserialize, Debug)]
 pub enum StubMsg {
-    Acquire { source: String },
+    Acquire { label: String, modes: Modes },
     Compile(CompileJob),
+    Exec(ExecJob),
 }
 
 /// Messages from `corefarmd` to `corefarm`.
 #[derive(Serialize, Deserialize, Debug)]
 pub enum DaemonMsg {
     RunLocal,
-    RunRemote,
+    RunRemote(Mode),
     Done(CompileResult),
+    ExecDone(ExecResult),
     Fallback(String),
 }
 
 /// Messages from `corefarmd` to `corefarm-helper`. One request per TCP connection.
+/// `Compile` must stay the first variant (golden wire test).
 #[derive(Serialize, Deserialize, Debug)]
 pub enum HelperRequest {
     Compile { version: u32, job: CompileJob },
+    Hello { version: u32 },
+    Exec { version: u32, job: ExecJob },
 }
 
 /// Messages from `corefarm-helper` to `corefarmd`.
@@ -107,9 +333,14 @@ pub enum HelperReply {
     Done(CompileResult),
     /// The helper refused or could not run the job; the initiator should compile locally.
     Rejected(String),
+    Hello(HelperInfo),
 }
 
-pub fn write_frame<W: Write, T: Serialize>(w: &mut W, msg: &T) -> Result<()> {
+/// A byte stream to a helper or daemon: plain TCP or TLS.
+pub trait Conn: Read + Write + Send {}
+impl<T: Read + Write + Send> Conn for T {}
+
+pub fn write_frame<W: Write + ?Sized, T: Serialize>(w: &mut W, msg: &T) -> Result<()> {
     let buf = bincode::serialize(msg).context("encode frame")?;
     if buf.len() > MAX_FRAME {
         bail!("frame too large: {} bytes", buf.len());
@@ -120,7 +351,7 @@ pub fn write_frame<W: Write, T: Serialize>(w: &mut W, msg: &T) -> Result<()> {
     Ok(())
 }
 
-pub fn read_frame<R: Read, T: DeserializeOwned>(r: &mut R) -> Result<T> {
+pub fn read_frame<R: Read + ?Sized, T: DeserializeOwned>(r: &mut R) -> Result<T> {
     let mut header = [0u8; 4];
     r.read_exact(&mut header).context("read frame header")?;
     let len = u32::from_be_bytes(header) as usize;
@@ -200,6 +431,18 @@ pub fn compiler_basename(compiler: &str) -> &str {
         Some(i) if name.is_char_boundary(i) && name[i..].eq_ignore_ascii_case(".exe") => &name[..i],
         _ => name,
     }
+}
+
+/// Accepts gcc/g++/cc/c++/clang/clang++ (any case), optionally with a target prefix
+/// (`x86_64-linux-gnu-gcc`) and/or version suffix (`gcc-13`, `clang-17.0`).
+pub fn is_compiler_name(name: &str) -> bool {
+    let name = &name.to_ascii_lowercase();
+    const NAMES: &[&str] = &["gcc", "g++", "cc", "c++", "clang", "clang++"];
+    let base = match name.rsplit_once('-') {
+        Some((b, v)) if !v.is_empty() && v.chars().all(|c| c.is_ascii_digit() || c == '.') => b,
+        _ => name,
+    };
+    NAMES.iter().any(|n| base == *n || base.strip_suffix(n).is_some_and(|p| p.ends_with('-')))
 }
 
 /// Canonical form of a target triple, so spellings of the same target compare
@@ -296,6 +539,71 @@ mod tests {
         write_frame(&mut buf, &req).unwrap();
         let hex: String = buf.iter().map(|b| format!("{b:02x}")).collect();
         assert_eq!(hex, GOLDEN_HELPER_REQUEST);
+    }
+
+    #[test]
+    fn blob_roundtrip() {
+        for raw in
+            [Vec::new(), b"short".to_vec(), vec![b'x'; 100_000], (0..5000u32).flat_map(|i| i.to_le_bytes()).collect()]
+        {
+            let packed = Blob::pack(&raw);
+            assert_eq!(packed.raw_len as usize, raw.len());
+            if raw.len() == 100_000 {
+                assert!(packed.compressed && packed.data.len() < 1000);
+            }
+            assert_eq!(packed.unpack().unwrap(), raw);
+        }
+    }
+
+    #[test]
+    fn blob_rejects_bad_length() {
+        let mut b = Blob::pack(&vec![b'y'; 10_000]);
+        b.raw_len = 9_999;
+        assert!(b.unpack().is_err());
+    }
+
+    #[test]
+    fn exec_messages_roundtrip() {
+        let job = ExecJob {
+            argv: vec!["/usr/bin/gcc".into(), "-c".into(), "a.c".into()],
+            env: vec![("PATH".into(), "/usr/bin".into())],
+            cwd: "/src".into(),
+            uid: 1000,
+            gid: 1000,
+            umask: 0o022,
+            label: "a.c".into(),
+            session: 7,
+            immutable: vec!["/usr".into()],
+            project: "/src".into(),
+        };
+        let mut buf = Vec::new();
+        write_frame(&mut buf, &HelperRequest::Exec { version: PROTOCOL_VERSION, job }).unwrap();
+        let back: HelperRequest = read_frame(&mut buf.as_slice()).unwrap();
+        assert!(matches!(back, HelperRequest::Exec { job, .. } if job.argv[0] == "/usr/bin/gcc" && job.session == 7));
+
+        let ev = ExecEvent::Done(ExecResult {
+            exit_code: 0,
+            stdout: vec![],
+            stderr: b"warn".to_vec(),
+            outputs: vec![
+                Output::File { path: "/src/a.o".into(), mode: 0o644, data: Blob::pack(b"obj") },
+                Output::Deleted { path: "/src/old".into() },
+            ],
+        });
+        let mut buf = Vec::new();
+        write_frame(&mut buf, &ev).unwrap();
+        match read_frame::<_, ExecEvent>(&mut buf.as_slice()).unwrap() {
+            ExecEvent::Done(r) => {
+                assert_eq!(r.outputs.len(), 2);
+                assert_eq!(r.outputs[1].path(), "/src/old");
+            }
+            other => panic!("unexpected {other:?}"),
+        }
+    }
+
+    #[test]
+    fn digest_is_blake3() {
+        assert_eq!(digest_hex(&digest(b"")), "af1349b9f5f9a1a6a0404dea36dcc9499bcb25c9adc112b7cc9a93cae41f3262");
     }
 
     const GOLDEN_HELPER_REQUEST: &str = "00000050000000000100000002000000000000006363010000000000000003000000000000002d4f32010000000300000000000000612e6302000000000000002f770100000000000000780100000000000000ab";
