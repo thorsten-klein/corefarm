@@ -256,6 +256,7 @@ mod tests {
             cwd: "C:\\src".into(),
             target: "x86_64-pc-windows-msvc19.38.33135".into(),
             preprocessed: b"int add(int a, int b) { return a + b; }\n".to_vec(),
+            toolchain: None,
         }
     }
 

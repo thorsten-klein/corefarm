@@ -6,8 +6,9 @@
 //! Conversations:
 //!
 //! ```text
-//! stub      -> corefarmd  Acquire{label, modes} | AcquireMsvc{label, modes, need}
-//! corefarmd -> stub       RunLocal                 (stub runs locally, holds socket; EOF frees slot)
+//! stub      -> corefarmd  Acquire{label, modes} | AcquireMsvc{..} | AcquireGcc{label, modes, need}
+//! corefarmd -> stub       RunLocal | RunLocalBecause(reason)
+//!                                                  (stub runs locally, holds socket; EOF frees slot)
 //!                       | RunRemote(mode)
 //! stub      -> corefarmd  Compile(job) | Exec(job) (matching mode)
 //! corefarmd -> stub       Done(result) | ExecDone(result) | Fallback(reason)
@@ -37,6 +38,7 @@ use serde::{Deserialize, Serialize, de::DeserializeOwned};
 pub mod chunk;
 pub mod config;
 pub mod failover;
+pub mod gcc;
 pub mod msvc;
 #[cfg(feature = "service")]
 pub mod service;
@@ -48,7 +50,7 @@ pub mod tls;
 pub const PAUSED_PREFIX: &str = "paused: ";
 
 /// Bumped on any incompatible change to the helper protocol.
-pub const PROTOCOL_VERSION: u32 = 5;
+pub const PROTOCOL_VERSION: u32 = 6;
 
 /// How often a helper says it is still working on a job (protocol 5).
 pub const HEARTBEAT: std::time::Duration = std::time::Duration::from_secs(2);
@@ -112,6 +114,9 @@ pub struct CompileJob {
     pub target: String,
     /// Output of `compiler -E` on the initiator.
     pub preprocessed: Vec<u8>,
+    /// GCC jobs (protocol 6): the toolchain to compile with. The helper runs
+    /// its matching toolchain by path instead of looking `compiler` up.
+    pub toolchain: Option<gcc::GccNeed>,
 }
 
 #[derive(Serialize, Deserialize, Debug, Clone)]
@@ -168,6 +173,8 @@ pub struct HelperInfo {
     pub slots: u32,
     /// MSVC-compatible compilers (`clang-cl`, `cl.exe`) for MSVC compile jobs.
     pub toolchains: Vec<msvc::Toolchain>,
+    /// GCC toolchains for compile jobs (protocol 6).
+    pub gcc_toolchains: Vec<gcc::GccToolchain>,
 }
 
 #[derive(Serialize, Deserialize, Debug, Clone)]
@@ -367,6 +374,13 @@ pub enum StubMsg {
     LocalDone {
         exit_code: i32,
     },
+    /// `Acquire` for a GCC compile (protocol 6): compile mode only on helpers
+    /// with a matching toolchain.
+    AcquireGcc {
+        label: String,
+        modes: Modes,
+        need: gcc::GccNeed,
+    },
 }
 
 /// Messages from `corefarmd` to `corefarm`.
@@ -381,6 +395,9 @@ pub enum DaemonMsg {
     /// well and use whichever result comes first. The remote result, or a
     /// `Fallback`, may still follow.
     Speculate(String),
+    /// `RunLocal`, because no helper can take the job (protocol 6), e.g. none
+    /// has a matching toolchain. The stub reports the reason.
+    RunLocalBecause(String),
 }
 
 /// Messages from `corefarmd` to `corefarm-helper`. One request per TCP connection.
@@ -716,6 +733,7 @@ mod tests {
             cwd: "/src".into(),
             target: "x86_64-linux-gnu".into(),
             preprocessed: b"int x;".to_vec(),
+            toolchain: None,
         };
         let mut buf = Vec::new();
         write_frame(&mut buf, &StubMsg::Compile(job)).unwrap();
@@ -769,6 +787,7 @@ mod tests {
                 cwd: "/w".into(),
                 target: "x".into(),
                 preprocessed: vec![0xAB],
+                toolchain: None,
             },
         };
         let mut buf = Vec::new();
@@ -844,5 +863,5 @@ mod tests {
         assert_eq!(digest_hex(&digest(b"")), "af1349b9f5f9a1a6a0404dea36dcc9499bcb25c9adc112b7cc9a93cae41f3262");
     }
 
-    const GOLDEN_HELPER_REQUEST: &str = "00000050000000000100000002000000000000006363010000000000000003000000000000002d4f32010000000300000000000000612e6302000000000000002f770100000000000000780100000000000000ab";
+    const GOLDEN_HELPER_REQUEST: &str = "00000051000000000100000002000000000000006363010000000000000003000000000000002d4f32010000000300000000000000612e6302000000000000002f770100000000000000780100000000000000ab00";
 }

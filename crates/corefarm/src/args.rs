@@ -63,25 +63,47 @@ const PRE_FLAGS: &[&str] = &["-MD", "-MMD", "-MP", "-MG", "-nostdinc", "-nostdin
 const OTHER_WITH_VALUE: &[&str] =
     &["-Xassembler", "-Xlinker", "-Xclang", "-L", "-l", "--param", "-target", "-aux-info", "-T", "-u", "-z", "-e"];
 
-/// Options that make an invocation unsuitable for remote compilation.
-fn is_local_only(a: &str) -> bool {
-    matches!(a, "-E" | "-S" | "-M" | "-MM" | "-" | "-P" | "-C" | "-CC" | "-fsyntax-only")
-        || a.starts_with("-x")
-        || a.starts_with("-save-temps")
-        || a.starts_with('@')
-        || (a.starts_with("-m") && a.ends_with("=native"))
+/// Why an invocation can't be compiled remotely, for logs and the summary.
+#[derive(Debug, PartialEq, Eq)]
+pub enum Skip {
+    /// Not a compile to an object file at all (linking, `-E`, `--version`):
+    /// nothing to report.
+    NotCompile,
+    /// A compile corefarm can't split into preprocessing and compiling.
+    Why(String),
 }
 
-fn lang_of(source: &str, compiler: &str) -> Option<Lang> {
-    let ext = Path::new(source).extension()?.to_str()?;
+/// Options that make an invocation unsuitable for remote compilation, and why.
+fn local_only_reason(a: &str) -> Option<String> {
+    let why = if let Some(file) = a.strip_prefix('@') {
+        format!("response file {file} could not be read")
+    } else if matches!(a, "-E" | "-S" | "-M" | "-MM" | "-P" | "-C" | "-CC" | "-fsyntax-only") {
+        format!("{a} is not supported in compile mode")
+    } else if a == "-" {
+        "source from stdin".into()
+    } else if a.starts_with("-x") {
+        format!("language override {a}")
+    } else if a.starts_with("-save-temps") {
+        format!("{a} is not supported in compile mode")
+    } else if a.starts_with("-m") && a.ends_with("=native") {
+        format!("{a} depends on the build machine")
+    } else {
+        return None;
+    };
+    Some(why)
+}
+
+fn lang_of(source: &str, compiler: &str) -> Result<Lang, String> {
+    let unsupported = || format!("{source}: only C and C++ sources compile remotely");
+    let ext = Path::new(source).extension().and_then(|e| e.to_str()).ok_or_else(unsupported)?;
     let lang = match ext {
         "c" => Lang::C,
         "cc" | "cp" | "cxx" | "cpp" | "CPP" | "c++" | "C" => Lang::Cxx,
-        _ => return None,
+        _ => return Err(unsupported()),
     };
     // g++ / clang++ compile .c files as C++.
     let driver = Path::new(compiler).file_name().and_then(std::ffi::OsStr::to_str).unwrap_or(compiler);
-    if lang == Lang::C && driver.contains("++") { Some(Lang::Cxx) } else { Some(lang) }
+    if lang == Lang::C && driver.contains("++") { Ok(Lang::Cxx) } else { Ok(lang) }
 }
 
 fn default_object(source: &str) -> String {
@@ -113,16 +135,21 @@ impl Scan {
         }
     }
 
-    /// Takes one argument (and its value from `it`, if it has one). `None`
-    /// means the invocation can't be distributed.
-    fn take<'a>(&mut self, a: &str, it: &mut impl Iterator<Item = &'a String>, compiler: &str) -> Option<()> {
-        if is_local_only(a) {
-            return None;
+    /// Takes one argument (and its value from `it`, if it has one). `Err`
+    /// says why the invocation can't be distributed.
+    fn take<'a>(&mut self, a: &str, it: &mut impl Iterator<Item = &'a String>, compiler: &str) -> Result<(), String> {
+        if let Some(why) = local_only_reason(a) {
+            return Err(why);
         }
+        let mut value = || it.next().ok_or_else(|| format!("{a} needs a value"));
         if a == "-c" {
             self.has_c = true;
         } else if a == "-o" {
-            self.output = Some(it.next()?.clone());
+            self.output = Some(value()?.clone());
+        } else if a == "--specs" || a == "-specs" {
+            // GCC also takes `--specs FILE`; pass it on in one argument.
+            let v = value()?;
+            self.option(&format!("-specs={v}"));
         } else if let Some(o) = a.strip_prefix("-o") {
             self.output = Some(o.to_owned());
         } else if PRE_FLAGS.contains(&a) {
@@ -131,18 +158,19 @@ impl Scan {
         } else if PRE_WITH_VALUE.contains(&a) {
             self.note_dep_opt(a);
             self.pre.push(a.to_owned());
-            self.pre.push(it.next()?.clone());
+            self.pre.push(value()?.clone());
         } else if PRE_JOINED.iter().any(|p| a.len() > p.len() && a.starts_with(p)) {
             self.note_dep_opt(a);
             self.pre.push(a.to_owned());
         } else if OTHER_WITH_VALUE.contains(&a) {
-            self.option_with_value(a, it.next()?);
+            let v = value()?;
+            self.option_with_value(a, v);
         } else if a.starts_with('-') {
             self.option(a);
         } else {
             self.input(a, compiler)?;
         }
-        Some(())
+        Ok(())
     }
 
     /// An option with a separate value that both steps need.
@@ -166,12 +194,12 @@ impl Scan {
     }
 
     /// A source file; a second one makes the invocation local.
-    fn input(&mut self, a: &str, compiler: &str) -> Option<()> {
+    fn input(&mut self, a: &str, compiler: &str) -> Result<(), String> {
         if self.source.is_some() {
-            return None;
+            return Err("several source files in one command".into());
         }
         self.source = Some((a.to_owned(), lang_of(a, compiler)?));
-        Some(())
+        Ok(())
     }
 
     /// `-MD`/`-MMD` derive the dep file and target from `-o`, which the
@@ -194,20 +222,28 @@ impl Scan {
 /// Returns `None` when the invocation is not a single-source `-c` compile that
 /// can be distributed (linking, `-E`, response files, unknown sources, ...).
 pub fn analyze(compiler: &str, args: &[String]) -> Option<Plan> {
+    analyze_why(compiler, args).ok()
+}
+
+/// `analyze`, saying why not. Response files must be expanded already
+/// (`rsp::expand`); one left over could not be read.
+pub fn analyze_why(compiler: &str, args: &[String]) -> Result<Plan, Skip> {
+    let is_compile = args.iter().any(|a| a == "-c");
+    let why = |w: String| if is_compile { Skip::Why(w) } else { Skip::NotCompile };
     let mut scan = Scan::default();
     let mut it = args.iter();
     while let Some(arg) = it.next() {
-        scan.take(arg, &mut it, compiler)?;
+        scan.take(arg, &mut it, compiler).map_err(why)?;
     }
     if !scan.has_c {
-        return None;
+        return Err(Skip::NotCompile);
     }
-    let (source, lang) = scan.source.take()?;
+    let (source, lang) = scan.source.take().ok_or_else(|| why("no source file".into()))?;
     let output = scan.output.take().unwrap_or_else(|| default_object(&source));
     scan.spell_out_deps(&output);
     scan.pre.push("-E".into());
     scan.pre.push(source.clone());
-    Some(Plan {
+    Ok(Plan {
         lang,
         source,
         output,
@@ -330,5 +366,28 @@ mod tests {
         ] {
             assert_eq!(analyze("gcc", &v(args)), None, "{args:?}");
         }
+    }
+
+    #[test]
+    fn reasons_for_compiles_only() {
+        let why = |args: &[&str]| match analyze_why("gcc", &v(args)) {
+            Err(Skip::Why(w)) => w,
+            other => panic!("{args:?}: {other:?}"),
+        };
+        assert_eq!(why(&["-c", "@build/a.rsp"]), "response file build/a.rsp could not be read");
+        assert_eq!(why(&["-c", "a.c", "b.c"]), "several source files in one command");
+        assert_eq!(why(&["-c", "start.S"]), "start.S: only C and C++ sources compile remotely");
+        assert_eq!(why(&["-c", "a.c", "-o"]), "-o needs a value");
+        assert_eq!(why(&["-march=native", "-c", "a.c"]), "-march=native depends on the build machine");
+        assert_eq!(analyze_why("gcc", &v(&["a.o", "-o", "app"])), Err(Skip::NotCompile));
+        assert_eq!(analyze_why("gcc", &v(&["-E", "a.c"])), Err(Skip::NotCompile));
+    }
+
+    #[test]
+    fn specs_options_reach_both_steps() {
+        let p =
+            analyze("arm-none-eabi-gcc", &v(&["--specs=nano.specs", "--specs", "nosys.specs", "-c", "a.c"])).unwrap();
+        assert_eq!(p.remote_args, v(&["--specs=nano.specs", "-specs=nosys.specs"]));
+        assert_eq!(p.preprocess_args, v(&["--specs=nano.specs", "-specs=nosys.specs", "-E", "a.c"]));
     }
 }

@@ -1050,7 +1050,14 @@ mod tests {
     use corefarm_proto::Platform;
 
     fn info() -> HelperInfo {
-        HelperInfo { version: 4, platform: Platform::current(), sandbox: true, slots: 8, toolchains: Vec::new() }
+        HelperInfo {
+            version: 4,
+            platform: Platform::current(),
+            sandbox: true,
+            slots: 8,
+            toolchains: Vec::new(),
+            gcc_toolchains: Vec::new(),
+        }
     }
 
     fn status(slots: u32, load: f64) -> HelperStatus {

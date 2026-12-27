@@ -450,6 +450,7 @@ fn remote(ctx: &Ctx, plan: &Plan, pre: &mut Option<Vec<u8>>, out: &mut JobOut) -
         cwd: ctx.cwd.to_string_lossy().into_owned(),
         target: ctx.id.target.clone(),
         preprocessed,
+        toolchain: None,
     };
     write_frame(&mut sock, &StubMsg::Compile(job.clone()))?;
     let res = match read_frame(&mut sock)? {

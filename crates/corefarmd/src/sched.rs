@@ -9,10 +9,32 @@ use std::collections::HashMap;
 use std::sync::{Condvar, Mutex};
 use std::time::{Duration, Instant};
 
+use corefarm_proto::gcc::GccNeed;
 use corefarm_proto::msvc::{ToolchainKind, ToolchainNeed};
 use corefarm_proto::{Demand, HelperEntry, HelperInfo, Mode, Modes, Platform};
 
 pub const HELPER_DOWN_FOR: Duration = Duration::from_secs(30);
+
+/// The toolchain a compile job needs from a helper in compile mode.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum Need {
+    Msvc(ToolchainNeed),
+    Gcc(GccNeed),
+}
+
+impl Need {
+    /// Why no helper qualifies, for the initiator's log and summary.
+    fn missing(&self) -> String {
+        match self {
+            Need::Gcc(n) => format!("no helper has {}", n.describe()),
+            Need::Msvc(n) => match &n.cl_version {
+                Some(v) if !n.clang_cl => format!("no helper has cl.exe {v} for {}", n.target),
+                Some(v) => format!("no helper has cl.exe {v} or clang-cl for {}", n.target),
+                None => format!("no helper has clang-cl for {}", n.target),
+            },
+        }
+    }
+}
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Slot {
@@ -55,18 +77,20 @@ impl Helper {
         need.pick(&self.info.as_ref()?.toolchains)
     }
 
-    /// Like `mode_for`, but MSVC jobs also need a suitable toolchain.
-    fn mode_for_need(
-        &self,
-        modes: Modes,
-        need: Option<&ToolchainNeed>,
-        local: &Platform,
-        now: Instant,
-    ) -> Option<Mode> {
-        if need.is_some_and(|n| self.toolchain_for(n).is_none()) {
-            return None;
+    /// Like `mode_for`, but MSVC jobs also need a suitable toolchain, and
+    /// GCC jobs need one for compile mode (exec mode runs the initiator's).
+    fn mode_for_need(&self, modes: Modes, need: Option<&Need>, local: &Platform, now: Instant) -> Option<Mode> {
+        match need {
+            None => self.mode_for(modes, local, now),
+            Some(Need::Msvc(n)) => {
+                self.toolchain_for(n)?;
+                self.mode_for(modes, local, now)
+            }
+            Some(Need::Gcc(n)) => {
+                let has = self.info.as_ref().is_some_and(|i| n.pick(&i.gcc_toolchains).is_some());
+                self.mode_for(Modes { compile: modes.compile && has, ..modes }, local, now)
+            }
         }
-        self.mode_for(modes, local, now)
     }
 
     /// The mode this helper would run a job in, if any.
@@ -125,7 +149,7 @@ impl Scheduler {
     }
 
     /// `acquire` for a job that only helpers meeting `need` can compile.
-    pub fn acquire_with(&self, modes: Modes, need: Option<&ToolchainNeed>) -> Slot {
+    pub fn acquire_with(&self, modes: Modes, need: Option<&Need>) -> Slot {
         let mut st = self.state.lock().unwrap();
         st.waiting += 1;
         let slot = loop {
@@ -205,6 +229,19 @@ impl Scheduler {
         st.helpers[i].down_until = None;
         drop(st);
         self.cv.notify_all();
+    }
+
+    /// Why a job that runs locally could not go to any helper: some helper
+    /// would take it, but none has the toolchain it needs. `None` when that
+    /// is not the reason (no helpers, or a helper could take it).
+    pub fn missing_toolchain(&self, modes: Modes, need: Option<&Need>) -> Option<String> {
+        let need = need?;
+        let st = self.state.lock().unwrap();
+        let now = Instant::now();
+        let willing: Vec<&Helper> =
+            st.helpers.iter().filter(|h| h.mode_for(modes, &self.platform, now).is_some()).collect();
+        let capable = willing.iter().any(|h| h.mode_for_need(modes, Some(need), &self.platform, now).is_some());
+        (!willing.is_empty() && !capable).then(|| need.missing())
     }
 
     /// The MSVC toolchain helper `i` offers for `need`.
@@ -340,13 +377,14 @@ impl Drop for SlotGuard<'_> {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use corefarm_proto::gcc::GccToolchain;
 
     fn linux() -> Platform {
         Platform { os: "linux".into(), arch: "x86_64".into() }
     }
 
     fn info(sandbox: bool, platform: Platform) -> HelperInfo {
-        HelperInfo { version: 2, platform, sandbox, slots: 2, toolchains: Vec::new() }
+        HelperInfo { version: 2, platform, sandbox, slots: 2, toolchains: Vec::new(), gcc_toolchains: Vec::new() }
     }
 
     fn helper(slots: usize, i: Option<HelperInfo>) -> Helper {
@@ -490,12 +528,55 @@ mod tests {
             cl_version: Some("19.38.33135".into()),
             clang_cl: true,
         };
-        assert_eq!(s.acquire_with(COMPILE_ONLY, Some(&need)), Slot::Remote(1, Mode::Compile));
+        assert_eq!(s.acquire_with(COMPILE_ONLY, Some(&Need::Msvc(need.clone()))), Slot::Remote(1, Mode::Compile));
         assert_eq!(s.helper_toolchain(1, &need), Some(ToolchainKind::ClangCl));
         assert_eq!(s.helper_toolchain(0, &need), None);
         // No helper has a matching cl.exe: run locally instead of waiting.
         let strict = ToolchainNeed { clang_cl: false, ..need };
+        let strict = Need::Msvc(strict);
         assert_eq!(s.acquire_with(COMPILE_ONLY, Some(&strict)), Slot::Unmetered, "nobody has cl.exe");
+        let why = s.missing_toolchain(COMPILE_ONLY, Some(&strict));
+        assert_eq!(why.as_deref(), Some("no helper has cl.exe 19.38.33135 for x86_64-pc-windows-msvc19.38.33135"));
+    }
+
+    fn arm_gcc(banner: &str) -> GccToolchain {
+        GccToolchain {
+            target: "arm-none-eabi".into(),
+            version: "12.2.0".into(),
+            banner: banner.into(),
+            fingerprint: "f".into(),
+            cxx: true,
+            drivers: vec!["arm-none-eabi-gcc".into()],
+        }
+    }
+
+    #[test]
+    fn gcc_compile_jobs_need_a_matching_toolchain() {
+        let mut sdk10 = info(false, linux());
+        sdk10.gcc_toolchains = vec![arm_gcc("(SDK 1.0) 12.2.0")];
+        let s = Scheduler::new(0, vec![helper(1, Some(info(false, linux()))), helper(1, Some(sdk10))], linux());
+        let need = |banner: &str| {
+            Need::Gcc(GccNeed { fingerprint: None, ..GccNeed::new("arm-none-eabi-gcc", &arm_gcc(banner), false) })
+        };
+        let v10 = need("(SDK 1.0) 12.2.0");
+        assert_eq!(s.missing_toolchain(COMPILE_ONLY, Some(&v10)), None);
+        assert_eq!(s.acquire_with(COMPILE_ONLY, Some(&v10)), Slot::Remote(1, Mode::Compile));
+        let v11 = need("(SDK 1.1) 12.2.0");
+        assert_eq!(s.acquire_with(COMPILE_ONLY, Some(&v11)), Slot::Unmetered, "nobody has SDK 1.1");
+        let why = s.missing_toolchain(COMPILE_ONLY, Some(&v11));
+        assert_eq!(why.as_deref(), Some("no helper has arm-none-eabi-gcc 12.2.0 for arm-none-eabi"));
+        assert_eq!(s.missing_toolchain(COMPILE_ONLY, None), None);
+    }
+
+    #[test]
+    fn gcc_jobs_need_no_toolchain_in_exec_mode() {
+        let s = Scheduler::new(0, vec![helper(1, Some(info(true, linux())))], linux());
+        let need = Need::Gcc(GccNeed::new("gcc", &arm_gcc("x"), false));
+        assert_eq!(s.acquire_with(BOTH, Some(&need)), Slot::Remote(0, Mode::Exec));
+        assert_eq!(s.missing_toolchain(BOTH, Some(&need)), None);
+        // No helper at all: nothing to blame on toolchains.
+        let empty = Scheduler::new(0, vec![], linux());
+        assert_eq!(empty.missing_toolchain(COMPILE_ONLY, Some(&need)), None);
     }
 
     #[test]
