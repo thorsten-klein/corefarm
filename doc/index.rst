@@ -16,9 +16,10 @@ friends still decide *what* to build and in which order. corefarm only changes
 Highlights
 ----------
 
-No config files
+No configuration needed
    Start a helper, start the daemon, build. Nothing to declare and nothing to
-   keep in sync with your build.
+   keep in sync with your build. A :doc:`configuration file
+   <configuration/config-file>` is there if you want one.
 
 Local first
    Your own cores fill up first; helpers take the overflow.
@@ -35,9 +36,18 @@ Cross-platform
    Linux, macOS and Windows binaries all speak the same protocol. Any helper
    with clang can compile for any initiator's target.
 
+One place to steer the farm
+   An optional :doc:`coordinator <configuration/corefarm-coordinator>` finds
+   helpers for you, shows builds in a web UI, and lets you change donated
+   cores, schedules and limits at runtime.
+
+Result cache
+   Identical compiles are answered from a local :doc:`cache <cache>` with
+   ccache-style keys.
+
 .. note::
 
-   corefarm is a preview (milestone M3). Exec mode, interception and the
+   corefarm is a preview (milestone M4). Exec mode, interception and the
    sandbox are Linux only; macOS and Windows use compile mode. See
    :doc:`roadmap`.
 
@@ -48,6 +58,7 @@ Cross-platform
    getting-started
    concepts
    installation
+   cache
    security
 
 .. toctree::
@@ -57,6 +68,8 @@ Cross-platform
    configuration/corefarm
    configuration/corefarmd
    configuration/corefarm-helper
+   configuration/corefarm-coordinator
+   configuration/config-file
    configuration/environment
    configuration/services
 

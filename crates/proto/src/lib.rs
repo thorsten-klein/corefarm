@@ -27,11 +27,16 @@ use std::process::ExitStatus;
 use anyhow::{Context, Result, bail};
 use serde::{Deserialize, Serialize, de::DeserializeOwned};
 
+pub mod config;
 #[cfg(feature = "tls")]
 pub mod tls;
 
+/// Prefix of a helper's rejection while it doesn't take jobs (schedule, load,
+/// disabled), so initiators skip it for a while instead of retrying each job.
+pub const PAUSED_PREFIX: &str = "paused: ";
+
 /// Bumped on any incompatible change to the helper protocol.
-pub const PROTOCOL_VERSION: u32 = 2;
+pub const PROTOCOL_VERSION: u32 = 3;
 
 /// Upper bound for a single frame. Protects against garbage length headers.
 const MAX_FRAME: usize = 1 << 30;
@@ -138,7 +143,7 @@ impl Platform {
 }
 
 /// Helper capabilities, the answer to `HelperRequest::Hello`.
-#[derive(Serialize, Deserialize, Debug, Clone)]
+#[derive(Serialize, Deserialize, Debug, Clone, PartialEq, Eq)]
 pub struct HelperInfo {
     pub version: u32,
     pub platform: Platform,
@@ -204,7 +209,7 @@ pub struct Meta {
 }
 
 /// File content, zstd-compressed when that saves space.
-#[derive(Serialize, Deserialize, Debug, Clone)]
+#[derive(Serialize, Deserialize, Debug, Clone, PartialEq, Eq)]
 pub struct Blob {
     pub raw_len: u64,
     pub compressed: bool,
@@ -303,9 +308,16 @@ pub enum ExecEvent {
 /// Messages from `corefarm` to `corefarmd`.
 #[derive(Serialize, Deserialize, Debug)]
 pub enum StubMsg {
-    Acquire { label: String, modes: Modes },
+    Acquire {
+        label: String,
+        modes: Modes,
+    },
     Compile(CompileJob),
     Exec(ExecJob),
+    /// Sent instead of `Acquire` after a result cache hit, for logs and stats.
+    CacheHit {
+        label: String,
+    },
 }
 
 /// Messages from `corefarmd` to `corefarm`.
@@ -334,6 +346,98 @@ pub enum HelperReply {
     /// The helper refused or could not run the job; the initiator should compile locally.
     Rejected(String),
     Hello(HelperInfo),
+}
+
+// ---------------------------------------------------------------------------
+// Coordinator protocol
+// ---------------------------------------------------------------------------
+
+/// How a job ended, as reported to the coordinator.
+#[derive(Serialize, Deserialize, Debug, Clone, PartialEq)]
+pub enum JobOutcome {
+    Local,
+    Remote { helper: String, mode: Mode },
+    Cached,
+    Fallback(String),
+}
+
+/// One finished job, reported by `corefarmd` to the coordinator.
+#[derive(Serialize, Deserialize, Debug, Clone, PartialEq)]
+pub struct JobRecord {
+    pub label: String,
+    pub outcome: JobOutcome,
+    pub millis: u64,
+    /// File content served to the helper (exec mode).
+    pub served_bytes: u64,
+    /// Seconds since the Unix epoch, when the job finished.
+    pub finished: u64,
+}
+
+/// What a helper reports about itself every few seconds.
+#[derive(Serialize, Deserialize, Debug, Clone, PartialEq)]
+pub struct HelperStatus {
+    /// Jobs running right now.
+    pub running: u32,
+    /// Slots the helper currently offers (after coordinator settings).
+    pub slots: u32,
+    /// Load average per CPU, not counting the helper's own jobs.
+    pub load: f64,
+    /// Available memory, when the platform reports it.
+    pub free_mem_mb: Option<u64>,
+    /// Whether the helper takes new jobs (schedule, load, enabled).
+    pub accepting: bool,
+    /// Why not, when it doesn't.
+    pub paused_reason: Option<String>,
+}
+
+/// A helper as listed to initiators.
+#[derive(Serialize, Deserialize, Debug, Clone, PartialEq)]
+pub struct HelperEntry {
+    pub name: String,
+    pub addr: String,
+    pub slots: u32,
+    pub info: HelperInfo,
+}
+
+/// Requests to the coordinator. A connection starts with a `*Hello`.
+#[derive(Serialize, Deserialize, Debug)]
+pub enum CoordRequest {
+    /// From a helper. `port` is where it listens; the coordinator combines it
+    /// with the connection's source address unless `advertise` is set.
+    HelperHello {
+        version: u32,
+        name: String,
+        port: u16,
+        advertise: Option<String>,
+        info: HelperInfo,
+    },
+    HelperStatus(HelperStatus),
+    /// From an initiator's `corefarmd`.
+    DaemonHello {
+        version: u32,
+        name: String,
+    },
+    /// Asks for the current helper list, delivering finished jobs.
+    DaemonPoll {
+        reports: Vec<JobRecord>,
+    },
+}
+
+/// Replies from the coordinator.
+#[derive(Serialize, Deserialize, Debug)]
+pub enum CoordReply {
+    Welcome,
+    Rejected(String),
+    /// Reply to `HelperStatus`: what the helper should offer.
+    HelperSettings {
+        enabled: bool,
+        slots: Option<u32>,
+    },
+    /// Reply to `DaemonPoll`.
+    Helpers {
+        helpers: Vec<HelperEntry>,
+        max_remote: Option<u32>,
+    },
 }
 
 /// A byte stream to a helper or daemon: plain TCP or TLS.
@@ -384,11 +488,14 @@ pub mod ipc {
         LocalListener::bind(endpoint)
     }
 
-    /// `$COREFARM_SOCKET` if set. Otherwise, on unix `$XDG_RUNTIME_DIR/corefarm.sock`
+    /// `$COREFARM_SOCKET` if set, else `[daemon] socket` from the config file. Otherwise, on unix `$XDG_RUNTIME_DIR/corefarm.sock`
     /// (a per-user 0700 directory) or `/tmp/corefarm-<uid>.sock`; on Windows
     /// `127.0.0.1:7799`.
     pub fn default_endpoint() -> String {
         if let Some(p) = std::env::var("COREFARM_SOCKET").ok().filter(|p| !p.is_empty()) {
+            return p;
+        }
+        if let Some(p) = crate::config::Config::load().daemon.socket.filter(|p| !p.is_empty()) {
             return p;
         }
         default_platform_endpoint()

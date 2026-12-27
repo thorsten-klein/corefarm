@@ -10,7 +10,7 @@ def run(argv, **kw):
 
 
 def test_versions_and_help(bin_dir):
-    for name in ("corefarm", "corefarmd", "corefarm-helper"):
+    for name in ("corefarm", "corefarmd", "corefarm-helper", "corefarm-coordinator"):
         r = run([binary(bin_dir, name), "--version"])
         assert r.returncode == 0, r.stderr
         assert r.stdout.startswith(name), r.stdout

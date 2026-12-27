@@ -25,6 +25,10 @@ Components
      - helper
      - Runs jobs: sandboxed (exec mode) or as plain compiles in a scratch
        directory (compile mode).
+   * - ``corefarm-coordinator``
+     - any one machine (optional)
+     - Knows all helpers and tells initiators which ones to use. Web UI for
+       runtime settings and a build monitor. Jobs don't pass through it.
 
 The *initiator* is the machine where the build runs. A machine can be both an
 initiator and a helper.
@@ -32,18 +36,20 @@ initiator and a helper.
 Lifecycle of a job
 ------------------
 
-1. The build tool starts a compiler. With ``corefarm run`` an ``LD_PRELOAD``
+#. The build tool starts a compiler. With ``corefarm run`` an ``LD_PRELOAD``
    library turns ``gcc -c a.c -o a.o`` into ``corefarm gcc -c a.c -o a.o``;
    with the wrapper, your build files already say so.
-2. ``corefarm`` decides whether the job *can* be distributed (a compile with
+#. ``corefarm`` decides whether the job *can* be distributed (a compile with
    ``-c`` or ``-S``, or a program listed with ``--exec``) and which modes are
    possible. Anything else, such as linking, runs locally right away.
-3. ``corefarm`` asks ``corefarmd`` for a slot. ``corefarmd`` answers with a
+#. With the :doc:`result cache <cache>` enabled, ``corefarm`` looks the
+   compile up there. A hit writes the stored object file and is done.
+#. ``corefarm`` asks ``corefarmd`` for a slot. ``corefarmd`` answers with a
    free local slot, or a helper slot and the mode to use, or makes the job
    wait until a slot frees up.
-4. The job runs. The result (exit code, stdout, stderr, written files) is
+#. The job runs. The result (exit code, stdout, stderr, written files) is
    applied on the initiator exactly as if the job had run locally.
-5. If anything goes wrong on the way, ``corefarmd`` answers *fallback* and
+#. If anything goes wrong on the way, ``corefarmd`` answers *fallback* and
    ``corefarm`` runs the job locally.
 
 Exec mode (Linux)
@@ -115,7 +121,8 @@ These run locally in compile mode: linking and anything without ``-c``,
 Choosing a mode
 ---------------
 
-``corefarmd`` probes every helper at startup and periodically afterwards. Each
+``corefarmd`` probes every helper at startup and periodically afterwards
+(helpers from a coordinator are described by the coordinator instead). Each
 helper reports its platform, slot count and whether it can sandbox. For each
 job:
 
@@ -132,10 +139,17 @@ Scheduling
 * **Local first.** ``--local-slots`` jobs run on your machine before any job
   goes to a helper. ``--local-slots 0`` sends everything to helpers.
 * **Then helpers** with free slots, preferring the one with the most free slots.
+  Helpers come from ``--helper`` options, from a
+  :doc:`coordinator <configuration/corefarm-coordinator>`, or both.
 * **Wait** when all slots are busy. Make's ``-j`` should roughly match the sum
   of all slots.
 * **Unreachable helpers** are skipped for 30 seconds and re-probed in the
   background.
+* **Paused helpers** (outside their ``--schedule``, above ``--max-load``,
+  disabled in the coordinator) reject new jobs; those jobs run locally, and
+  the helper is skipped for 30 seconds. A coordinator stops offering them.
+* **Limits per initiator.** A coordinator can cap how many helper slots one
+  initiator uses at once, and keep busy or low-memory helpers out of the pool.
 * **No helper at all?** If no local slots are configured and no capable helper
   is reachable, jobs run locally anyway instead of waiting forever.
 
@@ -146,7 +160,8 @@ corefarm prefers a correct local build over a fast broken one. A job falls
 back to local execution when:
 
 * ``corefarmd`` isn't running (silent, unless ``COREFARM_VERBOSE`` is set),
-* the helper is unreachable, rejects the job or times out (``--timeout``),
+* the helper is unreachable, rejects the job (for example because it paused)
+  or times out (``--timeout``),
 * the job used an existing file that isn't exported, or wrote outside the
   project (exec mode),
 * an argument points into a directory that is private to the sandbox, such as

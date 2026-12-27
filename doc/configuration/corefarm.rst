@@ -2,7 +2,8 @@ corefarm
 ========
 
 The client. It has two forms: a **wrapper** around one program, and ``run``,
-which intercepts programs in a whole build.
+which intercepts programs in a whole build. ``corefarm cache`` inspects the
+result cache.
 
 Wrapper
 -------
@@ -29,6 +30,10 @@ What can be distributed:
 
 Everything else, such as linking, runs locally without asking the daemon.
 If ``corefarmd`` isn't running, everything runs locally.
+
+With the :doc:`result cache <../cache>` enabled, compiles are looked up in
+the cache first; a hit writes the stored object file and doesn't ask the
+daemon for a slot.
 
 ``run`` (Linux)
 ---------------
@@ -80,6 +85,28 @@ Limits:
 * Interception happens inside the build tool's processes. Programs started
   with a cleared environment (``env -i``) are not intercepted.
 
+``cache``
+---------
+
+.. code-block:: text
+
+   corefarm cache [stats|clear]
+
+Shows (``stats``, the default) or empties (``clear``) the
+:doc:`result cache <../cache>`:
+
+.. code-block:: console
+
+   $ corefarm cache stats
+   directory: /home/me/.cache/corefarm/results
+   enabled:   yes
+   entries:   1834
+   size:      412.7 MiB of 5120 MiB
+   $ corefarm cache clear
+   cleared /home/me/.cache/corefarm/results
+
+Both work while the cache is switched off, on the directory it would use.
+
 Options
 -------
 
@@ -100,4 +127,11 @@ See :doc:`environment`. The important ones:
 
 * :envvar:`COREFARM_SOCKET`: where ``corefarmd`` listens,
 * :envvar:`COREFARM_VERBOSE`: explain why jobs run locally,
-* :envvar:`COREFARM_EXEC`, :envvar:`COREFARM_NO_EXEC`: control exec mode.
+* :envvar:`COREFARM_EXEC`, :envvar:`COREFARM_NO_EXEC`: control exec mode,
+* :envvar:`COREFARM_CACHE`, :envvar:`COREFARM_CACHE_DIR`,
+  :envvar:`COREFARM_CACHE_SIZE`: the result cache.
+
+``corefarm`` reads the ``[cache]`` section and ``[daemon] socket`` of the
+:doc:`configuration file <config-file>`, and ignores the file if it is
+broken, so it never breaks a build. If ``corefarmd`` runs with a
+``--socket`` option instead, set :envvar:`COREFARM_SOCKET` for your builds.

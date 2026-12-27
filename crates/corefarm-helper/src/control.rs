@@ -1,0 +1,433 @@
+//! Runtime control of what a helper offers: slot count, schedule windows,
+//! auto-yield under local load, and settings pushed by a coordinator.
+
+use std::net::{TcpStream, ToSocketAddrs};
+use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::{Arc, Condvar, Mutex};
+use std::thread;
+use std::time::Duration;
+
+use anyhow::{Context, Result, bail};
+use corefarm_proto::{
+    Conn, CoordReply, CoordRequest, HelperInfo, HelperStatus, PROTOCOL_VERSION, read_frame, write_frame,
+};
+
+/// How often the helper re-evaluates its state and reports to the coordinator.
+pub const TICK: Duration = Duration::from_secs(2);
+
+// ---------------------------------------------------------------------------
+// Slots
+// ---------------------------------------------------------------------------
+
+struct SlotState {
+    total: usize,
+    running: usize,
+}
+
+/// A counting semaphore whose size can change while jobs run.
+pub struct Slots {
+    state: Mutex<SlotState>,
+    cv: Condvar,
+}
+
+pub struct SlotGuard<'a>(&'a Slots);
+
+impl Slots {
+    pub fn new(total: usize) -> Slots {
+        Slots { state: Mutex::new(SlotState { total, running: 0 }), cv: Condvar::new() }
+    }
+
+    pub fn acquire(&self) -> SlotGuard<'_> {
+        let mut st = self.state.lock().unwrap();
+        while st.running >= st.total {
+            st = self.cv.wait(st).unwrap();
+        }
+        st.running += 1;
+        SlotGuard(self)
+    }
+
+    /// Changes the number of slots. Running jobs above a lower limit finish;
+    /// no new ones start until the count is below it.
+    pub fn set_total(&self, total: usize) {
+        self.state.lock().unwrap().total = total;
+        self.cv.notify_all();
+    }
+
+    pub fn total(&self) -> usize {
+        self.state.lock().unwrap().total
+    }
+
+    pub fn running(&self) -> usize {
+        self.state.lock().unwrap().running
+    }
+}
+
+impl Drop for SlotGuard<'_> {
+    fn drop(&mut self) {
+        self.0.state.lock().unwrap().running -= 1;
+        self.0.cv.notify_all();
+    }
+}
+
+// ---------------------------------------------------------------------------
+// Schedule
+// ---------------------------------------------------------------------------
+
+/// A daily time window in minutes since midnight; `start > end` wraps
+/// around midnight (`18:00-08:00`).
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub struct Window {
+    start: u32,
+    end: u32,
+}
+
+impl Window {
+    pub fn parse(s: &str) -> Result<Window> {
+        let (a, b) = s.split_once('-').with_context(|| format!("schedule {s:?}: expected HH:MM-HH:MM"))?;
+        let minutes = |t: &str| -> Result<u32> {
+            let (h, m) = t.trim().split_once(':').with_context(|| format!("schedule {s:?}: bad time {t:?}"))?;
+            let (h, m): (u32, u32) = (h.parse()?, m.parse()?);
+            if h > 24 || m > 59 || (h == 24 && m > 0) {
+                bail!("schedule {s:?}: bad time {t:?}");
+            }
+            Ok(h * 60 + m)
+        };
+        Ok(Window { start: minutes(a)?, end: minutes(b)? })
+    }
+
+    pub fn contains(&self, minute: u32) -> bool {
+        if self.start <= self.end {
+            (self.start..self.end).contains(&minute)
+        } else {
+            minute >= self.start || minute < self.end
+        }
+    }
+}
+
+/// Minutes since local midnight.
+#[cfg(unix)]
+fn local_minute() -> u32 {
+    // SAFETY: localtime_r writes only into `tm`.
+    unsafe {
+        let now = libc::time(std::ptr::null_mut());
+        let mut tm: libc::tm = std::mem::zeroed();
+        libc::localtime_r(&now, &mut tm);
+        (tm.tm_hour * 60 + tm.tm_min) as u32
+    }
+}
+
+/// Minutes since midnight, UTC (no time zone support on this platform yet).
+#[cfg(not(unix))]
+fn local_minute() -> u32 {
+    let secs = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map(|d| d.as_secs()).unwrap_or(0);
+    ((secs / 60) % (24 * 60)) as u32
+}
+
+// ---------------------------------------------------------------------------
+// Machine state
+// ---------------------------------------------------------------------------
+
+fn cpus() -> f64 {
+    thread::available_parallelism().map(std::num::NonZero::get).unwrap_or(1) as f64
+}
+
+/// One-minute load average per CPU, if the platform reports it.
+#[cfg(unix)]
+fn load_per_cpu() -> Option<f64> {
+    let mut avg = [0f64; 3];
+    // SAFETY: writes at most 1 value into `avg`.
+    let n = unsafe { libc::getloadavg(avg.as_mut_ptr(), 1) };
+    (n == 1).then(|| avg[0] / cpus())
+}
+
+#[cfg(not(unix))]
+fn load_per_cpu() -> Option<f64> {
+    None
+}
+
+/// Available memory in MB (Linux).
+fn free_mem_mb() -> Option<u64> {
+    let text = std::fs::read_to_string("/proc/meminfo").ok()?;
+    let line = text.lines().find(|l| l.starts_with("MemAvailable:"))?;
+    let kb: u64 = line.split_whitespace().nth(1)?.parse().ok()?;
+    Some(kb / 1024)
+}
+
+pub fn host_name() -> String {
+    #[cfg(unix)]
+    {
+        let mut buf = [0u8; 256];
+        // SAFETY: gethostname writes at most buf.len() bytes.
+        if unsafe { libc::gethostname(buf.as_mut_ptr().cast(), buf.len()) } == 0 {
+            let end = buf.iter().position(|&b| b == 0).unwrap_or(buf.len());
+            if let Ok(s) = std::str::from_utf8(&buf[..end]) {
+                if !s.is_empty() {
+                    return s.to_owned();
+                }
+            }
+        }
+    }
+    std::env::var("COMPUTERNAME").or_else(|_| std::env::var("HOSTNAME")).unwrap_or_else(|_| "helper".into())
+}
+
+// ---------------------------------------------------------------------------
+// Control
+// ---------------------------------------------------------------------------
+
+/// Local policy from the command line or config file.
+#[derive(Debug, Clone, Default)]
+pub struct Policy {
+    pub slots: usize,
+    pub schedule: Vec<Window>,
+    pub max_load: Option<f64>,
+}
+
+/// Settings pushed by the coordinator.
+#[derive(Debug, Clone, Copy, PartialEq)]
+struct Remote {
+    enabled: bool,
+    slots: Option<u32>,
+}
+
+pub struct Control {
+    pub slots: Slots,
+    policy: Policy,
+    remote: Mutex<Remote>,
+    accepting: AtomicBool,
+    reason: Mutex<Option<String>>,
+}
+
+/// Decides whether to take jobs, given the policy and current readings.
+/// `load` excludes the helper's own jobs.
+pub fn decide(policy: &Policy, enabled: bool, minute: u32, load: Option<f64>) -> Result<(), String> {
+    if !enabled {
+        return Err("disabled in the coordinator".into());
+    }
+    if !policy.schedule.is_empty() && !policy.schedule.iter().any(|w| w.contains(minute)) {
+        return Err("outside the schedule".into());
+    }
+    if let (Some(max), Some(load)) = (policy.max_load, load) {
+        if load > max {
+            return Err(format!("machine busy (load {load:.2} per CPU > {max})"));
+        }
+    }
+    Ok(())
+}
+
+impl Control {
+    pub fn new(policy: Policy) -> Arc<Control> {
+        Arc::new(Control {
+            slots: Slots::new(policy.slots),
+            policy,
+            remote: Mutex::new(Remote { enabled: true, slots: None }),
+            accepting: AtomicBool::new(true),
+            reason: Mutex::new(None),
+        })
+    }
+
+    /// `Err(reason)` while the helper doesn't take new jobs.
+    pub fn check(&self) -> Result<(), String> {
+        if self.accepting.load(Ordering::Relaxed) {
+            Ok(())
+        } else {
+            Err(self.reason.lock().unwrap().clone().unwrap_or_else(|| "paused".into()))
+        }
+    }
+
+    fn own_load(&self) -> f64 {
+        self.slots.running() as f64 / cpus()
+    }
+
+    /// Re-evaluates schedule, load and coordinator settings.
+    pub fn tick(&self) -> HelperStatus {
+        let remote = *self.remote.lock().unwrap();
+        let slots = remote.slots.map(|n| n as usize).unwrap_or(self.policy.slots);
+        if self.slots.total() != slots {
+            self.slots.set_total(slots);
+        }
+        let load = load_per_cpu().map(|l| (l - self.own_load()).max(0.0));
+        let verdict = decide(&self.policy, remote.enabled && slots > 0, local_minute(), load);
+        let was = self.accepting.swap(verdict.is_ok(), Ordering::Relaxed);
+        let reason = verdict.err();
+        if was != reason.is_none() {
+            match &reason {
+                Some(r) => eprintln!("[corefarm-helper] paused: {r}"),
+                None => eprintln!("[corefarm-helper] accepting jobs again"),
+            }
+        }
+        *self.reason.lock().unwrap() = reason.clone();
+        HelperStatus {
+            running: self.slots.running() as u32,
+            slots: slots as u32,
+            load: load.unwrap_or(0.0),
+            free_mem_mb: free_mem_mb(),
+            accepting: reason.is_none(),
+            paused_reason: reason,
+        }
+    }
+
+    fn apply(&self, enabled: bool, slots: Option<u32>) {
+        let new = Remote { enabled, slots };
+        let mut r = self.remote.lock().unwrap();
+        if *r != new {
+            eprintln!(
+                "[corefarm-helper] coordinator: {}, slots: {}",
+                if enabled { "enabled" } else { "disabled" },
+                slots.map(|n| n.to_string()).unwrap_or_else(|| format!("{} (own setting)", self.policy.slots))
+            );
+            *r = new;
+        }
+    }
+}
+
+/// Re-evaluates the state every [`TICK`] (when there is no coordinator).
+pub fn spawn_monitor(control: Arc<Control>) {
+    thread::spawn(move || {
+        loop {
+            control.tick();
+            thread::sleep(TICK);
+        }
+    });
+}
+
+/// How to reach and register with the coordinator.
+pub struct CoordinatorLink {
+    pub addr: String,
+    pub name: String,
+    pub port: u16,
+    pub advertise: Option<String>,
+    pub info: HelperInfo,
+    pub tls: Option<Arc<rustls::ClientConfig>>,
+}
+
+/// Keeps a connection to the coordinator, reporting status every [`TICK`]
+/// and applying the settings it sends back. Reconnects on errors.
+pub fn spawn_coordinator(control: Arc<Control>, link: CoordinatorLink) {
+    thread::spawn(move || {
+        let mut logged = false;
+        loop {
+            match session(&control, &link, &mut logged) {
+                Ok(()) => {}
+                Err(e) => {
+                    if !logged {
+                        eprintln!("[corefarm-helper] coordinator {}: {e:#}", link.addr);
+                        logged = true;
+                    }
+                    control.tick();
+                }
+            }
+            thread::sleep(Duration::from_secs(5));
+        }
+    });
+}
+
+fn connect(addr: &str, tls: &Option<Arc<rustls::ClientConfig>>) -> Result<Box<dyn Conn>> {
+    let sa = addr.to_socket_addrs()?.next().with_context(|| format!("cannot resolve {addr}"))?;
+    let s = TcpStream::connect_timeout(&sa, Duration::from_secs(5))?;
+    s.set_nodelay(true)?;
+    s.set_read_timeout(Some(Duration::from_secs(30)))?;
+    Ok(match tls {
+        Some(cfg) => Box::new(corefarm_proto::tls::connect(cfg, s)?),
+        None => Box::new(s),
+    })
+}
+
+fn session(control: &Control, link: &CoordinatorLink, logged: &mut bool) -> Result<()> {
+    let mut c = connect(&link.addr, &link.tls)?;
+    write_frame(
+        &mut c,
+        &CoordRequest::HelperHello {
+            version: PROTOCOL_VERSION,
+            name: link.name.clone(),
+            port: link.port,
+            advertise: link.advertise.clone(),
+            info: link.info.clone(),
+        },
+    )?;
+    match read_frame(&mut c)? {
+        CoordReply::Welcome => {}
+        CoordReply::Rejected(why) => bail!("rejected: {why}"),
+        other => bail!("unexpected reply {other:?}"),
+    }
+    eprintln!("[corefarm-helper] registered with coordinator {} as {}", link.addr, link.name);
+    *logged = false;
+    loop {
+        write_frame(&mut c, &CoordRequest::HelperStatus(control.tick()))?;
+        match read_frame(&mut c)? {
+            CoordReply::HelperSettings { enabled, slots } => {
+                control.apply(enabled, slots);
+                control.tick();
+            }
+            other => bail!("unexpected reply {other:?}"),
+        }
+        thread::sleep(TICK);
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn windows() {
+        let night = Window::parse("18:00-08:00").unwrap();
+        assert!(night.contains(23 * 60));
+        assert!(night.contains(7 * 60 + 59));
+        assert!(!night.contains(8 * 60));
+        assert!(!night.contains(12 * 60));
+        let day = Window::parse("09:30-17:00").unwrap();
+        assert!(day.contains(9 * 60 + 30));
+        assert!(!day.contains(17 * 60));
+        assert!(Window::parse("25:00-01:00").is_err());
+        assert!(Window::parse("0900-1000").is_err());
+        assert!(Window::parse("00:00-24:00").unwrap().contains(23 * 60 + 59));
+    }
+
+    #[test]
+    fn decisions() {
+        let p = Policy { slots: 4, schedule: vec![Window::parse("18:00-08:00").unwrap()], max_load: Some(0.5) };
+        assert!(decide(&p, true, 20 * 60, Some(0.1)).is_ok());
+        assert!(decide(&p, true, 12 * 60, Some(0.1)).unwrap_err().contains("schedule"));
+        assert!(decide(&p, true, 20 * 60, Some(0.9)).unwrap_err().contains("busy"));
+        assert!(decide(&p, false, 20 * 60, Some(0.1)).unwrap_err().contains("disabled"));
+        // Unknown load never blocks.
+        assert!(decide(&p, true, 20 * 60, None).is_ok());
+        assert!(decide(&Policy::default(), true, 0, Some(5.0)).is_ok());
+    }
+
+    #[test]
+    fn slots_resize_while_busy() {
+        let s = Arc::new(Slots::new(1));
+        let g = s.acquire();
+        s.set_total(2);
+        let g2 = s.acquire();
+        assert_eq!(s.running(), 2);
+        s.set_total(1);
+        drop(g);
+        // Still at the new limit: a third acquire would block.
+        assert_eq!(s.running(), 1);
+        let s2 = Arc::clone(&s);
+        let t = thread::spawn(move || {
+            let _g = s2.acquire();
+        });
+        thread::sleep(Duration::from_millis(50));
+        assert!(!t.is_finished());
+        drop(g2);
+        t.join().unwrap();
+    }
+
+    #[test]
+    fn coordinator_settings_apply() {
+        let c = Control::new(Policy { slots: 4, ..Policy::default() });
+        assert_eq!(c.tick().slots, 4);
+        c.apply(true, Some(2));
+        assert_eq!(c.tick().slots, 2);
+        assert_eq!(c.slots.total(), 2);
+        c.apply(false, None);
+        let st = c.tick();
+        assert!(!st.accepting);
+        assert!(c.check().unwrap_err().contains("disabled"));
+        c.apply(true, Some(0));
+        assert!(!c.tick().accepting, "zero slots means paused");
+    }
+}

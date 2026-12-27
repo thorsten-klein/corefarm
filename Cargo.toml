@@ -5,6 +5,7 @@ members = [
     "crates/corefarmd",
     "crates/corefarm-helper",
     "crates/corefarm",
+    "crates/coordinator",
 ]
 
 [workspace.package]

@@ -16,8 +16,8 @@ protected and what isn't.
 Mutual TLS
 ----------
 
-With TLS, helpers and initiators authenticate each other with certificates
-issued by your own *farm CA*, and all traffic is encrypted.
+With TLS, helpers, initiators and the coordinator authenticate each other
+with certificates issued by your own *farm CA*, and all traffic is encrypted.
 
 1. Create the CA and certificates once, on any machine:
 
@@ -42,6 +42,8 @@ issued by your own *farm CA*, and all traffic is encrypted.
         - ``ca.pem``, ``helper.pem``, ``helper.key``
       * - initiators
         - ``ca.pem``, ``initiator.pem``, ``initiator.key``
+      * - coordinator
+        - ``ca.pem``, ``helper.pem``, ``helper.key``
 
 3. Start everything with ``--tls DIR``:
 
@@ -49,6 +51,7 @@ issued by your own *farm CA*, and all traffic is encrypted.
 
       $ corefarm-helper --listen 0.0.0.0:7700 --tls /etc/corefarm/tls
       $ corefarmd --helper buildbox1:7700=16 --tls ~/.config/corefarm/tls
+      $ corefarm-coordinator --tls /etc/corefarm/tls     # if you use one
 
 A helper started with ``--tls`` only accepts TLS connections whose client
 certificate was issued by the same CA. A daemon started with ``--tls`` only
@@ -57,6 +60,30 @@ talks to helpers presenting a certificate from that CA. A daemon without
 
 Certificates are tied to the CA, not to host names, so the same
 ``helper.pem`` works on every helper.
+
+The coordinator works the same way: with ``--tls`` it presents the helper
+certificate and only accepts helpers and initiators with a certificate from
+the farm CA. Helpers and daemons use their own ``--tls`` directory for the
+coordinator connection too, so either the whole farm uses TLS or none of it.
+
+.. _regenerate-certs:
+
+Certificates from before M4
+~~~~~~~~~~~~~~~~~~~~~~~~~~~
+
+Helpers now also act as TLS *clients* when they connect to a coordinator, so
+the helper certificate must allow client authentication. Certificates made
+by ``corefarmd gen-certs`` before milestone M4 only allow server use: helpers
+with such a certificate fail to register with a TLS coordinator. They still
+work with static ``--helper`` lists.
+
+Create a new set in a new directory and distribute it to all machines
+(``gen-certs`` never overwrites files, and certificates from the old and new
+CA don't trust each other):
+
+.. code-block:: console
+
+   $ corefarmd gen-certs ~/corefarm-tls-new
 
 .. _export-policy:
 
@@ -124,6 +151,33 @@ the helper's. Run helpers under a dedicated user account.
 
 Compile-mode jobs run only known compiler names and refuse plugin, spec,
 wrapper and output-path flags. Each runs in its own scratch directory.
+
+Coordinator
+-----------
+
+* Without ``--tls``, anyone who can reach the coordinator's port can register
+  a helper, which initiators then send jobs to, or read the list of helpers.
+  Use ``--tls`` on any network you don't fully trust.
+* The web UI and JSON API have **no login**. They listen on loopback
+  (``127.0.0.1:7680``) by default, and the coordinator warns when told to
+  listen elsewhere. Reach the UI through an SSH tunnel, or put it behind a
+  reverse proxy that authenticates users.
+* Changing requests (``POST``) must carry the header ``X-Corefarm: 1``.
+  Browsers don't send custom headers to another site without the server's
+  permission (a CORS preflight, which the coordinator never approves), so a
+  malicious web page you visit can't change farm settings through your
+  browser. The UI is also served with headers that forbid framing it in
+  other pages.
+* The coordinator only hands out helper addresses and settings; jobs and
+  files never pass through it.
+
+Result cache
+------------
+
+The :doc:`result cache <cache>` is a directory of object files that end up in
+your builds. Keep it private (the default is in your home directory). Anyone
+who can write to a shared cache directory can plant object files in the
+builds of everyone using it.
 
 On the initiator
 ----------------

@@ -16,7 +16,7 @@ To try corefarm on a single machine first, see
 
 Download the archive for your platform from the
 `releases page <https://github.com/thorsten-klein/corefarm/releases>`_ and put
-the three binaries on your ``PATH`` on every machine:
+the binaries on your ``PATH`` on every machine:
 
 .. code-block:: console
 
@@ -115,5 +115,10 @@ Next steps
 * Secure the farm with mutual TLS: :doc:`security`.
 * Run the daemon and helpers as services: :doc:`configuration/services`.
 * Let jobs read headers outside your project: :option:`corefarmd --export`.
+* Reuse results of identical compiles: :doc:`cache`.
+* Manage helpers centrally, with a web UI: :doc:`configuration/corefarm-coordinator`
+  and :doc:`examples/team-farm`.
+* Keep settings in a file instead of on the command line:
+  :doc:`configuration/config-file`.
 * Recipes for CMake, Ninja, autotools and more: :doc:`examples/build-systems`.
 * Understand what happens under the hood: :doc:`concepts`.

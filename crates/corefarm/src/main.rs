@@ -16,6 +16,7 @@
 //! to running the program locally, so a build never breaks because of corefarm.
 
 mod args;
+mod cache;
 mod outputs;
 mod run;
 
@@ -23,12 +24,13 @@ use std::ffi::OsString;
 use std::io::Write;
 use std::path::{Path, PathBuf};
 use std::process::{Command, Stdio, exit};
+use std::sync::Mutex;
 
 use anyhow::{Context, Result, bail};
 use corefarm_proto::ipc::{self, LocalStream};
 use corefarm_proto::{
-    CompileJob, DaemonMsg, ExecJob, Mode, Modes, StubMsg, compiler_basename, exit_code, is_compiler_name, read_frame,
-    write_frame,
+    Blob, CompileJob, DaemonMsg, Digest, ExecJob, Mode, Modes, StubMsg, compiler_basename, exit_code, is_compiler_name,
+    read_frame, write_frame,
 };
 
 /// Set in the environment of everything this wrapper runs locally, so the
@@ -54,12 +56,25 @@ fn main() {
             exit(0);
         }
         Some("run") => exit(run::main(&argv[1..])),
+        Some("cache") => exit(cache_cmd(&argv[1..])),
         _ => {}
     }
     // SAFETY: still single-threaded.
     unsafe { std::env::set_var(NESTED_ENV, "1") };
 
-    let code = match try_remote(&argv) {
+    let miss = match prepare_cache(&argv) {
+        Ok(Prepared::Done(code)) => exit(code),
+        Ok(Prepared::Miss(m)) => Some(m),
+        Ok(Prepared::Skip) => None,
+        Err(e) => {
+            if verbose() {
+                eprintln!("corefarm: result cache: {e:#}");
+            }
+            None
+        }
+    };
+
+    let code = match try_remote(&argv, miss.as_ref()) {
         Ok(Outcome::Done(code)) => code,
         Ok(Outcome::Local(slot)) => {
             let code = run_local(&argv);
@@ -71,7 +86,160 @@ fn main() {
             run_local(&argv)
         }
     };
+    if let Some(m) = miss {
+        if code == 0 {
+            if let Err(e) = m.store() {
+                if verbose() {
+                    eprintln!("corefarm: result cache: {e:#}");
+                }
+            }
+        }
+    }
     exit(code);
+}
+
+/// `corefarm cache [stats|clear]`.
+fn cache_cmd(args: &[OsString]) -> i32 {
+    let enabled = cache::Settings::from_env();
+    let is_enabled = enabled.is_some();
+    // Inspecting or clearing works while the cache is switched off, too.
+    let settings = enabled.or_else(|| {
+        // SAFETY: single-threaded.
+        unsafe { std::env::set_var("COREFARM_CACHE", "1") };
+        cache::Settings::from_env()
+    });
+    let Some(settings) = settings else {
+        eprintln!("corefarm cache: no cache directory (set COREFARM_CACHE_DIR)");
+        return 1;
+    };
+    let c = cache::Cache::new(settings);
+    match args.first().and_then(|a| a.to_str()).unwrap_or("stats") {
+        "stats" => {
+            let (n, bytes) = c.stats();
+            println!("directory: {}", c.settings().dir.display());
+            println!("enabled:   {}", if is_enabled { "yes" } else { "no (set COREFARM_CACHE=1 or [cache] enabled)" });
+            println!("entries:   {n}");
+            println!("size:      {:.1} MiB of {} MiB", bytes as f64 / 1048576.0, c.settings().max_bytes / 1048576);
+            0
+        }
+        "clear" => match c.clear() {
+            Ok(()) => {
+                println!("cleared {}", c.settings().dir.display());
+                0
+            }
+            Err(e) => {
+                eprintln!("corefarm cache: {e:#}");
+                1
+            }
+        },
+        other => {
+            eprintln!("corefarm cache: unknown command {other:?} (use stats or clear)");
+            2
+        }
+    }
+}
+
+/// Output of the job, kept while it runs so it can be cached.
+static CAPTURE: Mutex<Option<(Vec<u8>, Vec<u8>)>> = Mutex::new(None);
+
+fn emit_stdout(b: &[u8]) {
+    let _ = std::io::stdout().write_all(b);
+    if let Some(c) = CAPTURE.lock().unwrap().as_mut() {
+        c.0.extend_from_slice(b);
+    }
+}
+
+fn emit_stderr(b: &[u8]) {
+    let _ = std::io::stderr().write_all(b);
+    if let Some(c) = CAPTURE.lock().unwrap().as_mut() {
+        c.1.extend_from_slice(b);
+    }
+}
+
+fn capturing() -> bool {
+    CAPTURE.lock().unwrap().is_some()
+}
+
+enum Prepared {
+    /// Answered from the cache, or preprocessing failed: exit with this code.
+    Done(i32),
+    /// Not cached yet; run the job and store its result.
+    Miss(CacheMiss),
+    /// Cache off, or this job can't be cached.
+    Skip,
+}
+
+struct CacheMiss {
+    cache: cache::Cache,
+    key: Digest,
+    output: PathBuf,
+    preprocessed: Vec<u8>,
+    preprocess_stderr: Vec<u8>,
+}
+
+impl CacheMiss {
+    fn store(self) -> Result<()> {
+        let object = std::fs::read(&self.output).with_context(|| format!("read {}", self.output.display()))?;
+        let (stdout, stderr) = CAPTURE.lock().unwrap().take().unwrap_or_default();
+        self.cache.put(&self.key, &cache::Entry { object: Blob::pack(&object), stdout, stderr })
+    }
+}
+
+/// Looks the compile up in the result cache (when enabled). Preprocesses
+/// locally to compute the key; the dependency file (`-MD`) is written by that
+/// step, so it is up to date on a hit as well.
+fn prepare_cache(argv: &[OsString]) -> Result<Prepared> {
+    let Some(settings) = cache::Settings::from_env() else { return Ok(Prepared::Skip) };
+    let Some(argv) = argv.iter().map(|a| a.to_str().map(str::to_owned)).collect::<Option<Vec<_>>>() else {
+        return Ok(Prepared::Skip);
+    };
+    let (program, rest) = argv.split_first().expect("argv checked non-empty");
+    if !is_compiler_name(compiler_basename(program)) {
+        return Ok(Prepared::Skip);
+    }
+    let Some(plan) = args::analyze(program, rest).filter(cache::cacheable) else { return Ok(Prepared::Skip) };
+    let Some(path) = resolve_program(program) else { return Ok(Prepared::Skip) };
+    let id = cache::compiler_id(&path, &plan.target_args)?;
+
+    let pre = Command::new(program)
+        .args(&plan.preprocess_args)
+        .stdin(Stdio::null())
+        .output()
+        .with_context(|| format!("run {program} -E"))?;
+    if !pre.status.success() {
+        let _ = std::io::stderr().write_all(&pre.stderr);
+        return Ok(Prepared::Done(exit_code(pre.status)));
+    }
+    let cwd = std::env::current_dir()?;
+    let key = cache::key(&id, &plan, &cwd, &pre.stdout);
+    let cache = cache::Cache::new(settings);
+
+    if let Some(hit) = cache.get(&key) {
+        let object = hit.object.unpack()?;
+        outputs::write_atomic(Path::new(&plan.output), &object, None)?;
+        let _ = std::io::stdout().write_all(&hit.stdout);
+        let _ = std::io::stderr().write_all(&hit.stderr);
+        if verbose() {
+            eprintln!("corefarm: cache hit for {}", plan.source);
+        }
+        report_cache_hit(&plan.source);
+        return Ok(Prepared::Done(0));
+    }
+    *CAPTURE.lock().unwrap() = Some((Vec::new(), Vec::new()));
+    Ok(Prepared::Miss(CacheMiss {
+        cache,
+        key,
+        output: PathBuf::from(&plan.output),
+        preprocessed: pre.stdout,
+        preprocess_stderr: pre.stderr,
+    }))
+}
+
+/// Tells corefarmd about a cache hit, for its log and statistics.
+fn report_cache_hit(label: &str) {
+    if let Ok(mut sock) = ipc::connect(&ipc::default_endpoint()) {
+        let _ = write_frame(&mut sock, &StubMsg::CacheHit { label: label.to_owned() });
+    }
 }
 
 fn verbose() -> bool {
@@ -97,7 +265,7 @@ fn modes_for(program: &str, args: &[String], plan: Option<&args::Plan>) -> Modes
     Modes { compile: plan.is_some(), exec }
 }
 
-fn try_remote(argv: &[OsString]) -> Result<Outcome> {
+fn try_remote(argv: &[OsString], miss: Option<&CacheMiss>) -> Result<Outcome> {
     let Some(argv) = argv.iter().map(|a| a.to_str().map(str::to_owned)).collect::<Option<Vec<_>>>() else {
         return Ok(Outcome::Local(None));
     };
@@ -131,7 +299,7 @@ fn try_remote(argv: &[OsString]) -> Result<Outcome> {
     match mode {
         Mode::Compile => {
             let plan = plan.context("corefarmd chose compile mode for a non-compile job")?;
-            remote_compile(&mut sock, program, plan)
+            remote_compile(&mut sock, program, plan, miss)
         }
         Mode::Exec => remote_exec(&mut sock, program, rest),
     }
@@ -144,17 +312,32 @@ fn handle_fallback(reason: String) -> Result<Outcome> {
     Ok(Outcome::Local(None))
 }
 
-fn remote_compile(sock: &mut LocalStream, compiler: &str, plan: args::Plan) -> Result<Outcome> {
-    let pre = Command::new(compiler)
-        .args(&plan.preprocess_args)
-        .stdin(Stdio::null())
-        .stderr(Stdio::inherit())
-        .output()
-        .with_context(|| format!("run {compiler} -E"))?;
-    if !pre.status.success() {
-        // Preprocessor errors are real build errors; they are already on stderr.
-        return Ok(Outcome::Done(exit_code(pre.status)));
-    }
+fn remote_compile(
+    sock: &mut LocalStream,
+    compiler: &str,
+    plan: args::Plan,
+    miss: Option<&CacheMiss>,
+) -> Result<Outcome> {
+    let preprocessed = match miss {
+        // Already preprocessed for the cache key.
+        Some(m) => {
+            emit_stderr(&m.preprocess_stderr);
+            m.preprocessed.clone()
+        }
+        None => {
+            let pre = Command::new(compiler)
+                .args(&plan.preprocess_args)
+                .stdin(Stdio::null())
+                .stderr(Stdio::inherit())
+                .output()
+                .with_context(|| format!("run {compiler} -E"))?;
+            if !pre.status.success() {
+                // Preprocessor errors are real build errors; they are already on stderr.
+                return Ok(Outcome::Done(exit_code(pre.status)));
+            }
+            pre.stdout
+        }
+    };
 
     let target = Command::new(compiler)
         .args(&plan.target_args)
@@ -175,14 +358,14 @@ fn remote_compile(sock: &mut LocalStream, compiler: &str, plan: args::Plan) -> R
         source: plan.source,
         cwd: std::env::current_dir()?.to_string_lossy().into_owned(),
         target,
-        preprocessed: pre.stdout,
+        preprocessed,
     };
     write_frame(sock, &StubMsg::Compile(job))?;
 
     match read_frame(sock)? {
         DaemonMsg::Done(res) => {
-            std::io::stdout().write_all(&res.stdout)?;
-            std::io::stderr().write_all(&res.stderr)?;
+            emit_stdout(&res.stdout);
+            emit_stderr(&res.stderr);
             if res.exit_code == 0 {
                 let obj = res.object.context("helper reported success but sent no object file")?;
                 outputs::write_atomic(Path::new(&plan.output), &obj, None)?;
@@ -267,8 +450,8 @@ fn remote_exec(sock: &mut LocalStream, program: &str, args: &[String]) -> Result
     match read_frame(sock)? {
         DaemonMsg::ExecDone(res) => {
             outputs::apply(res.outputs)?;
-            std::io::stdout().write_all(&res.stdout)?;
-            std::io::stderr().write_all(&res.stderr)?;
+            emit_stdout(&res.stdout);
+            emit_stderr(&res.stderr);
             Ok(Outcome::Done(res.exit_code))
         }
         DaemonMsg::Fallback(reason) => handle_fallback(reason),
@@ -277,7 +460,23 @@ fn remote_exec(sock: &mut LocalStream, program: &str, args: &[String]) -> Result
 }
 
 fn run_local(argv: &[OsString]) -> i32 {
-    match Command::new(&argv[0]).args(&argv[1..]).status() {
+    let mut cmd = Command::new(&argv[0]);
+    cmd.args(&argv[1..]);
+    if capturing() {
+        // Collected for the result cache. stdin stays connected.
+        return match cmd.stdout(Stdio::piped()).stderr(Stdio::piped()).output() {
+            Ok(out) => {
+                emit_stdout(&out.stdout);
+                emit_stderr(&out.stderr);
+                exit_code(out.status)
+            }
+            Err(e) => {
+                eprintln!("corefarm: cannot run {}: {e}", argv[0].to_string_lossy());
+                127
+            }
+        };
+    }
+    match cmd.status() {
         Ok(status) => exit_code(status),
         Err(e) => {
             eprintln!("corefarm: cannot run {}: {e}", argv[0].to_string_lossy());

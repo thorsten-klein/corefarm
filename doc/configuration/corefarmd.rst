@@ -37,24 +37,45 @@ Options
 
    A helper's address (``host:port``) and how many jobs to send it at once.
    Default slots: 4. Repeatable. Use the helper's ``--slots`` value, or less
-   to leave room for other initiators.
+   to leave room for other initiators. Replaces the ``helpers`` list from the
+   :doc:`configuration file <config-file>`.
+
+   You don't need any ``--helper`` when you use :option:`--coordinator`.
+   If both list the same address, this entry and its slot count win.
 
 .. option:: --export DIR
 
    Let sandboxed jobs read ``DIR`` (recursively), in addition to the system
    directories and the project. Repeatable. Use it for SDKs, toolchains or
    shared header trees outside your project, for example
-   ``--export /home/me/sdk``. See :ref:`export-policy`.
+   ``--export /home/me/sdk``. See :ref:`export-policy`. Replaces the
+   ``exports`` list from the configuration file.
 
 .. option:: --tls DIR
 
-   Use mutual TLS for all helper connections, with ``DIR/ca.pem``,
-   ``DIR/initiator.pem`` and ``DIR/initiator.key``. See :doc:`../security`.
+   Use mutual TLS for all helper and coordinator connections, with
+   ``DIR/ca.pem``, ``DIR/initiator.pem`` and ``DIR/initiator.key``. See
+   :doc:`../security`.
 
 .. option:: --timeout SECS
 
    Longest time to wait for one remote job. After that, the job runs
    locally. Default: 600.
+
+.. option:: --coordinator ADDR
+
+   Get helpers from a :doc:`coordinator <corefarm-coordinator>`
+   (``host:port``, usually port 7690) and report every finished job to it.
+   The daemon registers as ``user@host``, polls the coordinator for the list
+   of usable helpers every 2 seconds and follows its limits. If the
+   coordinator is unreachable, the daemon keeps the helpers it has and
+   retries every 5 seconds.
+
+.. option:: --config FILE
+
+   Read the ``[daemon]`` section of this file instead of the default
+   configuration file. Options on the command line override it. See
+   :doc:`config-file`.
 
 .. option:: -h, --help
 
@@ -73,16 +94,34 @@ Options
 
 Creates a farm CA and certificates for helpers and initiators in ``DIR``:
 ``ca.pem``, ``ca.key``, ``helper.pem``, ``helper.key``, ``initiator.pem``,
-``initiator.key``. Refuses to overwrite existing files. See
+``initiator.key``. Refuses to overwrite existing files. The coordinator
+uses the helper certificate, so the same files cover a coordinator too. See
 :doc:`../security`.
 
 Behaviour
 ---------
 
-* At startup ``corefarmd`` probes all helpers in parallel and logs what each
-  reports (platform, sandbox support, slots). Unreachable helpers are probed
-  again in the background, so helpers can start after the daemon.
-* A helper that fails during a job is skipped for 30 seconds.
+* At startup ``corefarmd`` probes all ``--helper`` helpers in parallel and
+  logs what each reports (platform, sandbox support, slots). Unreachable
+  helpers are probed again in the background, so helpers can start after the
+  daemon.
+* Helpers from the coordinator are described by the coordinator, and are
+  added, resized and removed as it reports changes:
+
+  .. code-block:: text
+
+     [corefarmd] connected to coordinator coord:7690
+     [corefarmd] helper build1 (10.0.0.11:7700): linux/x86_64, sandbox: yes, 32 slots (from coordinator)
+     [corefarmd] helper ws-bob (10.0.0.22:7700): 2 slots
+     [corefarmd] helper 10.0.0.23:7700: no longer offered by the coordinator
+
+  Jobs already running on a helper that is no longer offered finish
+  normally.
+* A helper that fails during a job is skipped for 30 seconds. So is a helper
+  that rejects a job because it has paused itself (schedule, load, disabled
+  in the coordinator).
+* The coordinator's *max helper slots per initiator* limits how many jobs this
+  daemon runs on helpers at once, static helpers included.
 * Each job's outcome is logged on stderr, one line per job; see
   :ref:`log-format`.
 
@@ -96,11 +135,13 @@ Log format
    [corefarmd] local src/main.c 212ms
    [corefarmd] remote buildbox1:7700 exec src/parser.c 340ms (served 12 KiB)
    [corefarmd] remote buildbox2:7700 compile src/lexer.c 298ms
+   [corefarmd] cached src/util.c
    [corefarmd] fallback src/gen.c: <reason>
 
 ``served`` is the amount of file content this daemon sent to the helper for
 the job. It is large for the first job on a fresh helper (the toolchain), and
-small afterwards (only changed sources).
+small afterwards (only changed sources). ``cached`` jobs were answered from
+the :doc:`result cache <../cache>` without asking for a slot.
 
 Choosing slot counts
 --------------------
@@ -108,8 +149,10 @@ Choosing slot counts
 * ``--local-slots``: your CPU count is a good default. Lower it if you want
   your machine to stay responsive while building, or if preprocessing (compile
   mode) and applying results should have spare CPU.
-* ``--helper ...=SLOTS``: the helper's core count. If several initiators share
-  a helper, they don't coordinate (yet); the helper queues jobs beyond its own
-  ``--slots``.
+* ``--helper ...=SLOTS``: the helper's core count. Initiators with static
+  helper lists don't coordinate; the helper queues jobs beyond its own
+  ``--slots``. With a coordinator, slot counts come from the helpers
+  themselves, and *max helper slots per initiator* keeps one build from
+  taking the whole farm.
 * ``make -j``: about the sum of all slots. Higher values just make jobs wait
   in ``corefarmd``; that's harmless.
