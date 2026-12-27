@@ -103,6 +103,56 @@ To reach the web UI from your machine, tunnel it:
 
 and open ``http://127.0.0.1:7680/``.
 
+Shared cache server (systemd system service)
+--------------------------------------------
+
+One :ref:`shared cache server <shared-cache>` per team is enough. It needs
+disk space, little CPU, and the token files:
+
+.. code-block:: console
+
+   $ sudo install -d -o corefarm -m 0700 /var/lib/corefarm/cache
+   $ openssl rand -hex 32 | sudo tee /etc/corefarm/cache-read.tokens
+   $ openssl rand -hex 32 | sudo tee /etc/corefarm/cache-write.tokens
+   $ sudo chown corefarm /etc/corefarm/cache-*.tokens
+   $ sudo chmod 0400 /etc/corefarm/cache-*.tokens
+
+``/etc/systemd/system/corefarm-cache.service``:
+
+.. code-block:: ini
+
+   [Unit]
+   Description=corefarm shared result cache
+   After=network-online.target
+   Wants=network-online.target
+
+   [Service]
+   User=corefarm
+   ExecStart=/usr/local/bin/corefarm cache serve \
+       --listen 0.0.0.0:7710 \
+       --dir /var/lib/corefarm/cache \
+       --max-size 102400 \
+       --tls /etc/corefarm/tls \
+       --read-token-file /etc/corefarm/cache-read.tokens \
+       --write-token-file /etc/corefarm/cache-write.tokens
+   Restart=on-failure
+   ProtectSystem=strict
+   ReadWritePaths=/var/lib/corefarm/cache
+   NoNewPrivileges=yes
+
+   [Install]
+   WantedBy=multi-user.target
+
+.. code-block:: console
+
+   $ sudo systemctl daemon-reload
+   $ sudo systemctl enable --now corefarm-cache
+   $ journalctl -u corefarm-cache -f
+
+Hand the read token to developers and the write token to CI (as a secret).
+To rotate a token, add the new one as a second line, restart the service,
+update the clients, then remove the old line and restart again.
+
 Daemon (systemd user service)
 -----------------------------
 

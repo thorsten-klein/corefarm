@@ -43,7 +43,13 @@ One place to steer the farm
 
 Result cache
    Identical compiles are answered from a local :doc:`cache <cache>` with
-   ccache-style keys.
+   ccache-style keys, optionally backed by a shared cache server that CI
+   fills for the whole team.
+
+More than compiles
+   Code generators and other tools run on helpers too, and :doc:`task files
+   <tasks>` distribute work without a build system, such as shader
+   compilation or test shards.
 
 .. note::
 
@@ -59,6 +65,7 @@ Result cache
    concepts
    installation
    cache
+   tasks
    security
 
 .. toctree::

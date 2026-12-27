@@ -16,8 +16,9 @@ Environment variables
 .. envvar:: COREFARM_EXEC
 
    Used by ``corefarm``. Extra programs (by name, separated by ``:`` or
-   ``,``) that may run remotely in the sandbox. ``corefarm run --exec`` sets
-   it. Example: ``COREFARM_EXEC=protoc:flatc``.
+   ``,``) that may run remotely in the sandbox, in addition to
+   ``[daemon] remote_tools``. ``corefarm run --exec`` and ``corefarm tasks``
+   set it. Example: ``COREFARM_EXEC=protoc:flatc``.
 
 .. envvar:: COREFARM_NO_EXEC
 
@@ -39,6 +40,30 @@ Environment variables
 .. envvar:: COREFARM_CACHE_SIZE
 
    Used by ``corefarm``. Size limit of the result cache in MB. Default: 5120.
+
+.. envvar:: COREFARM_CACHE_REMOTE
+
+   Used by ``corefarm``. The :ref:`shared cache server <shared-cache>`:
+   ``http://host:port`` or ``https://host:port``, optionally with a path
+   prefix. Overrides ``[cache] remote``. Setting it enables the result cache
+   unless :envvar:`COREFARM_CACHE` is ``0``.
+
+.. envvar:: COREFARM_CACHE_TOKEN
+
+   Used by ``corefarm``. Bearer token for the shared cache server. Overrides
+   ``[cache] remote_token``.
+
+.. envvar:: COREFARM_CACHE_REMOTE_READ_ONLY
+
+   Used by ``corefarm``. When set to anything but ``0`` or empty, results
+   are downloaded from the shared cache but never uploaded. Overrides
+   ``[cache] remote_read_only``.
+
+.. envvar:: COREFARM_CACHE_REMOTE_CA
+
+   Used by ``corefarm``. CA certificate that signed an ``https`` shared
+   cache server's certificate. Overrides ``[cache] remote_ca``. Default:
+   ``ca.pem`` in the ``[daemon] tls`` directory.
 
 .. envvar:: COREFARM_CONFIG
 
@@ -65,5 +90,9 @@ These are set by corefarm itself. Don't set them by hand.
 ``COREFARM_STUB``, ``COREFARM_INTERCEPT``
    Tell the interception library which binary to redirect to and which
    programs to intercept.
+
+``COREFARM_LABEL``
+   Set by ``corefarm tasks``: the task id, used as the job's name in the
+   ``corefarmd`` log and the coordinator.
 
 None of the ``COREFARM_*`` variables are passed to sandboxed jobs.
