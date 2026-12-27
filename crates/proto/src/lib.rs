@@ -6,7 +6,7 @@
 //! Conversations:
 //!
 //! ```text
-//! stub      -> corefarmd  Acquire{label, modes}
+//! stub      -> corefarmd  Acquire{label, modes} | AcquireMsvc{label, modes, need}
 //! corefarmd -> stub       RunLocal                 (stub runs locally, holds socket; EOF frees slot)
 //!                       | RunRemote(mode)
 //! stub      -> corefarmd  Compile(job) | Exec(job) (matching mode)
@@ -27,7 +27,12 @@ use std::process::ExitStatus;
 use anyhow::{Context, Result, bail};
 use serde::{Deserialize, Serialize, de::DeserializeOwned};
 
+pub mod chunk;
 pub mod config;
+pub mod failover;
+pub mod msvc;
+#[cfg(feature = "service")]
+pub mod service;
 #[cfg(feature = "tls")]
 pub mod tls;
 
@@ -36,7 +41,7 @@ pub mod tls;
 pub const PAUSED_PREFIX: &str = "paused: ";
 
 /// Bumped on any incompatible change to the helper protocol.
-pub const PROTOCOL_VERSION: u32 = 3;
+pub const PROTOCOL_VERSION: u32 = 4;
 
 /// Upper bound for a single frame. Protects against garbage length headers.
 const MAX_FRAME: usize = 1 << 30;
@@ -151,6 +156,8 @@ pub struct HelperInfo {
     /// FUSE and overlayfs available).
     pub sandbox: bool,
     pub slots: u32,
+    /// MSVC-compatible compilers (`clang-cl`, `cl.exe`) for MSVC compile jobs.
+    pub toolchains: Vec<msvc::Toolchain>,
 }
 
 #[derive(Serialize, Deserialize, Debug, Clone)]
@@ -173,6 +180,10 @@ pub struct ExecJob {
     pub immutable: Vec<String>,
     /// The job's project root on the initiator; outputs may only land below it.
     pub project: String,
+    /// The initiator asks for network access. The sandbox otherwise runs the
+    /// job in its own network namespace with only loopback; the helper grants
+    /// the request only if its own `allow_network` setting permits it.
+    pub allow_network: bool,
 }
 
 #[derive(Serialize, Deserialize, Debug, Clone, Copy, PartialEq, Eq)]
@@ -255,6 +266,18 @@ pub enum FsRequest {
         path: String,
         hash: Option<Digest>,
     },
+    /// Block list of a large file (see [`chunk`]). `hash` is the whole-file
+    /// hash from `Stat`; the reply fails with `ESTALE` if it changed.
+    Blocks {
+        path: String,
+        hash: Digest,
+    },
+    /// Some blocks of a file. Each must still hash to the given value, or the
+    /// reply fails with `ESTALE`.
+    ReadBlocks {
+        path: String,
+        blocks: Vec<chunk::BlockRange>,
+    },
 }
 
 /// Errors are `errno` values.
@@ -263,6 +286,9 @@ pub enum FsReply {
     Stat(Result<Meta, i32>),
     ReadDir(Result<Vec<(String, Meta)>, i32>),
     Read(Result<Blob, i32>),
+    Blocks(Result<Vec<chunk::BlockRef>, i32>),
+    /// One blob per requested block, in request order.
+    ReadBlocks(Result<Vec<Blob>, i32>),
 }
 
 /// A file system change made by a sandboxed job, applied on the initiator.
@@ -318,6 +344,17 @@ pub enum StubMsg {
     CacheHit {
         label: String,
     },
+    /// `Acquire` for an MSVC compile: only helpers with a suitable toolchain qualify.
+    AcquireMsvc {
+        label: String,
+        modes: Modes,
+        need: msvc::ToolchainNeed,
+    },
+    /// Sent before closing the connection after a job ran on a local slot,
+    /// so the daemon can report whether it succeeded.
+    LocalDone {
+        exit_code: i32,
+    },
 }
 
 /// Messages from `corefarmd` to `corefarm`.
@@ -356,12 +393,21 @@ pub enum HelperReply {
 #[derive(Serialize, Deserialize, Debug, Clone, PartialEq)]
 pub enum JobOutcome {
     Local,
-    Remote { helper: String, mode: Mode },
+    Remote {
+        helper: String,
+        mode: Mode,
+    },
     Cached,
     Fallback(String),
+    /// A remote attempt on `helper` failed; the job then ran locally.
+    FallbackFrom {
+        helper: String,
+        reason: String,
+    },
 }
 
-/// One finished job, reported by `corefarmd` to the coordinator.
+/// One finished job, reported by `corefarmd` to the coordinator (protocol 3;
+/// still decoded by the coordinator, see [`JobReport`]).
 #[derive(Serialize, Deserialize, Debug, Clone, PartialEq)]
 pub struct JobRecord {
     pub label: String,
@@ -371,6 +417,46 @@ pub struct JobRecord {
     pub served_bytes: u64,
     /// Seconds since the Unix epoch, when the job finished.
     pub finished: u64,
+}
+
+/// One finished job with what the build monitor's timeline needs.
+#[derive(Serialize, Deserialize, Debug, Clone, PartialEq)]
+pub struct JobReport {
+    pub label: String,
+    pub outcome: JobOutcome,
+    /// Milliseconds since the Unix epoch, when the job got its slot.
+    pub started_ms: u64,
+    pub millis: u64,
+    /// File content served to the helper (exec mode).
+    pub served_bytes: u64,
+    /// Slot index on the machine that ran the job: a local slot of the
+    /// initiator, or a slot of the helper in `outcome`. `None` for cache hits.
+    pub lane: Option<u32>,
+    /// Exit code 0. Local jobs whose wrapper didn't say count as successful.
+    pub success: bool,
+}
+
+impl JobReport {
+    /// Seconds since the Unix epoch, when the job finished.
+    pub fn finished(&self) -> u64 {
+        (self.started_ms + self.millis) / 1000
+    }
+}
+
+/// How much work an initiator would like to give to helpers right now.
+#[derive(Serialize, Deserialize, Debug, Clone, Copy, Default, PartialEq, Eq)]
+pub struct Demand {
+    /// Jobs running on helpers.
+    pub remote: u32,
+    /// Jobs waiting for a helper slot, or running locally beyond the local
+    /// slots because no helper could take them.
+    pub waiting: u32,
+}
+
+impl Demand {
+    pub fn total(&self) -> u32 {
+        self.remote + self.waiting
+    }
 }
 
 /// What a helper reports about itself every few seconds.
@@ -420,6 +506,31 @@ pub enum CoordRequest {
     /// Asks for the current helper list, delivering finished jobs.
     DaemonPoll {
         reports: Vec<JobRecord>,
+    },
+    // Protocol 4. Appended so the hellos above keep their encoding and older
+    // peers still get a readable version error.
+    /// `HelperHello` with the helper's pool (`None`: `default`).
+    HelperRegister {
+        version: u32,
+        name: String,
+        port: u16,
+        advertise: Option<String>,
+        info: HelperInfo,
+        pool: Option<String>,
+    },
+    /// `DaemonHello` with the initiator's pool, priority and local slots.
+    DaemonRegister {
+        version: u32,
+        name: String,
+        pool: Option<String>,
+        priority: Option<u32>,
+        local_slots: u32,
+    },
+    /// Replaces `DaemonPoll`: finished jobs plus current demand. Answered
+    /// with `Helpers`, whose `max_remote` is this initiator's fair share.
+    DaemonReport {
+        reports: Vec<JobReport>,
+        demand: Demand,
     },
 }
 
@@ -682,11 +793,13 @@ mod tests {
             session: 7,
             immutable: vec!["/usr".into()],
             project: "/src".into(),
+            allow_network: true,
         };
         let mut buf = Vec::new();
         write_frame(&mut buf, &HelperRequest::Exec { version: PROTOCOL_VERSION, job }).unwrap();
         let back: HelperRequest = read_frame(&mut buf.as_slice()).unwrap();
-        assert!(matches!(back, HelperRequest::Exec { job, .. } if job.argv[0] == "/usr/bin/gcc" && job.session == 7));
+        assert!(matches!(back, HelperRequest::Exec { job, .. }
+            if job.argv[0] == "/usr/bin/gcc" && job.session == 7 && job.allow_network));
 
         let ev = ExecEvent::Done(ExecResult {
             exit_code: 0,

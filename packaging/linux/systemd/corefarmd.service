@@ -1,0 +1,15 @@
+# corefarmd: the initiator daemon, one per user, started with the login session.
+# Installed by the corefarm packages as a systemd *user* unit. Settings go
+# into ~/.config/corefarm/config.toml ([daemon] section: helpers or coordinator).
+#
+#   systemctl --user enable --now corefarmd
+[Unit]
+Description=corefarm initiator daemon
+Documentation=https://thorsten-klein.github.io/corefarm/configuration/services.html
+
+[Service]
+ExecStart=/usr/bin/corefarmd
+Restart=on-failure
+
+[Install]
+WantedBy=default.target

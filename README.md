@@ -10,7 +10,7 @@
   <a href="https://github.com/thorsten-klein/corefarm/actions/workflows/build.yml"><img src="https://github.com/thorsten-klein/corefarm/actions/workflows/build.yml/badge.svg" alt="Build"></a>
   <a href="https://thorsten-klein.github.io/corefarm/"><img src="https://img.shields.io/badge/docs-gh--pages-2ea043" alt="Documentation"></a>
   <img src="https://img.shields.io/badge/platforms-linux%20%7C%20macOS%20%7C%20windows-2ea043" alt="Platforms: Linux, macOS, Windows">
-  <img src="https://img.shields.io/badge/status-M4%20preview-d29922" alt="Status: M4 preview">
+  <img src="https://img.shields.io/badge/status-M8%20preview-d29922" alt="Status: M8 preview">
 </p>
 
 <p align="center">
@@ -38,16 +38,20 @@ make -j64 CC="corefarm gcc" CXX="corefarm g++"   # any OS: explicit wrapper
 - **No toolchain on helpers (Linux).** Jobs run in a sandbox on the helper that
   sees your machine's compiler, headers and sources, fetched on demand and cached.
 - **Cross-platform.** Linux, macOS and Windows binaries all speak the same protocol.
-  Any helper with clang can compile for any initiator's target.
+  Any helper with clang can compile for any initiator's target, MSVC (`cl.exe`)
+  included, via `clang-cl` ([Visual Studio guide](https://thorsten-klein.github.io/corefarm/examples/visual-studio.html)).
 - **One place to steer the farm.** An optional [coordinator](#coordinator-and-web-ui)
   finds helpers for you, shows builds in a web UI, and lets you change donated
   cores, schedules and limits at runtime.
 - **Result cache.** Identical compiles are answered from a local [cache](#result-cache)
-  with ccache-style keys.
+  with ccache-style keys, optionally backed by a shared cache server that CI fills.
+- **More than compiles.** Allowed tools (code generators, shader compilers) run on
+  helpers too, and [task files](#task-files) distribute work without a build
+  system, such as shader batches or test shards.
 - **Small.** Four self-contained binaries of a few MB each; the Linux builds are fully static.
 
 > [!NOTE]
-> corefarm is a preview (milestone **M4**). Exec mode, interception and the
+> corefarm is a preview (milestone **M8**). Exec mode, interception and the
 > sandbox are Linux only; macOS and Windows use compile mode. Expect rough
 > edges, and see the [roadmap](#roadmap) for what's next.
 
@@ -62,6 +66,7 @@ configuration reference and examples.
 - [Quick start](#quick-start)
 - [Usage](#usage)
 - [Result cache](#result-cache)
+- [Task files](#task-files)
 - [Coordinator and web UI](#coordinator-and-web-ui)
 - [Configuration file](#configuration-file)
 - [Cross-platform](#cross-platform)
@@ -130,6 +135,18 @@ Download the archive for your platform from the
 Each archive contains all four binaries. Put them on your `PATH`.
 `corefarm-coordinator` is only needed on one machine, and only if you use a
 coordinator. On macOS, build from source.
+
+Releases also contain `.deb` and `.rpm` packages for both Linux
+architectures (binaries, systemd units, example `/etc/corefarm/config.toml`;
+no service is started), an `install.sh` that downloads and verifies the
+archive for your machine, and `install-service.ps1` in the Windows archive
+to run helpers as Windows services:
+
+```sh
+curl -fsSL https://github.com/thorsten-klein/corefarm/releases/latest/download/install.sh | sh
+```
+
+See the [installation guide](https://thorsten-klein.github.io/corefarm/installation.html).
 
 ### From source
 
@@ -243,7 +260,9 @@ incremental builds keep working.
 | `--export DIR` | | Let sandboxed jobs read `DIR` too. Repeatable. |
 | `--tls DIR` | | Mutual TLS with `DIR/ca.pem`, `DIR/initiator.pem`, `DIR/initiator.key` |
 | `--timeout SECS` | 600 | Max wait for a helper result before falling back |
-| `--coordinator ADDR` | | Get helpers from a coordinator (`host:port`) and report jobs to it |
+| `--coordinator ADDR` | | Get helpers from a coordinator (`host:port`) and report jobs to it. Several (comma-separated or repeated) are tried in order. |
+| `--pool NAME` | `default` | Use only the coordinator's helpers of this pool |
+| `--priority N` | 1 | Weight in the coordinator's fair share of helper slots |
 | `--config FILE` | | Config file to read instead of the default one |
 
 `corefarmd gen-certs DIR` creates a farm CA plus helper and initiator certificates.
@@ -262,16 +281,23 @@ and no helper is reachable, jobs run locally anyway instead of waiting.
 | `--tls DIR` | | Require mutual TLS with `DIR/ca.pem`, `DIR/helper.pem`, `DIR/helper.key` |
 | `--timeout SECS` | 600 | Max run time of one job |
 | `--no-sandbox` | | Accept only compile-mode jobs |
-| `--coordinator ADDR` | | Register with a coordinator (`host:port`) and follow its settings |
+| `--coordinator ADDR` | | Register with a coordinator (`host:port`) and follow its settings. Several are tried in order. |
+| `--pool NAME` | `default` | Pool this helper belongs to |
 | `--name NAME` | host name | Name shown in the coordinator |
 | `--advertise ADDR` | as seen by the coordinator | Address initiators should use to reach this helper |
 | `--schedule HH:MM-HH:MM` | always | Only take jobs in this daily window (local time). Repeatable; `18:00-08:00` wraps around midnight. |
 | `--max-load X` | | Pause while the machine's load per CPU, not counting own jobs, is above `X` |
+| `--control PATH` | `control.sock` in `--workdir` | Local endpoint for `status`, `pause`, `resume` |
 | `--config FILE` | | Config file to read instead of the default one |
 
-A paused helper (outside its schedule, too busy, disabled in the coordinator)
-finishes running jobs and rejects new ones; initiators run those locally and
-skip the helper for 30 seconds.
+A paused helper (outside its schedule, too busy, disabled in the coordinator,
+paused locally) finishes running jobs and rejects new ones; initiators run
+those locally and skip the helper for 30 seconds.
+
+On the helper machine itself, `corefarm-helper status` shows slots, running
+jobs and the coordinator connection, and `corefarm-helper pause --for 2h` /
+`resume` take the cores back for a while. On Windows, `corefarm-helper
+service install` runs the helper as a service.
 
 #### Sandbox requirements
 
@@ -295,6 +321,10 @@ sudo sysctl -w kernel.apparmor_restrict_unprivileged_userns=0
 | `COREFARM_CACHE` | `corefarm` | `1`: use the [result cache](#result-cache); `0`: don't, even if the config file enables it |
 | `COREFARM_CACHE_DIR` | `corefarm` | Result cache directory (default `~/.cache/corefarm/results`) |
 | `COREFARM_CACHE_SIZE` | `corefarm` | Result cache size limit in MB (default 5120) |
+| `COREFARM_CACHE_REMOTE` | `corefarm` | Shared cache server, `http(s)://host:port` |
+| `COREFARM_CACHE_TOKEN` | `corefarm` | Bearer token for the shared cache |
+| `COREFARM_CACHE_REMOTE_READ_ONLY` | `corefarm` | `1`: download from the shared cache, never upload |
+| `COREFARM_CACHE_REMOTE_CA` | `corefarm` | CA certificate of an `https` shared cache (default: `ca.pem` in `[daemon] tls`) |
 | `COREFARM_CONFIG` | all | Config file to read; no other file is considered |
 | `COREFARM_FS_TRACE` | `corefarm-helper` | File to log every file request of sandboxed jobs to, for debugging |
 
@@ -318,8 +348,45 @@ interception only routes jobs, it never decides what is cached. A hit is
 answered on the initiator without asking for a slot, with or without
 `corefarmd`. Options whose output can't be reproduced from the key
 (`--coverage`, `-fprofile-*`, `-gsplit-dwarf`, `-frecord-*`, `-ftime-trace`,
-...) are never cached. See the
+...) are never cached.
+
+A team can share results through `corefarm cache serve`, a small HTTP(S)
+server with separate read and write tokens: CI uploads, developers download.
+
+```sh
+corefarm cache serve --listen 0.0.0.0:7710 --dir /var/lib/corefarm/cache \
+    --read-token-file read.tokens --write-token-file write.tokens --tls /etc/corefarm/tls
+# CI:         COREFARM_CACHE_REMOTE=https://cache:7710 COREFARM_CACHE_TOKEN=<write token>
+# developers: [cache] remote = "https://cache:7710", remote_token = "<read token>", remote_read_only = true
+```
+
+Order: local cache, then the shared cache (hits are kept locally), then the
+compile, whose result is uploaded unless read-only. Any shared-cache problem
+is a miss and never breaks the build. See the
 [cache documentation](https://thorsten-klein.github.io/corefarm/cache.html).
+
+## Task files
+
+`corefarm tasks FILE [-j N] [--keep-going]` runs commands described in a TOML
+file in dependency order and in parallel, each through `corefarmd`: on a helper
+in exec mode when allowed (`remote = true`, the default), locally otherwise.
+
+```toml
+[[task]]
+id = "blur.frag"
+command = ["glslc", "-O", "shaders/blur.frag", "-o", "out/blur.spv"]
+
+[[task]]
+id = "pack"
+command = ["python3", "pack.py", "out/"]
+after = ["blur.frag"]
+remote = false
+```
+
+Programs besides compilers that intercepted builds may send to helpers are
+listed in `[daemon] remote_tools = ["protoc", "glslc"]` (or `corefarm run
+--exec`); everything else runs locally. See the
+[task file documentation](https://thorsten-klein.github.io/corefarm/tasks.html).
 
 ## Coordinator and web UI
 
@@ -332,12 +399,18 @@ corefarm-helper --listen 0.0.0.0:7700 --tls DIR --coordinator coord:7690 --sched
 corefarmd --tls DIR --coordinator coord:7690
 ```
 
-Helpers register themselves; initiators get the list of usable helpers every
-two seconds and report finished jobs. The web UI (`http://127.0.0.1:7680/`,
-loopback only by default; use an SSH tunnel) shows helpers, builds and recent
-jobs, and lets you enable or disable helpers, change their donated slots, cap
-the helper slots per initiator and keep busy or low-memory helpers out of the
-pool. The same actions are available as a JSON API:
+Helpers register themselves; initiators get the usable helpers of their pool
+every two seconds, share them fairly by priority with other initiators that
+build at the same time, and report finished jobs. The web UI
+(`http://127.0.0.1:7680/`, loopback only by default; use an SSH tunnel, or
+`--users FILE` for a login with admin and viewer roles) shows helpers,
+initiators, builds with a live per-slot timeline, farm utilization, time
+saved and an audit log, and lets you enable or disable helpers, change their
+donated slots and pools, set initiator priorities, cap the helper slots per
+initiator and keep busy or low-memory helpers out of the pool. Optional
+`scale_up`/`scale_down` commands add cloud helpers when builds queue up.
+History is kept on disk and exported as CSV. The same actions are available
+as a JSON API:
 
 ```sh
 curl -s http://127.0.0.1:7680/api/state
@@ -447,8 +520,9 @@ on the initiator. Writes elsewhere make the job run locally instead.
 
 **On the helper.** Each job runs as the helper's user in a new user and mount
 namespace with `no_new_privs`, its own `/tmp`, a read-only view of the
-initiator's files and a throwaway overlay for writes. The network is not
-isolated yet. Compile-mode jobs only run known compiler names and refuse
+initiator's files and a throwaway overlay for writes, and in its own network
+namespace with only loopback, unless both the initiator and the helper allow
+network access (`--allow-network`). Compile-mode jobs only run known compiler names and refuse
 plugin, spec, wrapper and output-path flags.
 
 **Locally.** `corefarm-helper` listens on loopback unless told otherwise and
@@ -502,18 +576,19 @@ doc/                 Sphinx documentation (GitHub Pages)
 | **M2** | Content-addressed cache on helpers, metadata cache, mutual TLS, compression | ✅ |
 | **M3** | Process interception (`LD_PRELOAD`): any build system, no `CC=` needed, non-compiler tools | ✅ |
 | **M4** | Config file, coordinator with web UI (helper discovery, build monitor, adjustable donated cores, schedules, limits per initiator, load-aware helper selection), result cache with ccache-style keys (compiler + command line + preprocessed source) | ✅ |
+| **M5** | Build monitor timeline, persistent history and statistics, CSV export, build summary after `corefarm run` | ✅ |
+| **M6** | Shared result cache server, task files (shaders, assets, test shards), allow list of remote tools | ✅ |
+| **M7** | MSVC: `cl.exe` / `clang-cl` jobs, `/Zi` → `/Z7`, helper toolchains, MSBuild and CMake integration (not yet verified with Visual Studio itself) | ✅ |
+| **M8** | Pools, priorities and fair share; coordinator login, roles and audit log; autoscale hooks; coordinator failover; sandbox network isolation; block-wise transfer; packages, install script, Windows services, helper status/pause/resume | ✅ |
 
 Known limitations:
 - Exec mode is Linux to Linux on the same CPU architecture. Other combinations use compile mode.
-- Files are transferred whole. The first job on a fresh helper pays for large
-  files such as `locale-archive`; later jobs read them from the cache.
-- The sandbox does not isolate the network yet.
 - In compile mode, helpers need the same compiler version as the initiator, and preprocessing uses initiator CPU.
-- Without a coordinator, helpers come from a static list per initiator. The
-  coordinator's limit per initiator is a fixed cap, not a fair share.
-- The coordinator's web UI has no login; keep it on loopback or behind an
-  authenticating proxy. Build history is kept in memory only.
-- The result cache is local to one machine.
+- MSVC precompiled headers are never used remotely; the `cl.exe` path isn't verified with Visual Studio itself yet.
+- Coordinator failover has no state replication; login sessions are in memory; the UI is plain HTTP (use a reverse proxy for HTTPS).
+- No tray icon, no MSI, no macOS release archives yet.
+
+See the [roadmap](https://thorsten-klein.github.io/corefarm/roadmap.html) for the full list.
 
 ## Comparison
 

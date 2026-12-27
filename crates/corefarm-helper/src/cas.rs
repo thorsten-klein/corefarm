@@ -34,6 +34,13 @@ pub struct Claim<'a> {
     digest: Digest,
 }
 
+/// Result of [`Cas::try_claim`].
+pub enum TryClaim<'a> {
+    Stored(PathBuf),
+    Claimed(Claim<'a>),
+    Busy,
+}
+
 impl Drop for Claim<'_> {
     fn drop(&mut self) {
         self.cas.fetching.lock().unwrap().remove(&self.digest);
@@ -83,6 +90,18 @@ impl Cas {
             }
             fetching = self.fetched.wait(fetching).unwrap();
         }
+    }
+
+    /// Like [`Cas::claim`], but never waits: `Busy` when another caller is
+    /// fetching the blob. A job fetching several blocks takes what it can
+    /// and waits for the rest only after releasing its own claims, so two
+    /// jobs claiming overlapping sets can't wait on each other.
+    pub fn try_claim(&self, d: &Digest) -> TryClaim<'_> {
+        let mut fetching = self.fetching.lock().unwrap();
+        if let Some(p) = self.get(d) {
+            return TryClaim::Stored(p);
+        }
+        if fetching.insert(*d) { TryClaim::Claimed(Claim { cas: self, digest: *d }) } else { TryClaim::Busy }
     }
 
     /// Stores `data`, verifying it against `expected` when given.
@@ -204,6 +223,18 @@ mod tests {
         });
         assert_eq!(fetches.load(Ordering::SeqCst), 1);
         let _ = fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn try_claim_never_waits() {
+        let cas = Cas::open(tmp("try"), 1 << 20).unwrap();
+        let d = digest(b"x");
+        let TryClaim::Claimed(claim) = cas.try_claim(&d) else { panic!("first caller claims") };
+        assert!(matches!(cas.try_claim(&d), TryClaim::Busy));
+        cas.put(b"x", Some(&d)).unwrap();
+        drop(claim);
+        assert!(matches!(cas.try_claim(&d), TryClaim::Stored(_)));
+        let _ = fs::remove_dir_all(cas.dir());
     }
 
     #[test]

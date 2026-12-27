@@ -13,15 +13,16 @@
 
 use std::collections::HashMap;
 use std::io::Read;
-use std::path::Path;
-use std::sync::Mutex;
+use std::path::{Path, PathBuf};
+use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
 
 use anyhow::{Result, bail};
-use corefarm_proto::{ExecEvent, ExecJob, ExecResult, FsReply, FsRequest, Meta, read_frame, write_frame};
+use corefarm_proto::chunk::{BlockRange, BlockRef};
+use corefarm_proto::{Digest, ExecEvent, ExecJob, ExecResult, FsReply, FsRequest, Meta, read_frame, write_frame};
 use serde::{Deserialize, Serialize};
 
-use crate::cas::Cas;
+use crate::cas::{Cas, Claim, TryClaim};
 
 /// errno values used on the wire.
 pub const ENOENT: i32 = 2;
@@ -42,7 +43,54 @@ pub enum ParentMsg {
     Stat(Result<Meta, i32>),
     ReadDir(Result<Vec<(String, Meta)>, i32>),
     /// Path of a local file (in the content store) with the requested content.
+    /// Also the answer to `Blocks` when the whole file is stored already.
     File(Result<String, i32>),
+    Blocks(Result<Vec<BlockRef>, i32>),
+    /// Local paths of the blocks asked for with `ReadBlocks`, in order.
+    BlockFiles(Result<Vec<String>, i32>),
+}
+
+/// Whether a job gets network access: only when its initiator asks for it
+/// and this helper allows it. Either side can insist on isolation.
+pub fn network_allowed(helper_allows: bool, job_asks: bool) -> bool {
+    helper_allows && job_asks
+}
+
+/// What one job's file reads cost, so the effect of the content store and
+/// of block-wise transfer shows in the helper's log.
+#[derive(Default, Debug, Clone, Copy, PartialEq, Eq)]
+pub struct Transfer {
+    /// Sizes of the files whose content the job asked for.
+    pub files: u64,
+    /// Content fetched from `corefarmd`, uncompressed.
+    pub fetched: u64,
+    /// The same as sent over the network (compressed).
+    pub wire: u64,
+    pub blocks_fetched: u64,
+    /// Blocks found in the content store.
+    pub blocks_cached: u64,
+}
+
+impl Transfer {
+    pub fn add(&mut self, o: &Transfer) {
+        self.files += o.files;
+        self.fetched += o.fetched;
+        self.wire += o.wire;
+        self.blocks_fetched += o.blocks_fetched;
+        self.blocks_cached += o.blocks_cached;
+    }
+
+    pub fn summary(&self) -> String {
+        let mib = |b: u64| b as f64 / (1024.0 * 1024.0);
+        format!(
+            "files {:.1} MiB, fetched {:.1} MiB ({:.1} MiB on the wire), blocks {} fetched / {} cached",
+            mib(self.files),
+            mib(self.fetched),
+            mib(self.wire),
+            self.blocks_fetched,
+            self.blocks_cached
+        )
+    }
 }
 
 #[derive(Clone)]
@@ -56,15 +104,34 @@ type MetaKey = (u64, bool, String);
 
 /// Metadata of immutable paths (system directories), shared by all jobs of
 /// one `corefarmd` session. Saves a network round trip per header lookup.
+///
+/// Also keeps block lists of large files by content hash: those never go
+/// stale, so they are shared across sessions.
 pub struct MetaCache {
     ttl: Duration,
     max_entries: usize,
     map: Mutex<HashMap<MetaKey, (Instant, Cached)>>,
+    blocks: Mutex<HashMap<Digest, Arc<Vec<BlockRef>>>>,
 }
+
+/// Block lists kept in memory; at ~36 bytes per MiB of file, plenty.
+const MAX_BLOCK_LISTS: usize = 10_000;
 
 impl MetaCache {
     pub fn new(ttl: Duration, max_entries: usize) -> Self {
-        MetaCache { ttl, max_entries, map: Mutex::new(HashMap::new()) }
+        MetaCache { ttl, max_entries, map: Mutex::new(HashMap::new()), blocks: Mutex::default() }
+    }
+
+    fn block_list(&self, file: &Digest) -> Option<Arc<Vec<BlockRef>>> {
+        self.blocks.lock().unwrap().get(file).cloned()
+    }
+
+    fn put_block_list(&self, file: Digest, list: Arc<Vec<BlockRef>>) {
+        let mut map = self.blocks.lock().unwrap();
+        if map.len() >= MAX_BLOCK_LISTS {
+            map.clear();
+        }
+        map.insert(file, list);
     }
 
     fn get(&self, session: u64, dir: bool, path: &str) -> Option<Cached> {
@@ -98,6 +165,10 @@ fn ask<C: std::io::Read + std::io::Write + ?Sized>(conn: &mut C, req: FsRequest)
     read_frame(conn)
 }
 
+fn path_string(p: PathBuf) -> String {
+    p.to_string_lossy().into_owned()
+}
+
 /// Answers one file system request from a sandbox child.
 pub fn serve<C: std::io::Read + std::io::Write + ?Sized>(
     conn: &mut C,
@@ -105,60 +176,209 @@ pub fn serve<C: std::io::Read + std::io::Write + ?Sized>(
     meta: &MetaCache,
     job: &ExecJob,
     req: FsRequest,
+    stats: &mut Transfer,
 ) -> Result<ParentMsg> {
     Ok(match req {
-        FsRequest::Stat(path) => {
-            let imm = is_immutable(job, &path);
-            if imm {
-                if let Some(Cached::Stat(r)) = meta.get(job.session, false, &path) {
-                    return Ok(ParentMsg::Stat(r));
-                }
-            }
-            let FsReply::Stat(r) = ask(conn, FsRequest::Stat(path.clone()))? else { bail!("expected Stat reply") };
-            if imm && cacheable(&r) {
-                meta.put(job.session, false, &path, Cached::Stat(r.clone()));
-            }
-            ParentMsg::Stat(r)
-        }
-        FsRequest::ReadDir(path) => {
-            let imm = is_immutable(job, &path);
-            if imm {
-                if let Some(Cached::Dir(r)) = meta.get(job.session, true, &path) {
-                    return Ok(ParentMsg::ReadDir(r));
-                }
-            }
-            let FsReply::ReadDir(r) = ask(conn, FsRequest::ReadDir(path.clone()))? else {
-                bail!("expected ReadDir reply")
-            };
-            if imm && cacheable(&r) {
-                meta.put(job.session, true, &path, Cached::Dir(r.clone()));
-            }
-            ParentMsg::ReadDir(r)
-        }
-        FsRequest::Read { path, hash } => {
-            // Held until the blob is stored (or the fetch failed).
-            let _claim = match hash.as_ref().map(|h| cas.claim(h)) {
-                Some(Ok(p)) => return Ok(ParentMsg::File(Ok(p.to_string_lossy().into_owned()))),
-                Some(Err(claim)) => Some(claim),
-                None => None,
-            };
-            let FsReply::Read(r) = ask(conn, FsRequest::Read { path, hash })? else { bail!("expected Read reply") };
-            match r {
-                Ok(blob) => {
-                    let data = blob.unpack()?;
-                    match cas.put(&data, hash.as_ref()) {
-                        Ok((_, p)) => ParentMsg::File(Ok(p.to_string_lossy().into_owned())),
-                        Err(_) => ParentMsg::File(Err(ESTALE)),
-                    }
-                }
-                Err(e) => ParentMsg::File(Err(e)),
-            }
+        FsRequest::Stat(path) => serve_stat(conn, meta, job, path)?,
+        FsRequest::ReadDir(path) => serve_read_dir(conn, meta, job, path)?,
+        FsRequest::Read { path, hash } => serve_read(conn, cas, path, hash, stats)?,
+        FsRequest::Blocks { path, hash } => serve_blocks(conn, cas, meta, path, hash, stats)?,
+        FsRequest::ReadBlocks { path, blocks } => {
+            ParentMsg::BlockFiles(serve_read_blocks(conn, cas, &path, &blocks, stats)?)
         }
     })
 }
 
+fn serve_stat<C: std::io::Read + std::io::Write + ?Sized>(
+    conn: &mut C,
+    meta: &MetaCache,
+    job: &ExecJob,
+    path: String,
+) -> Result<ParentMsg> {
+    let imm = is_immutable(job, &path);
+    if imm {
+        if let Some(Cached::Stat(r)) = meta.get(job.session, false, &path) {
+            return Ok(ParentMsg::Stat(r));
+        }
+    }
+    let FsReply::Stat(r) = ask(conn, FsRequest::Stat(path.clone()))? else { bail!("expected Stat reply") };
+    if imm && cacheable(&r) {
+        meta.put(job.session, false, &path, Cached::Stat(r.clone()));
+    }
+    Ok(ParentMsg::Stat(r))
+}
+
+fn serve_read_dir<C: std::io::Read + std::io::Write + ?Sized>(
+    conn: &mut C,
+    meta: &MetaCache,
+    job: &ExecJob,
+    path: String,
+) -> Result<ParentMsg> {
+    let imm = is_immutable(job, &path);
+    if imm {
+        if let Some(Cached::Dir(r)) = meta.get(job.session, true, &path) {
+            return Ok(ParentMsg::ReadDir(r));
+        }
+    }
+    let FsReply::ReadDir(r) = ask(conn, FsRequest::ReadDir(path.clone()))? else { bail!("expected ReadDir reply") };
+    if imm && cacheable(&r) {
+        meta.put(job.session, true, &path, Cached::Dir(r.clone()));
+    }
+    Ok(ParentMsg::ReadDir(r))
+}
+
+fn file_len(p: &std::path::Path) -> u64 {
+    std::fs::metadata(p).map_or(0, |m| m.len())
+}
+
+fn serve_read<C: std::io::Read + std::io::Write + ?Sized>(
+    conn: &mut C,
+    cas: &Cas,
+    path: String,
+    hash: Option<Digest>,
+    stats: &mut Transfer,
+) -> Result<ParentMsg> {
+    // Held until the blob is stored (or the fetch failed).
+    let _claim = match hash.as_ref().map(|h| cas.claim(h)) {
+        Some(Ok(p)) => {
+            stats.files += file_len(&p);
+            return Ok(ParentMsg::File(Ok(path_string(p))));
+        }
+        Some(Err(claim)) => Some(claim),
+        None => None,
+    };
+    let FsReply::Read(r) = ask(conn, FsRequest::Read { path, hash })? else { bail!("expected Read reply") };
+    let blob = match r {
+        Ok(blob) => blob,
+        Err(e) => return Ok(ParentMsg::File(Err(e))),
+    };
+    stats.wire += blob.data.len() as u64;
+    let data = blob.unpack()?;
+    stats.fetched += data.len() as u64;
+    stats.files += data.len() as u64;
+    Ok(match cas.put(&data, hash.as_ref()) {
+        Ok((_, p)) => ParentMsg::File(Ok(path_string(p))),
+        Err(_) => ParentMsg::File(Err(ESTALE)),
+    })
+}
+
+fn serve_blocks<C: std::io::Read + std::io::Write + ?Sized>(
+    conn: &mut C,
+    cas: &Cas,
+    meta: &MetaCache,
+    path: String,
+    hash: Digest,
+    stats: &mut Transfer,
+) -> Result<ParentMsg> {
+    // Fetched whole before (or small enough to be one block): no need to
+    // go block by block.
+    if let Some(p) = cas.get(&hash) {
+        stats.files += file_len(&p);
+        return Ok(ParentMsg::File(Ok(path_string(p))));
+    }
+    let list = match meta.block_list(&hash) {
+        Some(l) => l,
+        None => {
+            let FsReply::Blocks(r) = ask(conn, FsRequest::Blocks { path, hash })? else {
+                bail!("expected Blocks reply")
+            };
+            match r {
+                Ok(l) => {
+                    let l = Arc::new(l);
+                    meta.put_block_list(hash, Arc::clone(&l));
+                    l
+                }
+                Err(e) => return Ok(ParentMsg::Blocks(Err(e))),
+            }
+        }
+    };
+    stats.files += list.iter().map(|b| u64::from(b.len)).sum::<u64>();
+    Ok(ParentMsg::Blocks(Ok(list.as_ref().clone())))
+}
+
+/// Local paths of `blocks`, fetching the ones not in the content store in
+/// one request. Blocks another job is fetching right now are waited for
+/// afterwards, once this job holds no claims (see [`Cas::try_claim`]).
+fn serve_read_blocks<C: std::io::Read + std::io::Write + ?Sized>(
+    conn: &mut C,
+    cas: &Cas,
+    path: &str,
+    blocks: &[BlockRange],
+    stats: &mut Transfer,
+) -> Result<Result<Vec<String>, i32>> {
+    let mut paths: Vec<Option<PathBuf>> = vec![None; blocks.len()];
+    let mut claimed: Vec<(usize, Claim)> = Vec::new();
+    let mut busy = Vec::new();
+    for (i, b) in blocks.iter().enumerate() {
+        match cas.try_claim(&b.hash) {
+            TryClaim::Stored(p) => {
+                stats.blocks_cached += 1;
+                paths[i] = Some(p);
+            }
+            TryClaim::Claimed(c) => claimed.push((i, c)),
+            TryClaim::Busy => busy.push(i),
+        }
+    }
+    let want: Vec<usize> = claimed.iter().map(|(i, _)| *i).collect();
+    if let Err(e) = fetch_blocks(conn, cas, path, blocks, &want, &mut paths, stats)? {
+        return Ok(Err(e));
+    }
+    drop(claimed);
+    for i in busy {
+        match cas.claim(&blocks[i].hash) {
+            Ok(p) => {
+                stats.blocks_cached += 1;
+                paths[i] = Some(p);
+            }
+            // The other job's fetch failed; try ourselves.
+            Err(_claim) => {
+                if let Err(e) = fetch_blocks(conn, cas, path, blocks, &[i], &mut paths, stats)? {
+                    return Ok(Err(e));
+                }
+            }
+        }
+    }
+    Ok(Ok(paths.into_iter().map(|p| path_string(p.expect("every block resolved"))).collect()))
+}
+
+/// Fetches `blocks[i]` for every `i` in `want` and stores them. The outer
+/// error is a broken connection; the inner one an errno for the job.
+fn fetch_blocks<C: std::io::Read + std::io::Write + ?Sized>(
+    conn: &mut C,
+    cas: &Cas,
+    path: &str,
+    blocks: &[BlockRange],
+    want: &[usize],
+    paths: &mut [Option<PathBuf>],
+    stats: &mut Transfer,
+) -> Result<Result<(), i32>> {
+    if want.is_empty() {
+        return Ok(Ok(()));
+    }
+    let req = FsRequest::ReadBlocks { path: path.to_owned(), blocks: want.iter().map(|&i| blocks[i]).collect() };
+    let FsReply::ReadBlocks(r) = ask(conn, req)? else { bail!("expected ReadBlocks reply") };
+    let blobs = match r {
+        Ok(b) if b.len() == want.len() => b,
+        Ok(_) => bail!("ReadBlocks reply has the wrong number of blocks"),
+        Err(e) => return Ok(Err(e)),
+    };
+    for (&i, blob) in want.iter().zip(blobs) {
+        stats.wire += blob.data.len() as u64;
+        let data = blob.unpack()?;
+        stats.fetched += data.len() as u64;
+        stats.blocks_fetched += 1;
+        match cas.put(&data, Some(&blocks[i].hash)) {
+            Ok((_, p)) => paths[i] = Some(p),
+            Err(_) => return Ok(Err(ESTALE)),
+        }
+    }
+    Ok(Ok(()))
+}
+
 /// Runs an `Exec` job: spawns the sandbox child, relays until it reports a
-/// result, and sends the final `ExecEvent` to `corefarmd`.
+/// result, and sends the final `ExecEvent` to `corefarmd`. `job` already
+/// says whether it may use the network (see [`network_allowed`]). Returns a
+/// summary for the log, and what the job's reads cost even when it failed.
 #[cfg(target_os = "linux")]
 pub fn run_exec<C: std::io::Read + std::io::Write + ?Sized>(
     conn: &mut C,
@@ -167,9 +387,9 @@ pub fn run_exec<C: std::io::Read + std::io::Write + ?Sized>(
     workdir: &Path,
     job: ExecJob,
     timeout: Duration,
+    stats: &mut Transfer,
 ) -> Result<String> {
     use std::process::{Command, Stdio};
-    use std::sync::Arc;
     use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 
     static NEXT_JOB: AtomicU64 = AtomicU64::new(0);
@@ -217,11 +437,17 @@ pub fn run_exec<C: std::io::Read + std::io::Write + ?Sized>(
     let outcome = loop {
         match read_frame::<_, ChildMsg>(&mut from_child) {
             Ok(ChildMsg::Fs(req)) => {
-                let reply = serve(conn, cas, meta, &job, req)?;
+                let reply = serve(conn, cas, meta, &job, req, stats)?;
                 write_frame(&mut to_child, &reply)?;
             }
             Ok(ChildMsg::Done(res)) => {
-                let summary = format!("{label} exit={} outputs={}", res.exit_code, res.outputs.len());
+                let summary = format!(
+                    "{label} exit={} outputs={} network={} ({})",
+                    res.exit_code,
+                    res.outputs.len(),
+                    if job.allow_network { "yes" } else { "isolated" },
+                    stats.summary()
+                );
                 write_frame(conn, &ExecEvent::Done(res))?;
                 break Ok(summary);
             }
@@ -262,6 +488,7 @@ impl Drop for RemoveDir<'_> {
 #[cfg(all(test, unix))]
 mod tests {
     use super::*;
+    use corefarm_proto::chunk::BlockRef;
     use corefarm_proto::{Blob, FileKind, digest};
     use std::collections::VecDeque;
     use std::io::Write;
@@ -320,6 +547,7 @@ mod tests {
             session: 42,
             immutable: vec!["/usr".into()],
             project: "/src".into(),
+            allow_network: false,
         }
     }
 
@@ -355,20 +583,29 @@ mod tests {
         ]);
         for _ in 0..3 {
             assert!(matches!(
-                serve(&mut d, &cas, &mc, &j, FsRequest::Stat("/usr/include/a.h".into())).unwrap(),
+                serve(&mut d, &cas, &mc, &j, FsRequest::Stat("/usr/include/a.h".into()), &mut Transfer::default())
+                    .unwrap(),
                 ParentMsg::Stat(Ok(_))
             ));
         }
         // Negative answers are cached too.
         for _ in 0..2 {
             assert!(matches!(
-                serve(&mut d, &cas, &mc, &j, FsRequest::Stat("/usr/include/missing.h".into())).unwrap(),
+                serve(
+                    &mut d,
+                    &cas,
+                    &mc,
+                    &j,
+                    FsRequest::Stat("/usr/include/missing.h".into()),
+                    &mut Transfer::default()
+                )
+                .unwrap(),
                 ParentMsg::Stat(Err(ENOENT))
             ));
         }
         // Project files are never cached.
         for _ in 0..2 {
-            serve(&mut d, &cas, &mc, &j, FsRequest::Stat("/src/a.c".into())).unwrap();
+            serve(&mut d, &cas, &mc, &j, FsRequest::Stat("/src/a.c".into()), &mut Transfer::default()).unwrap();
         }
         assert_eq!(d.requests().len(), 4, "1 + 1 cached lookups, 2 uncached project lookups");
 
@@ -376,7 +613,7 @@ mod tests {
         let mut j2 = job();
         j2.session = 43;
         let mut d2 = FakeDaemon::new(&[FsReply::Stat(Ok(meta(FileKind::File, None)))]);
-        serve(&mut d2, &cas, &mc, &j2, FsRequest::Stat("/usr/include/a.h".into())).unwrap();
+        serve(&mut d2, &cas, &mc, &j2, FsRequest::Stat("/usr/include/a.h".into()), &mut Transfer::default()).unwrap();
         assert_eq!(d2.requests().len(), 1);
     }
 
@@ -389,9 +626,15 @@ mod tests {
         let h = digest(&content);
         let mut d = FakeDaemon::new(&[FsReply::Read(Ok(Blob::pack(&content)))]);
         for _ in 0..3 {
-            let ParentMsg::File(Ok(p)) =
-                serve(&mut d, &cas, &mc, &j, FsRequest::Read { path: "/src/x.h".into(), hash: Some(h) }).unwrap()
-            else {
+            let ParentMsg::File(Ok(p)) = serve(
+                &mut d,
+                &cas,
+                &mc,
+                &j,
+                FsRequest::Read { path: "/src/x.h".into(), hash: Some(h) },
+                &mut Transfer::default(),
+            )
+            .unwrap() else {
                 panic!("expected file")
             };
             assert_eq!(std::fs::read(p).unwrap(), content);
@@ -404,9 +647,86 @@ mod tests {
         let cas = cas("stale");
         let mc = MetaCache::new(Duration::from_secs(60), 1000);
         let mut d = FakeDaemon::new(&[FsReply::Read(Ok(Blob::pack(b"changed")))]);
-        let r =
-            serve(&mut d, &cas, &mc, &job(), FsRequest::Read { path: "/src/x".into(), hash: Some(digest(b"orig")) })
-                .unwrap();
+        let r = serve(
+            &mut d,
+            &cas,
+            &mc,
+            &job(),
+            FsRequest::Read { path: "/src/x".into(), hash: Some(digest(b"orig")) },
+            &mut Transfer::default(),
+        )
+        .unwrap();
         assert!(matches!(r, ParentMsg::File(Err(ESTALE))));
+    }
+
+    #[test]
+    fn network_needs_both_sides() {
+        assert!(!network_allowed(false, false));
+        assert!(!network_allowed(false, true), "helper forbids");
+        assert!(!network_allowed(true, false), "job did not ask");
+        assert!(network_allowed(true, true));
+    }
+
+    fn range(data: &[u8], offset: u64) -> BlockRange {
+        BlockRange { offset, len: data.len() as u32, hash: digest(data) }
+    }
+
+    #[test]
+    fn block_lists_are_cached_by_content() {
+        let cas = cas("lists");
+        let mc = MetaCache::new(Duration::from_secs(60), 1000);
+        let list = vec![BlockRef { len: 3, hash: digest(b"abc") }, BlockRef { len: 3, hash: digest(b"def") }];
+        let file = digest(b"abcdef");
+        let mut d = FakeDaemon::new(&[FsReply::Blocks(Ok(list.clone()))]);
+        let mut t = Transfer::default();
+        for session in [1, 2] {
+            let mut j = job();
+            j.session = session;
+            let req = FsRequest::Blocks { path: "/src/big".into(), hash: file };
+            let ParentMsg::Blocks(Ok(got)) = serve(&mut d, &cas, &mc, &j, req, &mut t).unwrap() else { panic!() };
+            assert_eq!(got, list);
+        }
+        assert_eq!(d.requests().len(), 1, "block lists never go stale");
+        assert_eq!(t.files, 12);
+
+        // Once the whole file is stored, it is served as such.
+        cas.put(b"abcdef", None).unwrap();
+        let req = FsRequest::Blocks { path: "/src/big".into(), hash: file };
+        assert!(matches!(serve(&mut d, &cas, &mc, &job(), req, &mut t).unwrap(), ParentMsg::File(Ok(_))));
+    }
+
+    #[test]
+    fn only_missing_blocks_are_fetched() {
+        let cas = cas("blocks");
+        let mc = MetaCache::new(Duration::from_secs(60), 1000);
+        // Version 1 of a file: blocks a, b. Version 2: a, c (b changed).
+        let (a, b, c) = (b"aaaa".as_slice(), b"bbbb".as_slice(), b"cccc".as_slice());
+        let mut d = FakeDaemon::new(&[
+            FsReply::ReadBlocks(Ok(vec![Blob::pack(a), Blob::pack(b)])),
+            FsReply::ReadBlocks(Ok(vec![Blob::pack(c)])),
+        ]);
+        let mut t = Transfer::default();
+        let v1 = FsRequest::ReadBlocks { path: "/src/f".into(), blocks: vec![range(a, 0), range(b, 4)] };
+        let ParentMsg::BlockFiles(Ok(p1)) = serve(&mut d, &cas, &mc, &job(), v1, &mut t).unwrap() else { panic!() };
+        assert_eq!(std::fs::read(&p1[1]).unwrap(), b);
+        let v2 = FsRequest::ReadBlocks { path: "/src/f".into(), blocks: vec![range(a, 0), range(c, 4)] };
+        let ParentMsg::BlockFiles(Ok(p2)) = serve(&mut d, &cas, &mc, &job(), v2, &mut t).unwrap() else { panic!() };
+        assert_eq!(p2[0], p1[0], "unchanged block reused");
+        assert_eq!(std::fs::read(&p2[1]).unwrap(), c);
+        let reqs = d.requests();
+        assert_eq!(reqs.len(), 2);
+        assert!(matches!(&reqs[1], FsRequest::ReadBlocks { blocks, .. } if blocks == &[range(c, 4)]));
+        assert_eq!((t.blocks_fetched, t.blocks_cached, t.fetched), (3, 1, 12));
+    }
+
+    #[test]
+    fn corrupt_block_is_stale() {
+        let cas = cas("badblock");
+        let mc = MetaCache::new(Duration::from_secs(60), 1000);
+        let mut d = FakeDaemon::new(&[FsReply::ReadBlocks(Ok(vec![Blob::pack(b"evil")]))]);
+        let req = FsRequest::ReadBlocks { path: "/src/f".into(), blocks: vec![range(b"good", 0)] };
+        let r = serve(&mut d, &cas, &mc, &job(), req, &mut Transfer::default()).unwrap();
+        assert!(matches!(r, ParentMsg::BlockFiles(Err(ESTALE))));
+        assert!(cas.get(&digest(b"evil")).is_none());
     }
 }

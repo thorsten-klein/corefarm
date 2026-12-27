@@ -62,14 +62,40 @@ Options
    Longest time to wait for one remote job. After that, the job runs
    locally. Default: 600.
 
-.. option:: --coordinator ADDR
+.. option:: --coordinator ADDR[,ADDR...]
 
    Get helpers from a :doc:`coordinator <corefarm-coordinator>`
    (``host:port``, usually port 7690) and report every finished job to it.
-   The daemon registers as ``user@host``, polls the coordinator for the list
-   of usable helpers every 2 seconds and follows its limits. If the
-   coordinator is unreachable, the daemon keeps the helpers it has and
-   retries every 5 seconds.
+   The daemon registers as ``user@host``, reports its finished jobs and its
+   demand (jobs that could run on helpers) every 2 seconds, gets back the
+   usable helpers of its :option:`--pool` and its fair share of them, and
+   follows those limits.
+
+   Several coordinators (comma-separated, or the option repeated) are tried
+   in order; the first that answers is used. While connected to a later one,
+   the daemon tries the first one again every 60 seconds. If none answers,
+   the daemon keeps the helpers from the last list and retries every 5
+   seconds. See :ref:`coordinator-failover`.
+
+.. option:: --pool NAME
+
+   Use only the coordinator's helpers of this pool. Default: ``default``. A
+   pool set for this initiator in the coordinator's UI overrides it. See
+   :ref:`pools`.
+
+.. option:: --priority N
+
+   Weight of this initiator when the coordinator shares a pool's slots
+   between initiators that have work at the same time. Default: 1. An
+   initiator with priority 3 gets three times the slots of one with
+   priority 1. A priority set in the UI overrides it. See :ref:`fair-share`.
+
+.. option:: --allow-network
+
+   Ask helpers to give this initiator's exec-mode jobs network access. Only
+   helpers started with :option:`corefarm-helper --allow-network` grant it;
+   elsewhere jobs stay isolated. For single commands, use
+   :envvar:`COREFARM_ALLOW_NETWORK` instead. See :ref:`network-isolation`.
 
 .. option:: --config FILE
 
@@ -120,8 +146,13 @@ Behaviour
 * A helper that fails during a job is skipped for 30 seconds. So is a helper
   that rejects a job because it has paused itself (schedule, load, disabled
   in the coordinator).
-* The coordinator's *max helper slots per initiator* limits how many jobs this
-  daemon runs on helpers at once, static helpers included.
+* The coordinator's remote job limit (its *max remote jobs per initiator*,
+  or the fair share while other initiators of the pool have work) limits how
+  many jobs this daemon runs on helpers at once, static helpers included.
+* Each job is reported with its start time, duration, where it ran, its slot
+  number on that machine (the lane in the coordinator's timeline) and whether
+  it succeeded. Jobs on local slots learn their exit code from the
+  ``corefarm`` wrapper.
 * Each job's outcome is logged on stderr, one line per job; see
   :ref:`log-format`.
 

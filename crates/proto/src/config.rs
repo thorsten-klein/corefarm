@@ -12,10 +12,14 @@
 //! [daemon]
 //! local_slots = 8
 //! helpers = ["buildbox1:7700=16", "buildbox2:7700"]
-//! coordinator = "coord:7690"
+//! coordinator = ["coord:7690", "coord2:7690"]   # or one string
+//! pool = "default"
+//! priority = 1
 //! exports = ["/home/me/sdk"]
 //! tls = "/home/me/.config/corefarm/tls"
 //! timeout = 600
+//! allow_network = false
+//! remote_tools = ["glslc", "protoc"]
 //!
 //! [helper]
 //! listen = "0.0.0.0:7700"
@@ -23,14 +27,21 @@
 //! coordinator = "coord:7690"
 //! schedule = ["18:00-08:00"]
 //! max_load = 0.8
+//! allow_network = false
+//! pool = "default"
 //!
 //! [cache]
 //! enabled = true
 //! size_mb = 5120
+//! remote = "https://cache.example.com:7710"
+//! remote_token = "..."
+//! remote_read_only = true
 //!
 //! [coordinator]
 //! listen = "0.0.0.0:7690"
 //! ui = "127.0.0.1:7680"
+//! users = "/etc/corefarm/users.toml"
+//! scale_up = "/usr/local/bin/add-helpers"
 //! ```
 
 use std::path::{Path, PathBuf};
@@ -53,10 +64,23 @@ pub struct DaemonConfig {
     pub local_slots: Option<usize>,
     /// `host:port[=slots]`
     pub helpers: Vec<String>,
-    pub coordinator: Option<String>,
+    /// One coordinator or several, tried in order.
+    #[serde(deserialize_with = "one_or_many")]
+    pub coordinator: Vec<String>,
+    /// Helper pool to use (default: `default`).
+    pub pool: Option<String>,
+    /// Weight of this initiator in the coordinator's fair share (default: 1).
+    pub priority: Option<u32>,
     pub exports: Vec<PathBuf>,
     pub tls: Option<PathBuf>,
     pub timeout: Option<u64>,
+    /// Ask helpers to give this initiator's exec jobs network access.
+    /// Granted only by helpers whose own `allow_network` is on.
+    pub allow_network: Option<bool>,
+    /// Programs besides compilers (by file name) that `corefarm run`
+    /// intercepts and may send to helpers in exec mode. Everything else runs
+    /// locally.
+    pub remote_tools: Vec<String>,
 }
 
 #[derive(Deserialize, Debug, Default, Clone, PartialEq)]
@@ -69,7 +93,11 @@ pub struct HelperConfig {
     pub tls: Option<PathBuf>,
     pub timeout: Option<u64>,
     pub no_sandbox: Option<bool>,
-    pub coordinator: Option<String>,
+    /// One coordinator or several, tried in order.
+    #[serde(deserialize_with = "one_or_many")]
+    pub coordinator: Vec<String>,
+    /// Pool this helper belongs to (default: `default`).
+    pub pool: Option<String>,
     /// Name shown in the coordinator (default: host name).
     pub name: Option<String>,
     /// Address initiators should use to reach this helper, when it differs
@@ -81,6 +109,14 @@ pub struct HelperConfig {
     /// Stop taking jobs while the machine's load per CPU, not counting the
     /// helper's own jobs, is above this value (e.g. 0.8).
     pub max_load: Option<f64>,
+    /// Let exec jobs whose initiator asks for it use the network. Off: every
+    /// job runs in its own network namespace with only loopback.
+    pub allow_network: Option<bool>,
+    /// `clang-cl` for MSVC compile jobs: a path, or `"none"`. Default: search `PATH`.
+    pub clang_cl: Option<String>,
+    /// `cl.exe` for MSVC compile jobs: a path, or `"none"`. Default: search
+    /// `PATH` (Windows only).
+    pub cl: Option<String>,
 }
 
 #[derive(Deserialize, Debug, Default, Clone, PartialEq)]
@@ -89,6 +125,15 @@ pub struct CacheConfig {
     pub enabled: Option<bool>,
     pub dir: Option<PathBuf>,
     pub size_mb: Option<u64>,
+    /// Shared cache server, `http://host:port` or `https://host:port`.
+    pub remote: Option<String>,
+    /// Bearer token sent to the shared cache.
+    pub remote_token: Option<String>,
+    /// Only download from the shared cache, never upload.
+    pub remote_read_only: Option<bool>,
+    /// CA certificate that signed the cache server's certificate (`https`).
+    /// Default: `ca.pem` in the `[daemon] tls` directory.
+    pub remote_ca: Option<PathBuf>,
 }
 
 #[derive(Deserialize, Debug, Default, Clone, PartialEq)]
@@ -98,6 +143,34 @@ pub struct CoordinatorConfig {
     pub ui: Option<String>,
     pub tls: Option<PathBuf>,
     pub state: Option<PathBuf>,
+    /// Users and API tokens for the web UI; no file means no login.
+    pub users: Option<PathBuf>,
+    /// Jobs kept in the build history (memory and disk).
+    pub history_jobs: Option<usize>,
+    /// Command run when demand exceeds the offered slots.
+    pub scale_up: Option<String>,
+    /// Command run for a helper that has been idle.
+    pub scale_down: Option<String>,
+    /// How long demand must exceed the offered slots before `scale_up` runs.
+    pub scale_up_after_secs: Option<u64>,
+    /// How long a helper must be idle before `scale_down` runs for it.
+    pub scale_down_idle_mins: Option<u64>,
+    /// Least time between the starts of two scale commands.
+    pub scale_interval_secs: Option<u64>,
+}
+
+/// Accepts `"a"` as well as `["a", "b"]`.
+fn one_or_many<'de, D: serde::Deserializer<'de>>(d: D) -> Result<Vec<String>, D::Error> {
+    #[derive(Deserialize)]
+    #[serde(untagged)]
+    enum OneOrMany {
+        One(String),
+        Many(Vec<String>),
+    }
+    Ok(match OneOrMany::deserialize(d)? {
+        OneOrMany::One(s) => vec![s],
+        OneOrMany::Many(v) => v,
+    })
 }
 
 impl Config {
@@ -177,13 +250,17 @@ mod tests {
             local_slots = 8
             helpers = ["a:7700=16", "b:7700"]
             exports = ["/sdk"]
+            remote_tools = ["glslc"]
             [helper]
             slots = 4
             schedule = ["18:00-08:00"]
             max_load = 0.8
+            allow_network = true
             [cache]
             enabled = true
             size_mb = 100
+            remote = "http://cache:7710"
+            remote_read_only = true
             [coordinator]
             ui = "127.0.0.1:7680"
             "#,
@@ -193,8 +270,21 @@ mod tests {
         assert_eq!(c.daemon.helpers, ["a:7700=16", "b:7700"]);
         assert_eq!(c.helper.schedule, ["18:00-08:00"]);
         assert_eq!(c.helper.max_load, Some(0.8));
+        assert_eq!(c.helper.allow_network, Some(true));
+        assert_eq!(c.daemon.allow_network, None);
         assert_eq!(c.cache.enabled, Some(true));
+        assert_eq!(c.daemon.remote_tools, ["glslc"]);
+        assert_eq!(c.cache.remote.as_deref(), Some("http://cache:7710"));
+        assert_eq!(c.cache.remote_read_only, Some(true));
         assert_eq!(c.coordinator.ui.as_deref(), Some("127.0.0.1:7680"));
+    }
+
+    #[test]
+    fn coordinator_lists() {
+        let c = Config::parse("[daemon]\ncoordinator = \"a:1\"\n[helper]\ncoordinator = [\"a:1\", \"b:1\"]\n").unwrap();
+        assert_eq!(c.daemon.coordinator, ["a:1"]);
+        assert_eq!(c.helper.coordinator, ["a:1", "b:1"]);
+        assert!(Config::parse("").unwrap().daemon.coordinator.is_empty());
     }
 
     #[test]

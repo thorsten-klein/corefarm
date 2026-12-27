@@ -144,10 +144,43 @@ Each exec-mode job runs
 * with ``no_new_privs`` (no setuid escalation) and killed when the helper dies,
 * with a read-only view of the initiator's exported files, a throwaway overlay
   for writes, and its own ``/tmp``,
+* in its own network namespace (see below),
 * with a time limit (``--timeout``).
 
-Not isolated yet: the network, and ``/dev``, ``/proc`` and ``/sys``, which are
-the helper's. Run helpers under a dedicated user account.
+Not isolated yet: ``/dev``, ``/proc`` and ``/sys``, which are the helper's.
+Run helpers under a dedicated user account.
+
+.. _network-isolation:
+
+Network isolation
+~~~~~~~~~~~~~~~~~
+
+By default every exec-mode job gets a network namespace of its own in which
+only the loopback interface is up. Tools that talk to themselves over
+``127.0.0.1`` keep working, but a job can't reach the helper's network, the
+internet, or services listening on the helper's own loopback (a database, a
+local proxy, the helper's own port). Abstract Unix sockets are per network
+namespace too, so those of the helper's desktop session are out of reach.
+
+A job gets the helper's network only when **both** sides agree:
+
+* the initiator asks for it, for all its jobs (:option:`corefarmd
+  --allow-network`, ``[daemon] allow_network``) or for one command
+  (:envvar:`COREFARM_ALLOW_NETWORK`), **and**
+* the helper permits it (:option:`corefarm-helper --allow-network`,
+  ``[helper] allow_network``).
+
+The helper always has the last word: without its permission, requests are
+ignored and the job runs isolated. Only allow the network on helpers whose
+network a farm member may use, and keep in mind that such jobs can reach
+whatever the helper's machine can.
+
+The helper checks at startup that it can create network namespaces. If it
+can't, it fails closed: a job that should be isolated is never run without
+isolation. A helper without :option:`corefarm-helper --allow-network` then
+disables exec mode entirely (``sandbox: no``, compile mode still works); one
+with it runs only the jobs whose initiator asked for the network and rejects
+the others, which then run locally. See :ref:`troubleshoot-netns`.
 
 Compile-mode jobs run only known compiler names and refuse plugin, spec,
 wrapper and output-path flags. Each runs in its own scratch directory.
@@ -158,11 +191,35 @@ Coordinator
 * Without ``--tls``, anyone who can reach the coordinator's port can register
   a helper, which initiators then send jobs to, or read the list of helpers.
   Use ``--tls`` on any network you don't fully trust.
-* The web UI and JSON API have **no login**. They listen on loopback
-  (``127.0.0.1:7680``) by default, and the coordinator warns when told to
-  listen elsewhere. Reach the UI through an SSH tunnel, or put it behind a
-  reverse proxy that authenticates users.
-* Changing requests (``POST``) must carry the header ``X-Corefarm: 1``.
+* Without ``--users``, the web UI and JSON API have **no login**. They
+  listen on loopback (``127.0.0.1:7680``) by default, and the coordinator
+  warns when told to listen elsewhere without ``--users``. Reach the UI
+  through an SSH tunnel, or put it behind a reverse proxy that authenticates
+  users.
+* With ``--users FILE``, every page and API call needs a login: users sign in
+  on ``/login`` and get a session cookie; scripts send an API token as
+  ``Authorization: Bearer <token>``. Users and tokens have the role
+  ``admin`` (may change settings) or ``viewer`` (read only). See
+  :ref:`coordinator-login`.
+
+  * Passwords are stored as salted PBKDF2-HMAC-SHA256 hashes (600,000
+    iterations) made by ``corefarm-coordinator hash-password``; plain-text
+    passwords in the file are refused.
+  * API tokens are random 256-bit values made by
+    ``corefarm-coordinator gen-token``; the file only holds their SHA-256.
+  * Session cookies are random 256-bit values, ``HttpOnly`` and
+    ``SameSite=Strict``, and expire after 12 hours or on sign-out. They are
+    kept in memory, so a restart signs everybody out.
+  * A failed sign-in is answered after a one-second delay, which slows down
+    password guessing; there is no lockout.
+  * The UI speaks plain HTTP. On a network you don't trust, put it behind a
+    reverse proxy with HTTPS, or the password and cookie can be read on the
+    way.
+
+* Every settings change (helpers, initiators, farm settings) and every
+  autoscale command is recorded in the audit log with who, what and when.
+* Changing requests (``POST``) from a browser session must carry the header
+  ``X-Corefarm: 1``.
   Browsers don't send custom headers to another site without the server's
   permission (a CORS preflight, which the coordinator never approves), so a
   malicious web page you visit can't change farm settings through your
@@ -170,6 +227,9 @@ Coordinator
   other pages.
 * The coordinator only hands out helper addresses and settings; jobs and
   files never pass through it.
+* The ``scale_up`` and ``scale_down`` commands run as the coordinator's user
+  with the coordinator's environment. Only the configuration file and the
+  command line set them, never the UI or API.
 
 Result cache
 ------------

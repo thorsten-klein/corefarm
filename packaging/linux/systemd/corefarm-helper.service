@@ -1,0 +1,31 @@
+# corefarm helper: donates this machine's CPU cores to corefarm builds.
+# Installed by the corefarm packages and packaging/install.sh --helper.
+# Settings go into /etc/corefarm/config.toml ([helper] section); at least set
+# `listen` (the default only accepts connections from this machine) and `tls`.
+#
+#   sudo systemctl enable --now corefarm-helper
+#   sudo corefarm-helper status
+[Unit]
+Description=corefarm helper
+Documentation=https://thorsten-klein.github.io/corefarm/configuration/services.html
+After=network-online.target
+Wants=network-online.target
+
+[Service]
+User=corefarm
+Group=corefarm
+# The control socket for `corefarm-helper status|pause|resume` lives in
+# /run/corefarm-helper, where the command looks for it by default.
+RuntimeDirectory=corefarm-helper
+StateDirectory=corefarm/helper
+ExecStart=/usr/bin/corefarm-helper --config /etc/corefarm/config.toml --workdir /var/lib/corefarm/helper --control /run/corefarm-helper/control.sock
+Restart=on-failure
+# Lower priority than interactive work on this machine.
+Nice=10
+IOSchedulingClass=idle
+# No systemd sandboxing (PrivateUsers=, ProtectSystem=, RestrictNamespaces=
+# and the like): it would keep the helper from creating its own, stricter
+# per-job sandbox.
+
+[Install]
+WantedBy=multi-user.target
