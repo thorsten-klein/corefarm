@@ -1,18 +1,28 @@
-//! `corefarm-helper`: compiles preprocessed sources sent by `corefarmd`.
+//! `corefarm-helper`: runs jobs for `corefarmd` instances.
 //!
-//! M0: the helper needs a compiler with the same name as the initiator's.
-//! Target handling (any helper OS can serve any initiator OS):
-//! - helper compiler targets the job's triple: compile as-is;
-//! - otherwise, if both sides use clang: add `--target=<triple>`. The source is
-//!   already preprocessed, so no target headers or SDK are needed;
-//! - otherwise reject, and the initiator compiles locally.
+//! Two job types:
 //!
-//! Each job runs in its own scratch directory, which is removed afterwards.
+//! - **Compile** (any OS): compiles preprocessed source with this machine's
+//!   compiler. Needs a compiler with the same name as the initiator's.
+//!   - helper compiler targets the job's triple: compile as-is;
+//!   - otherwise, if both sides use clang: add `--target=<triple>`. The source
+//!     is already preprocessed, so no target headers or SDK are needed;
+//!   - otherwise reject, and the initiator compiles locally.
+//! - **Exec** (Linux, same OS/arch as the initiator): runs the initiator's own
+//!   command with the initiator's own binaries in a sandbox whose root file
+//!   system is the initiator's tree, served over the network (see `sandbox.rs`,
+//!   `vfs.rs`, `proxy.rs`). No toolchain needed on the helper.
 //!
-//! SECURITY: M0 has no authentication and no TLS. Anyone who can reach the
-//! listen address can make this machine run a compiler with chosen flags.
-//! The argument checks below are a sanity filter, not a sandbox. Default
-//! listen address is loopback; bind elsewhere only on a trusted network.
+//! SECURITY: without `--tls`, anyone who can reach the listen address can make
+//! this machine run jobs. With `--tls DIR`, only initiators holding a
+//! certificate from the farm's CA are accepted (see `corefarmd gen-certs`).
+
+mod cas;
+mod proxy;
+#[cfg(target_os = "linux")]
+mod sandbox;
+#[cfg(target_os = "linux")]
+mod vfs;
 
 use std::collections::HashMap;
 use std::fs;
@@ -22,42 +32,65 @@ use std::process::{Command, Stdio, exit};
 use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::{Arc, Condvar, Mutex};
 use std::thread;
-use std::time::Instant;
+use std::time::{Duration, Instant};
 
 use anyhow::{Context, Result, bail};
 use corefarm_proto::{
-    CompileJob, CompileResult, HelperReply, HelperRequest, PROTOCOL_VERSION, compiler_basename, exit_code,
-    normalize_triple, read_frame, write_frame,
+    CompileJob, CompileResult, Conn, ExecEvent, HelperInfo, HelperReply, HelperRequest, PROTOCOL_VERSION, Platform,
+    compiler_basename, exit_code, is_compiler_name as is_allowed_compiler, normalize_triple, read_frame, write_frame,
 };
 
-const USAGE: &str = "\
-usage: corefarm-helper [--listen ADDR] [--slots N] [--workdir DIR]
+use crate::cas::Cas;
+use crate::proxy::MetaCache;
 
-  --listen ADDR   TCP address to listen on (default: 127.0.0.1:7700)
-  --slots N       concurrent compile jobs (default: number of CPUs)
-  --workdir DIR   scratch space for jobs (default: $TMPDIR/corefarm-helper)";
+const USAGE: &str = "\
+usage: corefarm-helper [OPTIONS]
+
+  --listen ADDR       TCP address to listen on (default: 127.0.0.1:7700)
+  --slots N           concurrent jobs (default: number of CPUs)
+  --workdir DIR       scratch space and content cache (default: $TMPDIR/corefarm-helper)
+  --cache-size MB     content cache limit (default: 10240)
+  --tls DIR           require mutual TLS; uses DIR/ca.pem, DIR/helper.pem, DIR/helper.key
+  --timeout SECS      max run time of one job (default: 600)
+  --no-sandbox        never run Exec jobs (only preprocessed compiles)";
 
 struct Config {
     listen: String,
     slots: usize,
     workdir: PathBuf,
+    cache_mb: u64,
+    tls: Option<PathBuf>,
+    timeout: Duration,
+    no_sandbox: bool,
 }
 
-fn parse_args() -> Result<Config> {
+fn parse_args(args: impl Iterator<Item = String>) -> Result<Config> {
     let mut cfg = Config {
         listen: "127.0.0.1:7700".into(),
         slots: thread::available_parallelism().map(|n| n.get()).unwrap_or(1),
         workdir: std::env::temp_dir().join("corefarm-helper"),
+        cache_mb: 10240,
+        tls: None,
+        timeout: Duration::from_secs(600),
+        no_sandbox: false,
     };
-    let mut it = std::env::args().skip(1);
+    let mut it = args;
     while let Some(a) = it.next() {
         let mut value = || it.next().with_context(|| format!("{a} needs a value"));
         match a.as_str() {
             "--listen" => cfg.listen = value()?,
             "--slots" => cfg.slots = value()?.parse().context("--slots")?,
             "--workdir" => cfg.workdir = value()?.into(),
+            "--cache-size" => cfg.cache_mb = value()?.parse().context("--cache-size")?,
+            "--tls" => cfg.tls = Some(value()?.into()),
+            "--timeout" => cfg.timeout = Duration::from_secs(value()?.parse().context("--timeout")?),
+            "--no-sandbox" => cfg.no_sandbox = true,
             "-h" | "--help" => {
                 println!("{USAGE}");
+                exit(0);
+            }
+            "-V" | "--version" => {
+                println!("corefarm-helper {}", env!("CARGO_PKG_VERSION"));
                 exit(0);
             }
             other => bail!("unknown argument: {other}\n{USAGE}"),
@@ -103,8 +136,14 @@ struct CompilerInfo {
 
 struct Shared {
     slots: Slots,
+    slot_count: usize,
     workdir: PathBuf,
     compilers: Mutex<HashMap<String, Option<CompilerInfo>>>,
+    sandbox: bool,
+    cas: Cas,
+    meta: MetaCache,
+    timeout: Duration,
+    tls: Option<Arc<rustls::ServerConfig>>,
 }
 
 impl Shared {
@@ -152,18 +191,6 @@ fn probe_compiler(compiler: &str) -> Option<CompilerInfo> {
     let triple = run("-dumpmachine")?.trim().to_owned();
     let is_clang = run("--version")?.contains("clang");
     (!triple.is_empty()).then_some(CompilerInfo { triple, is_clang })
-}
-
-/// Accepts gcc/g++/cc/c++/clang/clang++ (any case), optionally with a target prefix
-/// (`x86_64-linux-gnu-gcc`) and/or version suffix (`gcc-13`, `clang-17.0`).
-fn is_allowed_compiler(name: &str) -> bool {
-    let name = &name.to_ascii_lowercase();
-    const NAMES: &[&str] = &["gcc", "g++", "cc", "c++", "clang", "clang++"];
-    let base = match name.rsplit_once('-') {
-        Some((b, v)) if !v.is_empty() && v.chars().all(|c| c.is_ascii_digit() || c == '.') => b,
-        _ => name,
-    };
-    NAMES.iter().any(|n| base == *n || base.strip_suffix(n).is_some_and(|p| p.ends_with('-')))
 }
 
 fn validate(job: &CompileJob) -> Result<(), String> {
@@ -220,11 +247,7 @@ fn execute(workdir: &Path, job: &CompileJob, target_args: &[String]) -> Result<C
     Ok(CompileResult { exit_code, stdout: out.stdout, stderr: out.stderr, object })
 }
 
-fn handle_conn(sh: &Shared, mut s: TcpStream) -> Result<()> {
-    s.set_nodelay(true)?;
-    let peer = s.peer_addr()?;
-    let HelperRequest::Compile { version, job } = read_frame(&mut s)?;
-
+fn handle_compile(sh: &Shared, peer: &str, version: u32, job: CompileJob) -> HelperReply {
     let reply = if version != PROTOCOL_VERSION {
         HelperReply::Rejected(format!("protocol version {version} not supported (helper speaks {PROTOCOL_VERSION})"))
     } else if let Err(why) = validate(&job).and_then(|()| sh.target_args(&job).map(|_| ())) {
@@ -236,7 +259,7 @@ fn handle_conn(sh: &Shared, mut s: TcpStream) -> Result<()> {
         match execute(&sh.workdir, &job, &target_args) {
             Ok(res) => {
                 eprintln!(
-                    "[corefarm-helper] {peer} {} exit={} {}ms",
+                    "[corefarm-helper] {peer} compile {} exit={} {}ms",
                     job.source,
                     res.exit_code,
                     start.elapsed().as_millis()
@@ -247,28 +270,147 @@ fn handle_conn(sh: &Shared, mut s: TcpStream) -> Result<()> {
         }
     };
     if let HelperReply::Rejected(why) = &reply {
-        eprintln!("[corefarm-helper] {peer} {} rejected: {why}", job.source);
+        eprintln!("[corefarm-helper] {peer} compile {} rejected: {why}", job.source);
     }
-    write_frame(&mut s, &reply)
+    reply
+}
+
+fn handle_exec(sh: &Shared, peer: &str, conn: &mut dyn Conn, version: u32, job: corefarm_proto::ExecJob) -> Result<()> {
+    let reject = |conn: &mut dyn Conn, why: String| -> Result<()> {
+        eprintln!("[corefarm-helper] {peer} exec {} rejected: {why}", job.label);
+        write_frame(conn, &ExecEvent::Rejected(why))
+    };
+    if version != PROTOCOL_VERSION {
+        return reject(conn, format!("protocol version {version} not supported (helper speaks {PROTOCOL_VERSION})"));
+    }
+    if !sh.sandbox {
+        return reject(conn, "sandbox not available on this helper".into());
+    }
+    #[cfg(target_os = "linux")]
+    {
+        let _slot = sh.slots.acquire();
+        let start = Instant::now();
+        let label = job.label.clone();
+        match proxy::run_exec(conn, &sh.cas, &sh.meta, &sh.workdir, job, sh.timeout) {
+            Ok(summary) => eprintln!("[corefarm-helper] {peer} exec {summary} {}ms", start.elapsed().as_millis()),
+            Err(e) => eprintln!("[corefarm-helper] {peer} exec {label} failed: {e:#}"),
+        }
+        Ok(())
+    }
+    #[cfg(not(target_os = "linux"))]
+    {
+        let _ = &job;
+        unreachable!("sandbox is never enabled off Linux")
+    }
+}
+
+fn handle_conn(sh: &Shared, s: TcpStream) -> Result<()> {
+    s.set_nodelay(true)?;
+    let peer = s.peer_addr()?.to_string();
+    let mut conn: Box<dyn Conn> = match &sh.tls {
+        Some(cfg) => {
+            s.set_read_timeout(Some(Duration::from_secs(10)))?;
+            let tls = corefarm_proto::tls::accept(cfg, s).with_context(|| format!("TLS from {peer}"))?;
+            tls.sock.set_read_timeout(None)?;
+            Box::new(tls)
+        }
+        None => Box::new(s),
+    };
+    match read_frame(&mut conn)? {
+        HelperRequest::Hello { .. } => {
+            let info = HelperInfo {
+                version: PROTOCOL_VERSION,
+                platform: Platform::current(),
+                sandbox: sh.sandbox,
+                slots: sh.slot_count as u32,
+            };
+            write_frame(&mut conn, &HelperReply::Hello(info))
+        }
+        HelperRequest::Compile { version, job } => {
+            let reply = handle_compile(sh, &peer, version, job);
+            write_frame(&mut conn, &reply)
+        }
+        HelperRequest::Exec { version, job } => handle_exec(sh, &peer, &mut *conn, version, job),
+    }
+}
+
+/// Whether this machine can run `Exec` jobs, with the reason if not.
+fn detect_sandbox(cfg: &Config) -> Result<(), String> {
+    if cfg.no_sandbox {
+        return Err("disabled by --no-sandbox".into());
+    }
+    if !cfg!(target_os = "linux") {
+        return Err("only supported on Linux".into());
+    }
+    #[cfg(unix)]
+    if unsafe { libc::getuid() } == 0 {
+        return Err("refusing to sandbox jobs as root; run the helper as an unprivileged user".into());
+    }
+    let dir = cfg.workdir.join(format!("probe-{}", std::process::id()));
+    fs::create_dir_all(&dir).map_err(|e| e.to_string())?;
+    let out = Command::new("/proc/self/exe").arg("sandbox-probe").arg(&dir).stdin(Stdio::null()).output();
+    let _ = fs::remove_dir_all(&dir);
+    match out {
+        Ok(o) if o.status.success() => Ok(()),
+        Ok(o) => Err(String::from_utf8_lossy(&o.stderr).trim().to_owned()),
+        Err(e) => Err(e.to_string()),
+    }
 }
 
 fn run() -> Result<()> {
-    let cfg = parse_args()?;
+    let mut args = std::env::args().skip(1).peekable();
+    match args.peek().map(String::as_str) {
+        #[cfg(target_os = "linux")]
+        Some("sandbox") => {
+            let dir = args.nth(1).context("sandbox needs a directory")?;
+            sandbox::main(Path::new(&dir));
+        }
+        #[cfg(target_os = "linux")]
+        Some("sandbox-probe") => {
+            let dir = args.nth(1).context("sandbox-probe needs a directory")?;
+            sandbox::probe(Path::new(&dir));
+        }
+        _ => {}
+    }
+    let cfg = parse_args(args)?;
     fs::create_dir_all(&cfg.workdir).with_context(|| format!("create {}", cfg.workdir.display()))?;
+    let tls = match &cfg.tls {
+        Some(dir) => Some(corefarm_proto::tls::server_config(&corefarm_proto::tls::TlsFiles::in_dir(dir, "helper"))?),
+        None => None,
+    };
+    let sandbox = match detect_sandbox(&cfg) {
+        Ok(()) => true,
+        Err(why) => {
+            eprintln!("[corefarm-helper] exec jobs disabled: {why}");
+            false
+        }
+    };
+    let cas = Cas::open(cfg.workdir.join("cas"), cfg.cache_mb * 1024 * 1024)?;
     let listener = TcpListener::bind(&cfg.listen).with_context(|| format!("bind {}", cfg.listen))?;
     let local = listener.local_addr()?;
-    eprintln!("[corefarm-helper] listening on {local} (slots: {})", cfg.slots);
-    if !local.ip().is_loopback() {
+    eprintln!(
+        "[corefarm-helper] listening on {local} (slots: {}, sandbox: {}, tls: {})",
+        cfg.slots,
+        if sandbox { "yes" } else { "no" },
+        if tls.is_some() { "yes" } else { "no" },
+    );
+    if !local.ip().is_loopback() && tls.is_none() {
         eprintln!(
-            "[corefarm-helper] WARNING: no authentication or TLS in M0. Anyone who can reach {local} \
-             can run compilers on this machine. Use only on a trusted network."
+            "[corefarm-helper] WARNING: no --tls. Anyone who can reach {local} can run jobs on this \
+             machine. Use only on a trusted network, or enable --tls."
         );
     }
 
     let shared = Arc::new(Shared {
         slots: Slots { free: Mutex::new(cfg.slots), cv: Condvar::new() },
+        slot_count: cfg.slots,
         workdir: cfg.workdir,
         compilers: Mutex::new(HashMap::new()),
+        sandbox,
+        cas,
+        meta: MetaCache::new(Duration::from_secs(600), 500_000),
+        timeout: cfg.timeout,
+        tls,
     });
     for conn in listener.incoming() {
         let s = match conn {
@@ -338,10 +480,17 @@ mod tests {
     /// on any OS serve initiators on any OS. Skipped when clang is missing.
     #[test]
     fn clang_cross_targets() {
+        let workdir = std::env::temp_dir().join(format!("corefarm-helper-test-{}", std::process::id()));
         let shared = Shared {
             slots: Slots { free: Mutex::new(1), cv: Condvar::new() },
-            workdir: std::env::temp_dir().join(format!("corefarm-helper-test-{}", std::process::id())),
+            slot_count: 1,
+            workdir: workdir.clone(),
             compilers: Mutex::new(HashMap::new()),
+            sandbox: false,
+            cas: Cas::open(workdir.join("cas"), 1 << 30).unwrap(),
+            meta: MetaCache::new(Duration::from_secs(1), 10),
+            timeout: Duration::from_secs(60),
+            tls: None,
         };
         if shared.compiler_info("clang").is_none() {
             eprintln!("clang not found, skipping");

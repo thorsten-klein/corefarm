@@ -178,6 +178,33 @@ pub fn analyze(compiler: &str, args: &[String]) -> Option<Plan> {
     Some(Plan { lang, source, output, preprocess_args: pre, remote_args: remote, target_args })
 }
 
+/// Whether a compiler invocation may run in the remote sandbox (`Exec` mode).
+/// Any compile step qualifies, including ones `analyze` rejects (several
+/// sources, `-S`, response files, `-x`), since the sandbox sees every file.
+/// Linking stays local: it reads many large inputs and is cheap on CPU.
+pub fn exec_eligible(args: &[String]) -> bool {
+    let compiles = args.iter().any(|a| a == "-c" || a == "-S");
+    let host_specific = args.iter().any(|a| a == "-" || (a.starts_with("-m") && a.ends_with("=native")));
+    compiles && !host_specific
+}
+
+/// Short description of a job for logs: the first input-like argument.
+pub fn label(program: &str, args: &[String]) -> String {
+    let name = corefarm_proto::compiler_basename(program);
+    let mut it = args.iter();
+    while let Some(a) = it.next() {
+        if a == "-o" || OTHER_WITH_VALUE.contains(&a.as_str()) || PRE_WITH_VALUE.contains(&a.as_str()) {
+            it.next();
+        } else if !a.starts_with('-') {
+            // Keep logs readable for `sh -c '<long script>'`.
+            let short: String = a.chars().take(48).collect();
+            let more = if short.len() < a.len() { "..." } else { "" };
+            return format!("{name} {short}{more}");
+        }
+    }
+    name.to_owned()
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -229,6 +256,23 @@ mod tests {
         assert_eq!(p.target_args, v(&["-target", "x86_64-linux-gnu"]));
         let p = analyze("clang", &v(&["--target=aarch64-linux-gnu", "-O2", "-c", "a.c"])).unwrap();
         assert_eq!(p.target_args, v(&["--target=aarch64-linux-gnu"]));
+    }
+
+    #[test]
+    fn exec_eligibility() {
+        assert!(exec_eligible(&v(&["-c", "a.c", "b.c"])));
+        assert!(exec_eligible(&v(&["-S", "a.c"])));
+        assert!(exec_eligible(&v(&["-c", "@rsp"])));
+        assert!(!exec_eligible(&v(&["a.o", "-o", "app"])), "linking stays local");
+        assert!(!exec_eligible(&v(&["-c", "-"])), "stdin is not forwarded");
+        assert!(!exec_eligible(&v(&["-march=native", "-c", "a.c"])));
+    }
+
+    #[test]
+    fn labels() {
+        assert_eq!(label("/usr/bin/gcc", &v(&["-I", "inc", "-o", "x.o", "-c", "src/a.c"])), "gcc src/a.c");
+        assert_eq!(label("protoc", &v(&["--cpp_out=.", "msg.proto"])), "protoc msg.proto");
+        assert_eq!(label("gcc", &v(&["--version"])), "gcc");
     }
 
     #[test]

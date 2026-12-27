@@ -8,4 +8,5 @@ repository.workspace = true
 
 [dependencies]
 anyhow.workspace = true
-corefarm-proto.workspace = true
+corefarm-proto = { workspace = true, features = ["tls"] }
+rustls = { version = "0.23", default-features = false }
