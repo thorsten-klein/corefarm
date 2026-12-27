@@ -162,16 +162,27 @@ impl Autoscaler {
     }
 }
 
+/// The shell that runs a scale command.
+#[cfg(windows)]
+fn shell(cmd: &str) -> Command {
+    use std::os::windows::process::CommandExt;
+    // cmd.exe doesn't understand the C runtime's \" escaping that `arg`
+    // would add around quotes, so hand it the command line as written.
+    let mut c = Command::new("cmd");
+    c.arg("/C").raw_arg(cmd);
+    c
+}
+
+/// The shell that runs a scale command.
+#[cfg(not(windows))]
+fn shell(cmd: &str) -> Command {
+    let mut c = Command::new("sh");
+    c.arg("-c").arg(cmd);
+    c
+}
+
 fn run_command(cmd: &str, env: &[(&'static str, String)]) -> String {
-    let mut c = if cfg!(windows) {
-        let mut c = Command::new("cmd");
-        c.arg("/C").arg(cmd);
-        c
-    } else {
-        let mut c = Command::new("sh");
-        c.arg("-c").arg(cmd);
-        c
-    };
+    let mut c = shell(cmd);
     c.envs(env.iter().map(|(k, v)| (*k, v.as_str()))).stdin(std::process::Stdio::null());
     match c.output() {
         Ok(out) if out.status.success() => "ok".into(),
