@@ -130,17 +130,20 @@ pub fn generate(dir: &Path) -> Result<Vec<PathBuf>> {
     let ca_key_pem = ca_key.serialize_pem();
     let ca = CertifiedIssuer::self_signed(ca_params, ca_key)?;
 
-    let leaf = |cn: &str, purpose: ExtendedKeyUsagePurpose| -> Result<(String, String)> {
+    let leaf = |cn: &str, purposes: Vec<ExtendedKeyUsagePurpose>| -> Result<(String, String)> {
         let mut params = CertificateParams::new(vec![SERVER_NAME.to_string()])?;
         params.distinguished_name.push(DnType::CommonName, cn);
         params.key_usages = vec![KeyUsagePurpose::DigitalSignature];
-        params.extended_key_usages = vec![purpose];
+        params.extended_key_usages = purposes;
         let key = KeyPair::generate()?;
         let cert = params.signed_by(&key, &ca)?;
         Ok((cert.pem(), key.serialize_pem()))
     };
-    let (helper_pem, helper_key) = leaf("corefarm helper", ExtendedKeyUsagePurpose::ServerAuth)?;
-    let (init_pem, init_key) = leaf("corefarm initiator", ExtendedKeyUsagePurpose::ClientAuth)?;
+    // Helpers serve initiators and are clients of the coordinator; the
+    // coordinator uses the helper certificate as well.
+    let (helper_pem, helper_key) =
+        leaf("corefarm helper", vec![ExtendedKeyUsagePurpose::ServerAuth, ExtendedKeyUsagePurpose::ClientAuth])?;
+    let (init_pem, init_key) = leaf("corefarm initiator", vec![ExtendedKeyUsagePurpose::ClientAuth])?;
 
     let mut written = Vec::new();
     for (name, content, secret) in [

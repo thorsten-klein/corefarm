@@ -1,9 +1,24 @@
 Installation
 ============
 
-Every machine needs the three binaries: ``corefarm``, ``corefarmd`` and
-``corefarm-helper``. They are small, self-contained, and have no runtime
-dependencies.
+corefarm consists of four binaries. They are small, self-contained, and have
+no runtime dependencies.
+
+.. list-table::
+   :header-rows: 1
+   :widths: 28 72
+
+   * - Binary
+     - Needed on
+   * - ``corefarm``, ``corefarmd``
+     - every machine where you start builds (initiators)
+   * - ``corefarm-helper``
+     - every machine that donates cores
+   * - ``corefarm-coordinator``
+     - one machine per farm, if you use a :doc:`coordinator
+       <configuration/corefarm-coordinator>`
+
+Installing all of them everywhere is simplest.
 
 Prebuilt binaries
 -----------------
@@ -23,7 +38,7 @@ Download the archive for your platform from the
    * - Windows x86_64
      - ``corefarm-<version>-x86_64-pc-windows-msvc.zip``
 
-Each archive contains all three binaries. There are no macOS archives for
+Each archive contains all four binaries. There are no macOS archives for
 now; on macOS, build :ref:`from source <from-source>`. Put the binaries on your
 ``PATH``:
 
@@ -57,6 +72,7 @@ To install into ``~/.cargo/bin``:
    $ cargo install --path crates/corefarm
    $ cargo install --path crates/corefarmd
    $ cargo install --path crates/corefarm-helper
+   $ cargo install --path crates/coordinator
 
 .. _sandbox-requirements:
 
@@ -125,6 +141,12 @@ On Windows, clang and MinGW gcc are supported; MSVC ``cl.exe`` is not.
 Upgrading
 ---------
 
-Initiators and helpers check the protocol version when they connect. A helper
-with a different protocol version is reported in ``corefarmd``'s log and not
-used, so upgrade helpers and initiators together.
+Initiators, helpers and the coordinator check the protocol version when they
+connect. A helper with a different protocol version is reported in
+``corefarmd``'s log and not used, and the coordinator rejects helpers and
+initiators of another version, so upgrade all machines together.
+
+When upgrading from a version before milestone M4 with TLS, create new
+certificates with ``corefarmd gen-certs``: helpers now also need their
+certificate to connect to a coordinator, which older helper certificates
+don't allow. See :ref:`regenerate-certs`.

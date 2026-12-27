@@ -10,6 +10,7 @@ use std::process::Command;
 pub const USAGE: &str = "\
 usage: corefarm <program> [args...]
        corefarm run [--intercept PROG,...] [--exec PROG,...] -- <command> [args...]
+       corefarm cache [stats|clear]
 
 Wrapper mode runs one program through corefarmd (CC=\"corefarm gcc\").
 
@@ -20,8 +21,12 @@ run (Linux) starts <command> with process interception:
                         intercepted too. Only list deterministic tools that read files and write
                         files, nothing else (code generators, compilers for other languages).
 
+cache shows or clears the local result cache.
+
 Environment:
   COREFARM_SOCKET    corefarmd endpoint
+  COREFARM_CACHE     1: reuse results of identical compiles (key: compiler, options, preprocessed source)
+  COREFARM_CACHE_DIR, COREFARM_CACHE_SIZE (MB)
   COREFARM_VERBOSE   explain local fallbacks
   COREFARM_NO_EXEC   never use sandboxed remote execution";
 

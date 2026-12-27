@@ -106,8 +106,43 @@ class Helper(Proc):
         self.sandbox = m.group(2) == "yes"
 
 
+class Coordinator(Proc):
+    def __init__(self, bin_dir, workdir: pathlib.Path, tls=None, extra=()):
+        workdir.mkdir(parents=True, exist_ok=True)
+        argv = [binary(bin_dir, "corefarm-coordinator"), "--listen", "127.0.0.1:0", "--ui", "127.0.0.1:0",
+                "--state", str(workdir / "coordinator.json")]
+        if tls:
+            argv += ["--tls", str(tls)]
+        argv += list(extra)
+        super().__init__("coordinator", argv, workdir / "coordinator.log")
+        m = wait_for(lambda: re.search(r"listening on (\S+) .*web UI on http://(\S+)/", self.text()),
+                     "coordinator to listen")
+        self.addr, self.ui = m.group(1), m.group(2)
+
+    def api(self, path, body=None, header=True):
+        """GET (body None) or POST JSON to the web API; returns (status, json)."""
+        import json
+        import urllib.error
+        import urllib.request
+        req = urllib.request.Request(f"http://{self.ui}{path}")
+        if body is not None:
+            req.data = json.dumps(body).encode()
+            req.add_header("Content-Type", "application/json")
+            if header:
+                req.add_header("X-Corefarm", "1")
+        try:
+            with urllib.request.urlopen(req, timeout=10) as r:
+                return r.status, json.loads(r.read() or b"null")
+        except urllib.error.HTTPError as e:
+            return e.code, json.loads(e.read() or b"null")
+
+    def state(self):
+        return self.api("/api/state")[1]
+
+
 class Daemon(Proc):
-    def __init__(self, bin_dir, workdir: pathlib.Path, helpers, local_slots=0, tls=None, exports=(), extra=()):
+    def __init__(self, bin_dir, workdir: pathlib.Path, helpers, local_slots=0, tls=None, exports=(), extra=(),
+                 coordinator=None):
         # Unix socket paths are limited to ~104 bytes (macOS), and pytest's
         # temp directories can be longer, so the socket gets a short home.
         self.endpoint = (f"127.0.0.1:{free_port()}" if os.name == "nt"
@@ -119,6 +154,8 @@ class Daemon(Proc):
             argv += ["--export", str(e)]
         if tls:
             argv += ["--tls", str(tls)]
+        if coordinator:
+            argv += ["--coordinator", coordinator]
         argv += list(extra)
         super().__init__("corefarmd", argv, workdir / "corefarmd.log")
         wait_for(lambda: "listening on" in self.text() or not self.alive, "corefarmd to listen")
@@ -144,14 +181,20 @@ class Farm:
         self.root = root
         self.helpers = []
         self.daemon = None
+        self.coordinator = None
 
     def helper(self, **kw) -> Helper:
         h = Helper(self.bin_dir, self.root / f"h{len(self.helpers)}", **kw)
         self.helpers.append(h)
         return h
 
-    def start(self, local_slots=0, **kw) -> Daemon:
-        self.daemon = Daemon(self.bin_dir, self.root, [(h.addr, h.slots) for h in self.helpers], local_slots, **kw)
+    def coord(self, **kw) -> Coordinator:
+        self.coordinator = Coordinator(self.bin_dir, self.root / "coord", **kw)
+        return self.coordinator
+
+    def start(self, local_slots=0, static_helpers=True, **kw) -> Daemon:
+        helpers = [(h.addr, h.slots) for h in self.helpers] if static_helpers else []
+        self.daemon = Daemon(self.bin_dir, self.root, helpers, local_slots, **kw)
         return self.daemon
 
     def env(self, **extra) -> dict:
@@ -182,12 +225,12 @@ class Farm:
 
     def logs(self) -> str:
         out = []
-        for p in self.helpers + ([self.daemon] if self.daemon else []):
+        for p in self.helpers + [x for x in (self.daemon, self.coordinator) if x]:
             out.append(f"--- {p.name} log\n{p.text()}")
         return "\n".join(out)
 
     def stop(self):
-        for p in ([self.daemon] if self.daemon else []) + self.helpers:
+        for p in [x for x in (self.daemon, self.coordinator) if x] + self.helpers:
             p.stop()
 
 

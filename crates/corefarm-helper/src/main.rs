@@ -20,6 +20,7 @@
 // Only exec mode (Linux) uses these; their unit tests run everywhere.
 #[cfg_attr(not(target_os = "linux"), allow(dead_code, unused_imports))]
 mod cas;
+mod control;
 #[cfg_attr(not(target_os = "linux"), allow(dead_code, unused_imports))]
 mod proxy;
 #[cfg(target_os = "linux")]
@@ -33,14 +34,15 @@ use std::net::{TcpListener, TcpStream};
 use std::path::{Path, PathBuf};
 use std::process::{Command, Stdio, exit};
 use std::sync::atomic::{AtomicU64, Ordering};
-use std::sync::{Arc, Condvar, Mutex};
+use std::sync::{Arc, Mutex};
 use std::thread;
 use std::time::{Duration, Instant};
 
 use anyhow::{Context, Result, bail};
 use corefarm_proto::{
-    CompileJob, CompileResult, Conn, ExecEvent, HelperInfo, HelperReply, HelperRequest, PROTOCOL_VERSION, Platform,
-    compiler_basename, exit_code, is_compiler_name as is_allowed_compiler, normalize_triple, read_frame, write_frame,
+    CompileJob, CompileResult, Conn, ExecEvent, HelperInfo, HelperReply, HelperRequest, PAUSED_PREFIX,
+    PROTOCOL_VERSION, Platform, compiler_basename, exit_code, is_compiler_name as is_allowed_compiler,
+    normalize_triple, read_frame, write_frame,
 };
 
 use crate::cas::Cas;
@@ -55,7 +57,15 @@ usage: corefarm-helper [OPTIONS]
   --cache-size MB     content cache limit (default: 10240)
   --tls DIR           require mutual TLS; uses DIR/ca.pem, DIR/helper.pem, DIR/helper.key
   --timeout SECS      max run time of one job (default: 600)
-  --no-sandbox        never run Exec jobs (only preprocessed compiles)";
+  --no-sandbox        never run Exec jobs (only preprocessed compiles)
+  --coordinator ADDR  register with a coordinator (host:port) and follow its settings
+  --name NAME         name shown in the coordinator (default: host name)
+  --advertise ADDR    address initiators should use (default: as seen by the coordinator)
+  --schedule HH:MM-HH:MM
+                      only take jobs in this daily window (local time); repeatable
+  --max-load X        pause while the machine's load per CPU (not counting own jobs) exceeds X
+  --config FILE       config file (default: $COREFARM_CONFIG, ~/.config/corefarm/config.toml,
+                      /etc/corefarm/config.toml); options override it";
 
 struct Config {
     listen: String,
@@ -65,22 +75,45 @@ struct Config {
     tls: Option<PathBuf>,
     timeout: Duration,
     no_sandbox: bool,
+    coordinator: Option<String>,
+    name: String,
+    advertise: Option<String>,
+    schedule: Vec<control::Window>,
+    max_load: Option<f64>,
 }
 
-fn parse_args(args: impl Iterator<Item = String>) -> Result<Config> {
+/// Defaults, overridden by the config file's `[helper]` section, overridden
+/// by command line options.
+fn parse_args(args: Vec<String>) -> Result<Config> {
+    let file = config_file(&args)?.helper;
+    let schedule = file.schedule.iter().map(|w| control::Window::parse(w)).collect::<Result<Vec<_>>>()?;
     let mut cfg = Config {
-        listen: "127.0.0.1:7700".into(),
-        slots: thread::available_parallelism().map(|n| n.get()).unwrap_or(1),
-        workdir: std::env::temp_dir().join("corefarm-helper"),
-        cache_mb: 10240,
-        tls: None,
-        timeout: Duration::from_secs(600),
-        no_sandbox: false,
+        listen: file.listen.unwrap_or_else(|| "127.0.0.1:7700".into()),
+        slots: file.slots.unwrap_or_else(|| thread::available_parallelism().map(std::num::NonZero::get).unwrap_or(1)),
+        workdir: file.workdir.unwrap_or_else(|| std::env::temp_dir().join("corefarm-helper")),
+        cache_mb: file.cache_size_mb.unwrap_or(10240),
+        tls: file.tls,
+        timeout: Duration::from_secs(file.timeout.unwrap_or(600)),
+        no_sandbox: file.no_sandbox.unwrap_or(false),
+        coordinator: file.coordinator,
+        name: file.name.unwrap_or_else(control::host_name),
+        advertise: file.advertise,
+        schedule,
+        max_load: file.max_load,
     };
-    let mut it = args;
+    let mut cli_schedule = Vec::new();
+    let mut it = args.into_iter();
     while let Some(a) = it.next() {
         let mut value = || it.next().with_context(|| format!("{a} needs a value"));
         match a.as_str() {
+            "--config" => {
+                value()?;
+            }
+            "--coordinator" => cfg.coordinator = Some(value()?),
+            "--name" => cfg.name = value()?,
+            "--advertise" => cfg.advertise = Some(value()?),
+            "--schedule" => cli_schedule.push(control::Window::parse(&value()?)?),
+            "--max-load" => cfg.max_load = Some(value()?.parse().context("--max-load")?),
             "--listen" => cfg.listen = value()?,
             "--slots" => cfg.slots = value()?.parse().context("--slots")?,
             "--workdir" => cfg.workdir = value()?.into(),
@@ -102,31 +135,20 @@ fn parse_args(args: impl Iterator<Item = String>) -> Result<Config> {
     if cfg.slots == 0 {
         bail!("--slots must be at least 1");
     }
+    if !cli_schedule.is_empty() {
+        cfg.schedule = cli_schedule;
+    }
     Ok(cfg)
 }
 
-struct Slots {
-    free: Mutex<usize>,
-    cv: Condvar,
-}
-
-struct SlotGuard<'a>(&'a Slots);
-
-impl Slots {
-    fn acquire(&self) -> SlotGuard<'_> {
-        let mut free = self.free.lock().unwrap();
-        while *free == 0 {
-            free = self.cv.wait(free).unwrap();
+/// The config file named by `--config`, or the default one.
+fn config_file(args: &[String]) -> Result<corefarm_proto::config::Config> {
+    match args.iter().position(|a| a == "--config") {
+        Some(i) => {
+            let path = args.get(i + 1).context("--config needs a value")?;
+            corefarm_proto::config::Config::from_file(Path::new(path))
         }
-        *free -= 1;
-        SlotGuard(self)
-    }
-}
-
-impl Drop for SlotGuard<'_> {
-    fn drop(&mut self) {
-        *self.0.free.lock().unwrap() += 1;
-        self.0.cv.notify_one();
+        None => corefarm_proto::config::Config::load_strict(),
     }
 }
 
@@ -140,8 +162,7 @@ struct CompilerInfo {
 // The exec-mode fields are unused on other platforms.
 #[cfg_attr(not(target_os = "linux"), allow(dead_code))]
 struct Shared {
-    slots: Slots,
-    slot_count: usize,
+    control: Arc<control::Control>,
     workdir: PathBuf,
     compilers: Mutex<HashMap<String, Option<CompilerInfo>>>,
     sandbox: bool,
@@ -255,11 +276,13 @@ fn execute(workdir: &Path, job: &CompileJob, target_args: &[String]) -> Result<C
 fn handle_compile(sh: &Shared, peer: &str, version: u32, job: CompileJob) -> HelperReply {
     let reply = if version != PROTOCOL_VERSION {
         HelperReply::Rejected(format!("protocol version {version} not supported (helper speaks {PROTOCOL_VERSION})"))
+    } else if let Err(why) = sh.control.check() {
+        HelperReply::Rejected(format!("{PAUSED_PREFIX}{why}"))
     } else if let Err(why) = validate(&job).and_then(|()| sh.target_args(&job).map(|_| ())) {
         HelperReply::Rejected(why)
     } else {
         let target_args = sh.target_args(&job).unwrap_or_default();
-        let _slot = sh.slots.acquire();
+        let _slot = sh.control.slots.acquire();
         let start = Instant::now();
         match execute(&sh.workdir, &job, &target_args) {
             Ok(res) => {
@@ -291,9 +314,12 @@ fn handle_exec(sh: &Shared, peer: &str, conn: &mut dyn Conn, version: u32, job: 
     if !sh.sandbox {
         return reject(conn, "sandbox not available on this helper".into());
     }
+    if let Err(why) = sh.control.check() {
+        return reject(conn, format!("{PAUSED_PREFIX}{why}"));
+    }
     #[cfg(target_os = "linux")]
     {
-        let _slot = sh.slots.acquire();
+        let _slot = sh.control.slots.acquire();
         let start = Instant::now();
         let label = job.label.clone();
         match proxy::run_exec(conn, &sh.cas, &sh.meta, &sh.workdir, job, sh.timeout) {
@@ -327,7 +353,7 @@ fn handle_conn(sh: &Shared, s: TcpStream) -> Result<()> {
                 version: PROTOCOL_VERSION,
                 platform: Platform::current(),
                 sandbox: sh.sandbox,
-                slots: sh.slot_count as u32,
+                slots: sh.control.slots.total() as u32,
             };
             write_frame(&mut conn, &HelperReply::Hello(info))
         }
@@ -377,7 +403,7 @@ fn run() -> Result<()> {
         }
         _ => {}
     }
-    let cfg = parse_args(args)?;
+    let cfg = parse_args(args.collect())?;
     fs::create_dir_all(&cfg.workdir).with_context(|| format!("create {}", cfg.workdir.display()))?;
     let tls = match &cfg.tls {
         Some(dir) => Some(corefarm_proto::tls::server_config(&corefarm_proto::tls::TlsFiles::in_dir(dir, "helper"))?),
@@ -406,9 +432,40 @@ fn run() -> Result<()> {
         );
     }
 
+    let control = control::Control::new(control::Policy {
+        slots: cfg.slots,
+        schedule: cfg.schedule.clone(),
+        max_load: cfg.max_load,
+    });
+    match &cfg.coordinator {
+        Some(addr) => {
+            let tls = match &cfg.tls {
+                Some(dir) => {
+                    Some(corefarm_proto::tls::client_config(&corefarm_proto::tls::TlsFiles::in_dir(dir, "helper"))?)
+                }
+                None => None,
+            };
+            control::spawn_coordinator(
+                Arc::clone(&control),
+                control::CoordinatorLink {
+                    addr: addr.clone(),
+                    name: cfg.name.clone(),
+                    port: local.port(),
+                    advertise: cfg.advertise.clone(),
+                    info: HelperInfo {
+                        version: PROTOCOL_VERSION,
+                        platform: Platform::current(),
+                        sandbox,
+                        slots: cfg.slots as u32,
+                    },
+                    tls,
+                },
+            );
+        }
+        None => control::spawn_monitor(Arc::clone(&control)),
+    }
     let shared = Arc::new(Shared {
-        slots: Slots { free: Mutex::new(cfg.slots), cv: Condvar::new() },
-        slot_count: cfg.slots,
+        control: Arc::clone(&control),
         workdir: cfg.workdir,
         compilers: Mutex::new(HashMap::new()),
         sandbox,
@@ -487,8 +544,7 @@ mod tests {
     fn clang_cross_targets() {
         let workdir = std::env::temp_dir().join(format!("corefarm-helper-test-{}", std::process::id()));
         let shared = Shared {
-            slots: Slots { free: Mutex::new(1), cv: Condvar::new() },
-            slot_count: 1,
+            control: control::Control::new(control::Policy { slots: 1, ..Default::default() }),
             workdir: workdir.clone(),
             compilers: Mutex::new(HashMap::new()),
             sandbox: false,

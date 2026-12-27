@@ -18,15 +18,15 @@ use std::io::Read;
 use std::net::{TcpStream, ToSocketAddrs};
 use std::path::{Path, PathBuf};
 use std::process::exit;
-use std::sync::Arc;
+use std::sync::{Arc, Mutex};
 use std::thread;
 use std::time::{Duration, Instant};
 
 use anyhow::{Context, Result, bail};
 use corefarm_proto::ipc::{self, LocalStream};
 use corefarm_proto::{
-    CompileJob, Conn, DaemonMsg, ExecEvent, ExecJob, HelperReply, HelperRequest, Mode, PROTOCOL_VERSION, Platform,
-    StubMsg, read_frame, write_frame,
+    CompileJob, Conn, CoordReply, CoordRequest, DaemonMsg, ExecEvent, ExecJob, HelperReply, HelperRequest, JobOutcome,
+    JobRecord, Mode, PAUSED_PREFIX, PROTOCOL_VERSION, Platform, StubMsg, read_frame, write_frame,
 };
 
 use crate::exports::{Exports, HashCache, JobFs, SYSTEM_ROOTS, normalize, project_root};
@@ -44,6 +44,9 @@ usage: corefarmd [OPTIONS]
   --export DIR         let sandboxed jobs read DIR (besides system dirs and the project); repeatable
   --tls DIR            use mutual TLS; uses DIR/ca.pem, DIR/initiator.pem, DIR/initiator.key
   --timeout SECS       max time to wait for a helper result (default: 600)
+  --coordinator ADDR   get helpers from a coordinator (host:port) and report jobs to it
+  --config FILE        config file (default: $COREFARM_CONFIG, ~/.config/corefarm/config.toml,
+                       /etc/corefarm/config.toml); options override it
 
 gen-certs DIR          create a farm CA and certificates for helpers and initiators in DIR";
 
@@ -56,35 +59,55 @@ struct Config {
     exports: Vec<PathBuf>,
     tls: Option<PathBuf>,
     timeout: Duration,
+    coordinator: Option<String>,
 }
 
-fn parse_args(args: impl Iterator<Item = String>) -> Result<Config> {
+/// Defaults, overridden by the config file's `[daemon]` section, overridden
+/// by command line options. `--helper` and `--export` on the command line
+/// replace the lists from the file.
+fn parse_args(args: Vec<String>) -> Result<Config> {
+    let file = config_file(&args)?.daemon;
     let mut cfg = Config {
-        socket: ipc::default_endpoint(),
-        local_slots: thread::available_parallelism().map(|n| n.get()).unwrap_or(1),
-        helpers: Vec::new(),
-        exports: Vec::new(),
-        tls: None,
-        timeout: Duration::from_secs(600),
+        // Same order as the `corefarm` wrapper: $COREFARM_SOCKET, then the file.
+        socket: std::env::var("COREFARM_SOCKET")
+            .ok()
+            .filter(|p| !p.is_empty())
+            .or(file.socket)
+            .unwrap_or_else(ipc::default_endpoint),
+        local_slots: file
+            .local_slots
+            .unwrap_or_else(|| thread::available_parallelism().map(std::num::NonZero::get).unwrap_or(1)),
+        helpers: file
+            .helpers
+            .iter()
+            .map(|h| corefarm_proto::config::parse_helper(h, 4))
+            .collect::<Result<_>>()
+            .context("[daemon] helpers")?,
+        exports: file
+            .exports
+            .iter()
+            .map(|p| std::fs::canonicalize(p).with_context(|| format!("[daemon] exports: {}", p.display())))
+            .collect::<Result<_>>()?,
+        tls: file.tls,
+        timeout: Duration::from_secs(file.timeout.unwrap_or(600)),
+        coordinator: file.coordinator,
     };
-    let mut it = args;
+    let (mut cli_helpers, mut cli_exports) = (Vec::new(), Vec::new());
+    let mut it = args.into_iter();
     while let Some(a) = it.next() {
         let mut value = || it.next().with_context(|| format!("{a} needs a value"));
         match a.as_str() {
+            "--config" => {
+                value()?;
+            }
+            "--coordinator" => cfg.coordinator = Some(value()?),
             "--socket" => cfg.socket = value()?,
             "--local-slots" => cfg.local_slots = value()?.parse().context("--local-slots")?,
-            "--helper" => {
-                let v = value()?;
-                let (addr, slots) = match v.split_once('=') {
-                    Some((addr, slots)) => (addr.to_owned(), slots.parse().context("--helper slots")?),
-                    None => (v, 4),
-                };
-                cfg.helpers.push((addr, slots));
-            }
+            "--helper" => cli_helpers.push(corefarm_proto::config::parse_helper(&value()?, 4).context("--helper")?),
             "--export" => {
                 let v = value()?;
                 let p = std::fs::canonicalize(&v).with_context(|| format!("--export {v}"))?;
-                cfg.exports.push(p);
+                cli_exports.push(p);
             }
             "--tls" => cfg.tls = Some(value()?.into()),
             "--timeout" => cfg.timeout = Duration::from_secs(value()?.parse().context("--timeout")?),
@@ -99,7 +122,31 @@ fn parse_args(args: impl Iterator<Item = String>) -> Result<Config> {
             other => bail!("unknown argument: {other}\n{USAGE}"),
         }
     }
+    if !cli_helpers.is_empty() {
+        cfg.helpers = cli_helpers;
+    }
+    if !cli_exports.is_empty() {
+        cfg.exports = cli_exports;
+    }
     Ok(cfg)
+}
+
+/// The config file named by `--config`, or the default one.
+fn config_file(args: &[String]) -> Result<corefarm_proto::config::Config> {
+    match args.iter().position(|a| a == "--config") {
+        Some(i) => {
+            let path = args.get(i + 1).context("--config needs a value")?;
+            corefarm_proto::config::Config::from_file(Path::new(path))
+        }
+        None => corefarm_proto::config::Config::load_strict(),
+    }
+}
+
+/// Finished jobs waiting to be sent to the coordinator.
+const MAX_PENDING_REPORTS: usize = 10_000;
+
+fn now_secs() -> u64 {
+    std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map(|d| d.as_secs()).unwrap_or(0)
 }
 
 /// State shared by all stub connections.
@@ -110,9 +157,60 @@ struct Daemon {
     tls: Option<Arc<rustls::ClientConfig>>,
     timeout: Duration,
     session: u64,
+    /// `Some` when a coordinator is configured.
+    reports: Option<Mutex<Vec<JobRecord>>>,
 }
 
 impl Daemon {
+    fn report(&self, label: &str, outcome: JobOutcome, start: Instant, served_bytes: u64) {
+        if let Some(r) = &self.reports {
+            let mut r = r.lock().unwrap();
+            if r.len() < MAX_PENDING_REPORTS {
+                r.push(JobRecord {
+                    label: label.to_owned(),
+                    outcome,
+                    millis: start.elapsed().as_millis() as u64,
+                    served_bytes,
+                    finished: now_secs(),
+                });
+            }
+        }
+    }
+
+    /// A rejection because the helper paused itself: skip it for a while.
+    fn note_rejection(&self, i: usize, why: &str) {
+        if why.starts_with(PAUSED_PREFIX) {
+            self.sched.mark_down(i);
+        }
+    }
+
+    /// One coordinator session: register, then poll for helpers every two
+    /// seconds, delivering job reports.
+    fn coordinator_session(&self, addr: &str, logged: &mut bool) -> Result<()> {
+        let mut c = self.connect(addr, Duration::from_secs(30))?;
+        write_frame(&mut c, &CoordRequest::DaemonHello { version: PROTOCOL_VERSION, name: initiator_name() })?;
+        match read_frame(&mut c)? {
+            CoordReply::Welcome => {}
+            CoordReply::Rejected(why) => bail!("rejected: {why}"),
+            other => bail!("unexpected reply {other:?}"),
+        }
+        eprintln!("[corefarmd] connected to coordinator {addr}");
+        *logged = false;
+        loop {
+            let reports = self.reports.as_ref().map(|r| std::mem::take(&mut *r.lock().unwrap())).unwrap_or_default();
+            write_frame(&mut c, &CoordRequest::DaemonPoll { reports })?;
+            match read_frame(&mut c)? {
+                CoordReply::Helpers { helpers, max_remote } => {
+                    for line in self.sched.sync_coordinator(&helpers, max_remote) {
+                        eprintln!("[corefarmd] {line}");
+                    }
+                }
+                other => bail!("unexpected reply {other:?}"),
+            }
+            thread::sleep(Duration::from_secs(2));
+        }
+    }
+
     /// Opens a connection to a helper, over TLS when configured.
     fn connect(&self, addr: &str, timeout: Duration) -> Result<Box<dyn Conn>> {
         let sa = addr.to_socket_addrs()?.next().with_context(|| format!("cannot resolve {addr}"))?;
@@ -176,7 +274,7 @@ impl Daemon {
         }
     }
 
-    fn exec_remote(&self, i: usize, label: &str, mut job: ExecJob, start: Instant) -> DaemonMsg {
+    fn exec_remote(&self, i: usize, label: &str, mut job: ExecJob, start: Instant, served: &mut u64) -> DaemonMsg {
         let addr = self.sched.helper_addr(i);
         let Some(cwd) = normalize(&job.cwd) else { return DaemonMsg::Fallback("relative cwd".into()) };
         let project = project_root(&cwd);
@@ -195,7 +293,9 @@ impl Daemon {
             .map(|r| r.to_string())
             .collect();
 
-        match self.forward_exec(&addr, job, &mut fs) {
+        let r = self.forward_exec(&addr, job, &mut fs);
+        *served = fs.bytes_served;
+        match r {
             Ok(ExecEvent::Done(mut res)) => {
                 if let Some(first) = fs.denied.first() {
                     let why = format!("job used {first}, which is not exported (add --export to allow it)");
@@ -215,6 +315,7 @@ impl Daemon {
                 DaemonMsg::ExecDone(res)
             }
             Ok(ExecEvent::Rejected(why)) => {
+                self.note_rejection(i, &why);
                 eprintln!("[corefarmd] fallback {label}: {addr} rejected job: {why}");
                 DaemonMsg::Fallback(format!("{addr} rejected job: {why}"))
             }
@@ -235,6 +336,7 @@ impl Daemon {
                 DaemonMsg::Done(res)
             }
             Ok(HelperReply::Rejected(why)) => {
+                self.note_rejection(i, &why);
                 eprintln!("[corefarmd] fallback {label}: {addr} rejected job: {why}");
                 DaemonMsg::Fallback(format!("{addr} rejected job: {why}"))
             }
@@ -250,6 +352,11 @@ impl Daemon {
     fn handle_stub(&self, mut s: LocalStream) -> Result<()> {
         let (label, modes) = match read_frame(&mut s)? {
             StubMsg::Acquire { label, modes } => (label, modes),
+            StubMsg::CacheHit { label } => {
+                eprintln!("[corefarmd] cached {label}");
+                self.report(&label, JobOutcome::Cached, Instant::now(), 0);
+                return Ok(());
+            }
             other => bail!("expected Acquire, got {other:?}"),
         };
         let guard = SlotGuard { sched: &self.sched, slot: self.sched.acquire(modes) };
@@ -262,16 +369,23 @@ impl Daemon {
                 // EOF (stub exit) frees the slot.
                 let _ = s.read(&mut [0u8; 1]);
                 eprintln!("[corefarmd] local {label} {}ms", start.elapsed().as_millis());
+                self.report(&label, JobOutcome::Local, start, 0);
             }
             Slot::Remote(i, mode) => {
                 write_frame(&mut s, &DaemonMsg::RunRemote(mode))?;
+                let mut served = 0;
                 let reply = match (mode, read_frame(&mut s)) {
                     (Mode::Compile, Ok(StubMsg::Compile(job))) => self.compile_remote(i, &label, job, start),
-                    (Mode::Exec, Ok(StubMsg::Exec(job))) => self.exec_remote(i, &label, job, start),
+                    (Mode::Exec, Ok(StubMsg::Exec(job))) => self.exec_remote(i, &label, job, start, &mut served),
                     // Stub exited without sending a job, e.g. preprocessing failed.
                     (_, Err(_)) => return Ok(()),
                     (_, Ok(other)) => bail!("expected a {mode:?} job, got {other:?}"),
                 };
+                let outcome = match &reply {
+                    DaemonMsg::Fallback(why) => JobOutcome::Fallback(why.clone()),
+                    _ => JobOutcome::Remote { helper: self.sched.helper_addr(i), mode },
+                };
+                self.report(&label, outcome, start, served);
                 write_frame(&mut s, &reply)?;
             }
         }
@@ -321,22 +435,70 @@ fn session_id() -> u64 {
     nanos ^ (u64::from(std::process::id()) << 32)
 }
 
+/// `corefarmd gen-certs DIR`.
+fn gen_certs(dir: Option<String>) -> Result<()> {
+    let dir = dir.context("gen-certs needs a directory")?;
+    let written = corefarm_proto::tls::generate(Path::new(&dir))?;
+    for p in &written {
+        println!("wrote {}", p.display());
+    }
+    println!(
+        "\nHelpers need ca.pem, helper.pem and helper.key   (corefarm-helper --tls DIR)\n\
+         Initiators need ca.pem, initiator.pem and initiator.key   (corefarmd --tls DIR)\n\
+         Keep ca.key offline; it can issue certificates the whole farm trusts."
+    );
+    Ok(())
+}
+
+/// Keeps a session with the coordinator, reconnecting every 5 s.
+fn spawn_coordinator(d: Arc<Daemon>, addr: String) {
+    thread::spawn(move || {
+        let mut logged = false;
+        loop {
+            if let Err(e) = d.coordinator_session(&addr, &mut logged) {
+                if !logged {
+                    eprintln!("[corefarmd] coordinator {addr}: {e:#}");
+                    logged = true;
+                }
+            }
+            thread::sleep(Duration::from_secs(5));
+        }
+    });
+}
+
+/// Learns helper capabilities before taking jobs, then keeps checking.
+fn start_probes(daemon: &Arc<Daemon>) {
+    let probes: Vec<_> = (0..daemon.sched.helper_count())
+        .map(|i| {
+            let d = Arc::clone(daemon);
+            thread::spawn(move || d.probe(i))
+        })
+        .collect();
+    for p in probes {
+        let _ = p.join();
+    }
+    let d = Arc::clone(daemon);
+    thread::spawn(move || {
+        let mut round = 0u64;
+        loop {
+            thread::sleep(Duration::from_secs(5));
+            round += 1;
+            for i in 0..d.sched.helper_count() {
+                // Down or unknown helpers every 5 s, healthy ones every minute.
+                if d.sched.needs_probe(i) || (round % 12 == 0 && d.sched.is_static(i)) {
+                    d.probe(i);
+                }
+            }
+        }
+    });
+}
+
 fn run() -> Result<()> {
     let mut args = std::env::args().skip(1).peekable();
     if args.peek().map(String::as_str) == Some("gen-certs") {
-        let dir = args.nth(1).context("gen-certs needs a directory")?;
-        let written = corefarm_proto::tls::generate(Path::new(&dir))?;
-        for p in &written {
-            println!("wrote {}", p.display());
-        }
-        println!(
-            "\nHelpers need ca.pem, helper.pem and helper.key   (corefarm-helper --tls DIR)\n\
-             Initiators need ca.pem, initiator.pem and initiator.key   (corefarmd --tls DIR)\n\
-             Keep ca.key offline; it can issue certificates the whole farm trusts."
-        );
-        return Ok(());
+        return gen_certs(args.nth(1));
     }
-    let cfg = parse_args(args)?;
+    let cfg = parse_args(args.collect())?;
     let tls = match &cfg.tls {
         Some(dir) => {
             Some(corefarm_proto::tls::client_config(&corefarm_proto::tls::TlsFiles::in_dir(dir, "initiator"))?)
@@ -351,43 +513,23 @@ fn run() -> Result<()> {
         tls,
         timeout: cfg.timeout,
         session: session_id(),
+        reports: cfg.coordinator.as_ref().map(|_| Mutex::new(Vec::new())),
     });
+    if let Some(addr) = cfg.coordinator.clone() {
+        spawn_coordinator(Arc::clone(&daemon), addr);
+    }
 
-    // Learn helper capabilities before taking jobs, then keep checking.
-    let probes: Vec<_> = (0..daemon.sched.helper_count())
-        .map(|i| {
-            let d = Arc::clone(&daemon);
-            thread::spawn(move || d.probe(i))
-        })
-        .collect();
-    for p in probes {
-        let _ = p.join();
-    }
-    {
-        let d = Arc::clone(&daemon);
-        thread::spawn(move || {
-            let mut round = 0u64;
-            loop {
-                thread::sleep(Duration::from_secs(5));
-                round += 1;
-                for i in 0..d.sched.helper_count() {
-                    // Down or unknown helpers every 5 s, healthy ones every minute.
-                    if d.sched.needs_probe(i) || round % 12 == 0 {
-                        d.probe(i);
-                    }
-                }
-            }
-        });
-    }
+    start_probes(&daemon);
 
     prepare_endpoint(&cfg.socket)?;
     let listener = ipc::bind(&cfg.socket).with_context(|| format!("bind {}", cfg.socket))?;
     restrict_endpoint(&cfg.socket)?;
     eprintln!(
-        "[corefarmd] listening on {} (local slots: {}, helpers: {}, tls: {})",
+        "[corefarmd] listening on {} (local slots: {}, helpers: {}, coordinator: {}, tls: {})",
         cfg.socket,
         cfg.local_slots,
         cfg.helpers.iter().map(|(a, n)| format!("{a}={n}")).collect::<Vec<_>>().join(", "),
+        cfg.coordinator.as_deref().unwrap_or("none"),
         if cfg.tls.is_some() { "yes" } else { "no" },
     );
 
@@ -407,6 +549,25 @@ fn run() -> Result<()> {
         });
     }
     Ok(())
+}
+
+/// How this initiator shows up in the coordinator: `user@host`.
+fn initiator_name() -> String {
+    let user = std::env::var("USER").or_else(|_| std::env::var("USERNAME")).unwrap_or_else(|_| "user".into());
+    let host = std::env::var("HOSTNAME")
+        .ok()
+        .or_else(|| first_line("/proc/sys/kernel/hostname"))
+        .or_else(|| first_line("/etc/hostname"))
+        .or_else(|| std::env::var("COMPUTERNAME").ok())
+        .filter(|h| !h.is_empty())
+        .unwrap_or_else(|| "localhost".into());
+    format!("{user}@{host}")
+}
+
+/// First line of a file that is neither empty nor a `#` comment.
+fn first_line(path: &str) -> Option<String> {
+    let text = std::fs::read_to_string(path).ok()?;
+    text.lines().map(str::trim).find(|l| !l.is_empty() && !l.starts_with('#')).map(str::to_owned)
 }
 
 fn main() {

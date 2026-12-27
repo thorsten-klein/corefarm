@@ -1,10 +1,14 @@
 //! Slot scheduling: local slots first, then the helper with the most free
 //! slots that can run the job in some mode.
+//!
+//! Helpers come from the command line (static) or from a coordinator, which
+//! can add, resize and remove them at any time. Removed helpers keep their
+//! index (jobs in flight refer to it) but take no new jobs.
 
 use std::sync::{Condvar, Mutex};
 use std::time::{Duration, Instant};
 
-use corefarm_proto::{HelperInfo, Mode, Modes, Platform};
+use corefarm_proto::{HelperEntry, HelperInfo, Mode, Modes, Platform};
 
 pub const HELPER_DOWN_FOR: Duration = Duration::from_secs(30);
 
@@ -19,24 +23,34 @@ pub enum Slot {
 
 pub struct Helper {
     pub addr: String,
-    pub free: usize,
+    pub slots: usize,
+    pub running: usize,
     pub down_until: Option<Instant>,
-    /// Capabilities from the last successful `Hello`; `None` until then.
+    /// Capabilities from the last successful `Hello` (or the coordinator);
+    /// `None` until then.
     pub info: Option<HelperInfo>,
+    /// Listed by the coordinator rather than on the command line.
+    pub from_coordinator: bool,
+    /// No longer listed by the coordinator.
+    pub retired: bool,
 }
 
 impl Helper {
     pub fn new(addr: String, slots: usize) -> Self {
-        Helper { addr, free: slots, down_until: None, info: None }
+        Helper { addr, slots, running: 0, down_until: None, info: None, from_coordinator: false, retired: false }
+    }
+
+    fn free(&self) -> usize {
+        self.slots.saturating_sub(self.running)
     }
 
     fn is_up(&self, now: Instant) -> bool {
-        self.info.is_some() && self.down_until.is_none_or(|t| t <= now)
+        !self.retired && self.info.is_some() && self.down_until.is_none_or(|t| t <= now)
     }
 
     /// The mode this helper would run a job in, if any.
     pub fn mode_for(&self, modes: Modes, local: &Platform, now: Instant) -> Option<Mode> {
-        if !self.is_up(now) {
+        if !self.is_up(now) || self.slots == 0 {
             return None;
         }
         let info = self.info.as_ref()?;
@@ -53,6 +67,14 @@ impl Helper {
 struct State {
     local_free: usize,
     helpers: Vec<Helper>,
+    /// Limit on jobs running on helpers at once (coordinator setting).
+    max_remote: Option<usize>,
+}
+
+impl State {
+    fn remote_running(&self) -> usize {
+        self.helpers.iter().map(|h| h.running).sum()
+    }
 }
 
 pub struct Scheduler {
@@ -67,7 +89,7 @@ impl Scheduler {
         Scheduler {
             local_total: local_slots,
             platform,
-            state: Mutex::new(State { local_free: local_slots, helpers }),
+            state: Mutex::new(State { local_free: local_slots, helpers, max_remote: None }),
             cv: Condvar::new(),
         }
     }
@@ -80,15 +102,17 @@ impl Scheduler {
                 st.local_free -= 1;
                 return Slot::Local;
             }
+            let room = st.max_remote.is_none_or(|m| st.remote_running() < m);
             let best = st
                 .helpers
                 .iter()
                 .enumerate()
-                .filter(|(_, h)| h.free > 0)
-                .filter_map(|(i, h)| h.mode_for(modes, &self.platform, now).map(|m| (i, m, h.free)))
+                .filter(|_| room)
+                .filter(|(_, h)| h.free() > 0)
+                .filter_map(|(i, h)| h.mode_for(modes, &self.platform, now).map(|m| (i, m, h.free())))
                 .max_by_key(|&(_, _, free)| free);
             if let Some((i, mode, _)) = best {
-                st.helpers[i].free -= 1;
+                st.helpers[i].running += 1;
                 return Slot::Remote(i, mode);
             }
             let any_capable = st.helpers.iter().any(|h| h.mode_for(modes, &self.platform, now).is_some());
@@ -104,7 +128,7 @@ impl Scheduler {
         let mut st = self.state.lock().unwrap();
         match slot {
             Slot::Local => st.local_free += 1,
-            Slot::Remote(i, _) => st.helpers[i].free += 1,
+            Slot::Remote(i, _) => st.helpers[i].running -= 1,
             Slot::Unmetered => return,
         }
         drop(st);
@@ -131,11 +155,64 @@ impl Scheduler {
         self.state.lock().unwrap().helpers.len()
     }
 
-    /// Helpers due for a `Hello`: never probed or currently down.
+    /// Static helpers due for a `Hello`: never probed or currently down.
+    /// Coordinator helpers are described by the coordinator instead.
     pub fn needs_probe(&self, i: usize) -> bool {
         let st = self.state.lock().unwrap();
         let h = &st.helpers[i];
-        h.info.is_none() || h.down_until.is_some_and(|t| t > Instant::now())
+        !h.from_coordinator && (h.info.is_none() || h.down_until.is_some_and(|t| t > Instant::now()))
+    }
+
+    pub fn is_static(&self, i: usize) -> bool {
+        !self.state.lock().unwrap().helpers[i].from_coordinator
+    }
+
+    /// Applies the coordinator's helper list. Returns log lines for changes.
+    pub fn sync_coordinator(&self, entries: &[HelperEntry], max_remote: Option<u32>) -> Vec<String> {
+        let mut log = Vec::new();
+        let mut st = self.state.lock().unwrap();
+        st.max_remote = max_remote.map(|n| n as usize);
+        for e in entries {
+            match st.helpers.iter_mut().position(|h| h.addr == e.addr) {
+                Some(i) => {
+                    let h = &mut st.helpers[i];
+                    if !h.from_coordinator {
+                        // Also given on the command line: that entry wins.
+                        continue;
+                    }
+                    if h.retired || h.slots != e.slots as usize {
+                        log.push(format!("helper {} ({}): {} slots", e.name, e.addr, e.slots));
+                    }
+                    h.slots = e.slots as usize;
+                    h.retired = false;
+                    h.info = Some(e.info.clone());
+                }
+                None => {
+                    log.push(format!(
+                        "helper {} ({}): {}/{}, sandbox: {}, {} slots (from coordinator)",
+                        e.name,
+                        e.addr,
+                        e.info.platform.os,
+                        e.info.platform.arch,
+                        if e.info.sandbox { "yes" } else { "no" },
+                        e.slots
+                    ));
+                    let mut h = Helper::new(e.addr.clone(), e.slots as usize);
+                    h.info = Some(e.info.clone());
+                    h.from_coordinator = true;
+                    st.helpers.push(h);
+                }
+            }
+        }
+        for h in st.helpers.iter_mut().filter(|h| h.from_coordinator && !h.retired) {
+            if !entries.iter().any(|e| e.addr == h.addr) {
+                log.push(format!("helper {}: no longer offered by the coordinator", h.addr));
+                h.retired = true;
+            }
+        }
+        drop(st);
+        self.cv.notify_all();
+        log
     }
 }
 
@@ -235,5 +312,57 @@ mod tests {
         assert!(!t.is_finished(), "second job must wait");
         s.release(first);
         assert_eq!(t.join().unwrap(), Slot::Remote(0, Mode::Exec));
+    }
+
+    fn entry(addr: &str, slots: u32) -> HelperEntry {
+        HelperEntry { name: addr.into(), addr: addr.into(), slots, info: info(true, linux()) }
+    }
+
+    #[test]
+    fn coordinator_adds_resizes_and_retires_helpers() {
+        let s = Scheduler::new(0, vec![], linux());
+        let log = s.sync_coordinator(&[entry("a:1", 1)], None);
+        assert_eq!(log.len(), 1);
+        assert_eq!(s.acquire(BOTH), Slot::Remote(0, Mode::Exec));
+        // Grows while a job runs.
+        s.sync_coordinator(&[entry("a:1", 2)], None);
+        assert_eq!(s.acquire(BOTH), Slot::Remote(0, Mode::Exec));
+        // Shrinks below what runs: no new jobs until enough finish.
+        s.sync_coordinator(&[entry("a:1", 1)], None);
+        s.release(Slot::Remote(0, Mode::Exec));
+        let s = std::sync::Arc::new(s);
+        let s2 = std::sync::Arc::clone(&s);
+        let t = std::thread::spawn(move || s2.acquire(BOTH));
+        std::thread::sleep(Duration::from_millis(100));
+        assert!(!t.is_finished());
+        s.release(Slot::Remote(0, Mode::Exec));
+        assert_eq!(t.join().unwrap(), Slot::Remote(0, Mode::Exec));
+        // Gone from the list: retired, and jobs run locally instead of waiting.
+        s.sync_coordinator(&[], None);
+        assert_eq!(s.acquire(BOTH), Slot::Unmetered);
+        assert!(!s.needs_probe(0), "coordinator helpers are never probed");
+    }
+
+    #[test]
+    fn max_remote_limits_jobs_across_helpers() {
+        let s = std::sync::Arc::new(Scheduler::new(0, vec![], linux()));
+        s.sync_coordinator(&[entry("a:1", 4), entry("b:1", 4)], Some(1));
+        let first = s.acquire(BOTH);
+        let s2 = std::sync::Arc::clone(&s);
+        let t = std::thread::spawn(move || s2.acquire(BOTH));
+        std::thread::sleep(Duration::from_millis(100));
+        assert!(!t.is_finished(), "limit reached");
+        s.release(first);
+        assert!(matches!(t.join().unwrap(), Slot::Remote(_, _)));
+    }
+
+    #[test]
+    fn static_helpers_win_over_coordinator_entries() {
+        let s = Scheduler::new(0, vec![helper(1, Some(info(true, linux())))], linux());
+        s.sync_coordinator(&[entry("h:1", 8)], None);
+        assert_eq!(s.helper_count(), 1);
+        assert!(s.is_static(0));
+        s.sync_coordinator(&[], None);
+        assert_eq!(s.acquire(BOTH), Slot::Remote(0, Mode::Exec));
     }
 }

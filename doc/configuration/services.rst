@@ -1,8 +1,12 @@
 Running as services
 ===================
 
-For daily use, run helpers as system services and ``corefarmd`` as a user
-service, so they start with the machine and the login session.
+For daily use, run helpers and the coordinator as system services and
+``corefarmd`` as a user service, so they start with the machine and the login
+session.
+
+Instead of long ``ExecStart=`` lines, you can put the settings into
+``/etc/corefarm/config.toml`` (see :doc:`config-file`).
 
 Helper (systemd system service)
 -------------------------------
@@ -53,6 +57,52 @@ Create a dedicated user and a directory for its certificates:
    the helper from creating its own, stricter per-job sandbox. Check the
    startup line for ``sandbox: yes``.
 
+Coordinator (systemd system service)
+------------------------------------
+
+Run one coordinator per farm, for example on one of the build servers. It
+needs the helper certificate (the same files as a helper) and a place for its
+state file.
+
+``/etc/systemd/system/corefarm-coordinator.service``:
+
+.. code-block:: ini
+
+   [Unit]
+   Description=corefarm coordinator
+   After=network-online.target
+   Wants=network-online.target
+
+   [Service]
+   User=corefarm
+   ExecStart=/usr/local/bin/corefarm-coordinator \
+       --listen 0.0.0.0:7690 \
+       --ui 127.0.0.1:7680 \
+       --tls /etc/corefarm/tls \
+       --state /var/lib/corefarm/coordinator.json
+   Restart=on-failure
+
+   [Install]
+   WantedBy=multi-user.target
+
+.. code-block:: console
+
+   $ sudo systemctl daemon-reload
+   $ sudo systemctl enable --now corefarm-coordinator
+   $ journalctl -u corefarm-coordinator -f
+
+Unlike the helper, the coordinator doesn't sandbox anything, so systemd
+hardening options such as ``ProtectSystem=strict`` (with
+``ReadWritePaths=/var/lib/corefarm``) are fine here.
+
+To reach the web UI from your machine, tunnel it:
+
+.. code-block:: console
+
+   $ ssh -L 7680:127.0.0.1:7680 buildbox1
+
+and open ``http://127.0.0.1:7680/``.
+
 Daemon (systemd user service)
 -----------------------------
 
@@ -78,6 +128,9 @@ Daemon (systemd user service)
    $ systemctl --user daemon-reload
    $ systemctl --user enable --now corefarmd
    $ journalctl --user -u corefarmd -f
+
+With a coordinator, replace the ``--helper`` lines with
+``--coordinator buildbox1:7690``.
 
 The default socket, ``$XDG_RUNTIME_DIR/corefarm.sock``, is the same for the
 service and your shells, so ``corefarm`` finds the daemon without further
