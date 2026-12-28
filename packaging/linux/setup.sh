@@ -163,7 +163,7 @@ ok_user() {
 }
 ok_user_or_none() {
     local name="$1"
-    [ "$name" = - ] || ok_user "$name"
+    [ "$name" = "-" ] || ok_user "$name"
 }
 ok_tls() {
     local dir="$1"
@@ -218,8 +218,8 @@ ask_yes_no() {
 }
 # read_hidden QUESTION: prints the answer, which is not shown while typing.
 read_hidden() (
-    question=$1
-    line=
+    local question="$1"
+    local line=""
     trap 'stty echo; exit 1' INT TERM
     stty -echo
     printf '%s: ' "$question" >&2
@@ -381,7 +381,7 @@ if [ -z "$want_user" ] && [ "$interactive" = yes ]; then
     default=-
     [ "$certs" != new ] || default=${SUDO_USER:-developer}
     ask user "Create a join code for a developer: name (- for none)" "$default" ok_user_or_none
-    [ "$user" != - ] || user=
+    [ "$user" != "-" ] || user=
 fi
 
 ports=
