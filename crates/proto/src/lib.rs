@@ -46,6 +46,8 @@ pub mod cli;
 pub mod config;
 pub mod failover;
 pub mod gcc;
+#[cfg(feature = "tls")]
+pub mod join;
 pub mod msvc;
 #[cfg(feature = "tls")]
 pub mod pki;

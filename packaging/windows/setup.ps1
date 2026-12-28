@@ -8,8 +8,7 @@ given as an option, creates the certificates, starts the services and checks
 that they work. Run it again to upgrade: config and certificates are kept.
 
 Programs go to -InstallDir, settings and logs to C:\ProgramData\corefarm. The
-services are installed by install-service.ps1. Join files go to the current
-directory.
+services are installed by install-service.ps1.
 
 .PARAMETER Coordinator
 Run the coordinator on this machine (-NoCoordinator: don't).
@@ -24,14 +23,14 @@ Where to put the programs (default: C:\Program Files\corefarm).
 Name or IP under which other machines reach this one (default: its main IP).
 
 .PARAMETER Join
-HOST:PORT of the helper's coordinator (default with -Coordinator: this machine).
+Join code from the coordinator: gives its address and the certificates. Or just
+HOST:PORT, with -Tls or -NoTls.
 
 .PARAMETER Slots
 Jobs the helper runs at once (default: number of CPUs).
 
 .PARAMETER Tls
-Use existing certificates: a directory with ca.pem, helper.pem and helper.key,
-or the helper-certs.tar of the coordinator.
+Use existing certificates: a directory with ca.pem, helper.pem and helper.key.
 
 .PARAMETER NewCerts
 Create new certificates (default with -Coordinator).
@@ -40,7 +39,7 @@ Create new certificates (default with -Coordinator).
 No certificates: anyone on the network can run jobs here.
 
 .PARAMETER User
-Create the join file USER.tar for a developer machine (-NoUser: don't).
+Create a join code for a developer machine (-NoUser: don't).
 
 .PARAMETER Firewall
 Open the ports in Windows Firewall (-NoFirewall: don't).
@@ -53,9 +52,6 @@ Don't ask, use the defaults.
 
 .PARAMETER Uninstall
 Stop and remove the services. Files are kept.
-
-.PARAMETER OutDir
-Where to put join files (default: the current directory).
 #>
 [CmdletBinding()]
 param(
@@ -71,7 +67,6 @@ param(
     [switch]$NoStart,
     [switch]$Yes,
     [switch]$Uninstall,
-    [string]$OutDir = (Get-Location -PSProvider FileSystem).ProviderPath,
     [switch]$Elevated   # set when the script restarts itself as administrator
 )
 
@@ -89,7 +84,6 @@ if ($Tls) { $Tls = $ExecutionContext.SessionState.Path.GetUnresolvedProviderPath
 $principal = New-Object Security.Principal.WindowsPrincipal([Security.Principal.WindowsIdentity]::GetCurrent())
 if (-not $principal.IsInRole([Security.Principal.WindowsBuiltInRole]::Administrator)) {
     Write-Host 'corefarm setup needs administrator rights, it continues in a new window'
-    $PSBoundParameters['OutDir'] = $OutDir
     $PSBoundParameters['Elevated'] = [switch]$true
     if ($Tls) { $PSBoundParameters['Tls'] = $Tls }
     $line = "-NoProfile -ExecutionPolicy Bypass -File `"$PSCommandPath`""
@@ -122,23 +116,17 @@ $checkDir = { param($v)
     if ($v -notmatch '^[A-Za-z]:\\[^"'']+$') { 'must be a full path, like C:\Program Files\corefarm' }
     elseif ($v.TrimEnd('\') -eq $PSScriptRoot.TrimEnd('\')) { 'must not be the unpacked archive itself' } }
 $checkHost = { param($v) if ($v -notmatch '^[A-Za-z0-9._-]+$') { 'must be a host name or IP address' } }
-$checkJoin = { param($v) if ($v -notmatch '^[A-Za-z0-9._-]+:[0-9]+$') { 'must be HOST:PORT, like buildbox1:7690' } }
+$checkJoin = { param($v)
+    if ($v -match '/' -and $v -notmatch '/[0-9a-f]{32}-[0-9a-f]{32}$') { 'the join code is not complete' }
+    elseif ($v -notmatch '^[A-Za-z0-9._-]+:[0-9]+(/.*)?$') { 'must be a join code, or HOST:PORT like buildbox1:7690' } }
 $checkSlots = { param($v) if ($v -notmatch '^[1-9][0-9]{0,4}$') { 'must be a number above 0' } }
 $checkYesNo = { param($v) if ($v -notmatch '^(yes|no|y|n)$') { 'please answer yes or no' } }
 $checkUser = { param($v)
-    if ($v -eq '-') { return }
-    if ($v -notmatch '^[A-Za-z0-9_][A-Za-z0-9._-]*$' -or $v -eq 'helper-certs') { 'only letters, digits and . _ - are allowed' }
-    elseif (Test-Path -LiteralPath (Join-Path $OutDir "$v.tar")) { "$(Join-Path $OutDir "$v.tar") exists already" } }
+    if ($v -ne '-' -and $v -notmatch '^[A-Za-z0-9_][A-Za-z0-9._-]*$') { 'only letters, digits and . _ - are allowed' } }
 $certFiles = @('ca.pem', 'helper.pem', 'helper.key')
-$tar = Join-Path $env:SystemRoot 'System32\tar.exe'
 $checkTls = { param($v)
-    if ($v -and (Test-Path -LiteralPath $v -PathType Container)) {
-        foreach ($f in $certFiles) { if (-not (Test-Path -LiteralPath (Join-Path $v $f))) { "$v\$f is missing"; return } }
-    } elseif ($v -and (Test-Path -LiteralPath $v -PathType Leaf)) {
-        if (-not (Test-Path $tar)) { 'this Windows has no tar.exe; unpack the file and give the directory'; return }
-        $list = @(& $tar -tf $v)
-        foreach ($f in $certFiles) { if ($list -notcontains $f) { "$f is missing in $v"; return } }
-    } else { "'$v' is not a directory or tar file" } }
+    if (-not $v) { 'a directory is needed'; return }
+    foreach ($f in $certFiles) { if (-not (Test-Path -LiteralPath (Join-Path $v $f))) { "$v\$f is missing"; return } } }
 $checkTlsOrNew = { param($v) if ($v -ne 'new') { & $checkTls $v } }
 
 # Asks once; an empty answer means the default.
@@ -224,34 +212,40 @@ if ($askHelper) {
     # Over 127.0.0.1 the coordinator can't see our real address, so the helper
     # must announce it (advertise, below).
     if ($isCoordinator -and -not $Join) { $Join = '127.0.0.1:7690' }
-    $Join = Get-Answer $Join 'Coordinator (HOST:PORT)' '' $checkJoin
+    $Join = Get-Answer $Join 'Join code from the coordinator (or its HOST:PORT)' '' $checkJoin
     $Slots = Get-Answer $Slots 'Jobs to run at once' $env:NUMBER_OF_PROCESSORS $checkSlots
 } elseif ($isHelper -and ($Join -or $Slots)) {
-    Write-Host "note: $config already has [helper]; -Join and -Slots are ignored"
+    if ($Join) { $Join = Get-Answer $Join '' '' $checkJoin }
+    Write-Host "note: $config already has [helper]; its coordinator and slots are kept"
+}
+$code = ''
+if ($Join -match '/') {
+    if ($isCoordinator) { throw 'a join code is for helpers of another coordinator' }
+    if ($Tls -or $NewCerts -or $NoTls) { throw 'a join code brings the certificates; leave out -Tls, -NewCerts and -NoTls' }
+    $code = $Join
+    $Join = $Join.Split('/')[0]
 }
 
 if (([int][bool]$Tls + [int][bool]$NewCerts + [int][bool]$NoTls) -gt 1) { throw 'use only one of -Tls, -NewCerts and -NoTls' }
 $certs = 'path'
-if ($NoTls) { $certs = 'none' }
+if ($code) { $certs = 'code' }
+elseif ($NoTls) { $certs = 'none' }
 elseif ($NewCerts) { $certs = 'new' }
 elseif ($Tls) { $Tls = Get-Answer $Tls '' '' $checkTls }
 elseif (Test-Path (Join-Path $tlsDir 'helper.key')) { $certs = 'keep' }
 elseif ((Test-Configured 'helper') -or (Test-Configured 'coordinator')) { $certs = 'none' }   # set up with -NoTls before
 elseif ($isCoordinator) {
-    $Tls = Get-Answer '' "Certificates: 'new' to create them, or the path of existing ones" 'new' $checkTlsOrNew
+    $Tls = Get-Answer '' "Certificates: 'new' to create them, or the directory of existing ones" 'new' $checkTlsOrNew
     if ($Tls -eq 'new') { $certs = 'new' }
 } else {
-    $Tls = Get-Answer '' 'Path of helper-certs.tar from the coordinator (or a certificate directory)' '' $checkTls
+    $Tls = Get-Answer '' 'Directory with ca.pem, helper.pem and helper.key' '' $checkTls
 }
-$helperTar = Join-Path $OutDir 'helper-certs.tar'
 if ($certs -eq 'new') {
-    if (-not $isCoordinator) { throw '-NewCerts is for the coordinator; use its helper-certs.tar here' }
+    if (-not $isCoordinator) { throw '-NewCerts is for the coordinator; use a join code here' }
     if (Test-Path $caDir) { throw "$caDir exists already; leave out -NewCerts to keep the certificates" }
-    if (Test-Path -LiteralPath $helperTar) { throw "$helperTar exists already" }
-    if (-not (Test-Path $tar)) { throw 'this Windows has no tar.exe, which -NewCerts needs' }
 }
 
-# Join files need the CA key, which only -NewCerts leaves on this machine.
+# Join codes need the CA, which only -NewCerts leaves on this machine.
 $canIssue = $isCoordinator -and ($certs -eq 'new' -or (Test-Path (Join-Path $caDir 'ca.key')))
 if ($User) {
     if (-not $canIssue) { throw "-User needs the coordinator and its CA in $caDir" }
@@ -259,7 +253,7 @@ if ($User) {
 } elseif ($canIssue -and -not $NoUser -and -not $Yes) {
     $default = '-'
     if ($certs -eq 'new' -and -not (& $checkUser $env:USERNAME)) { $default = $env:USERNAME }
-    $User = Get-Answer '' 'Create a join file for a developer: name (- for none)' $default $checkUser
+    $User = Get-Answer '' 'Create a join code for a developer: name (- for none)' $default $checkUser
 }
 if ($User -eq '-') { $User = '' }
 
@@ -270,15 +264,10 @@ if ($isHelper) { $ports += 7700; $roles['Helper'] = $true }
 $openFirewall = Get-YesNo $Firewall $NoFirewall "Open TCP port(s) $($ports -join ', ') in Windows Firewall?" (-not $Yes)
 
 # --- 2. Install ---
-# Only administrators and SYSTEM may read $path (and $extra, if given).
-function Protect-Path([string]$path, [string]$flags, [string[]]$extra = @()) {
-    $grant = @("*S-1-5-32-544:${flags}F", "*S-1-5-18:${flags}F") + $extra
-    & icacls.exe $path /inheritance:r /grant:r @grant /Q | Out-Null
+# Only administrators and SYSTEM may read this directory.
+function Protect-Directory([string]$path) {
+    & icacls.exe $path /inheritance:r /grant:r '*S-1-5-32-544:(OI)(CI)F' '*S-1-5-18:(OI)(CI)F' /Q | Out-Null
     if ($LASTEXITCODE -ne 0) { throw "icacls failed for $path" }
-}
-# Join files hold private keys; the user who runs setup may read them.
-function Protect-JoinFile([string]$path) {
-    Protect-Path $path '' @("*$([Security.Principal.WindowsIdentity]::GetCurrent().User.Value):F")
 }
 function Invoke-Checked([string]$program, [string[]]$arguments) {
     & $program @arguments | Out-Null
@@ -306,29 +295,41 @@ $corefarm = Join-Path $InstallDir 'corefarm.exe'
 if ($certs -eq 'new') {
     # Outside $data, which the services can read: they must not see the CA key.
     New-Item -ItemType Directory -Path $caDir | Out-Null
-    Protect-Path $caDir '(OI)(CI)'
+    Protect-Directory $caDir
     Invoke-Checked $corefarm @('certs', 'init', $caDir)
     $Tls = $caDir
-    New-Item -ItemType File -Path $helperTar | Out-Null
-    Protect-JoinFile $helperTar
-    Invoke-Checked $tar (@('-cf', $helperTar, '-C', $caDir) + $certFiles)
 }
-if ($certs -eq 'new' -or $certs -eq 'path') {
+$joined = Join-Path $data 'tls.new'
+if ($code) {
+    if (Test-Path $joined) { Remove-Item -Recurse -Force $joined }
+    & $corefarm certs join $code --role helper --out $joined | Out-Null
+    if ($LASTEXITCODE -ne 0) { throw "can't join with this code" }
+    $Tls = $joined
+}
+if (@('new', 'path', 'code') -contains $certs) {
     New-Item -ItemType Directory -Force -Path $tlsDir | Out-Null
-    if (Test-Path -LiteralPath $Tls -PathType Leaf) {
-        Invoke-Checked $tar (@('-xf', $Tls, '-C', $tlsDir) + $certFiles)
-    } else {
-        foreach ($f in $certFiles + 'revoked.txt') {
-            $from = Join-Path $Tls $f
-            if (Test-Path -LiteralPath $from) { Copy-Item -Force -LiteralPath $from -Destination $tlsDir }
-        }
+    foreach ($f in $certFiles + 'revoked.txt') {
+        $from = Join-Path $Tls $f
+        if (Test-Path -LiteralPath $from) { Copy-Item -Force -LiteralPath $from -Destination $tlsDir }
     }
 }
-if ($User) {
-    $userTar = Join-Path $OutDir "$User.tar"
-    Invoke-Checked $corefarm @('certs', 'bundle', '--ca', $caDir, '--name', $User, '--coordinator', "${Address}:7690", '-o', $userTar)
-    Protect-JoinFile $userTar
+if ($code) { Remove-Item -Recurse -Force $joined }
+
+# What `corefarm certs invite` needs to know, now and later.
+if ($isCoordinator -and (Test-Path $caDir)) {
+    Set-Content -Path (Join-Path $caDir 'invite.toml') -Encoding ascii `
+        -Value @("coordinator = `"${Address}:7690`"", "join_dir = '$(Join-Path $data 'join')'")
 }
+# Returns a join code.
+function New-JoinCode([string[]]$for) {
+    $new = & $corefarm certs invite --ca $caDir @for
+    if ($LASTEXITCODE -ne 0) { throw "can't create a join code" }
+    return "$new".Trim()
+}
+$helperCode = ''
+$userCode = ''
+if ($certs -eq 'new') { $helperCode = New-JoinCode @('--helper-machine') }
+if ($User) { $userCode = New-JoinCode @('--name', $User) }
 
 $tlsLine = @()
 if ($certs -ne 'none') { $tlsLine = @("tls = '$tlsDir'") }
@@ -389,15 +390,17 @@ if ($NoStart) {
 Write-Host ''
 if (-not $openFirewall) { Write-Host "If there is a firewall, open TCP port(s) $($ports -join ', ')." }
 if ($isCoordinator) { Write-Host 'Web UI, on this machine: http://127.0.0.1:7680/' }
-if ($certs -eq 'new') {
-    Write-Host "More helpers: copy $helperTar to the machine and run there:"
-    Write-Host "  setup.cmd -NoCoordinator -Helper -Join ${Address}:7690 -Tls helper-certs.tar"
-    Write-Host "  (Linux: ./setup.sh --no-coordinator --helper --join ${Address}:7690 --tls helper-certs.tar)"
-    Write-Host "$caDir\ca.key signs new certificates: make a backup and keep it secret."
+if ($helperCode) {
+    Write-Host "`nMore helpers: run setup there and paste this join code (valid for 24 hours):"
+    Write-Host "  $helperCode"
 }
-if ($User) {
-    Write-Host "Developer machine: copy $userTar there, install corefarm and run:"
-    Write-Host "  corefarm init --join $User.tar"
+if ($userCode) {
+    Write-Host "`nDeveloper machine of ${User}: install corefarm there and run (once, within 24 hours):"
+    Write-Host "  corefarm init --join $userCode"
 }
-if ($certs -eq 'new' -or $User) { Write-Host 'The .tar files hold private keys: delete them when they are copied.' }
+if ($canIssue) {
+    Write-Host "`nNew codes, as administrator: corefarm certs invite --helper-machine   (or --name DEVELOPER)"
+    Write-Host 'Codes are secret, like passwords.'
+}
+if ($certs -eq 'new') { Write-Host "$caDir\ca.key signs new certificates: make a backup and keep it secret." }
 if ($Elevated) { Read-Host 'Press Enter to close' | Out-Null }

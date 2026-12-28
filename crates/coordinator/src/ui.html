@@ -68,6 +68,12 @@
   form.settings { display: flex; flex-wrap: wrap; gap: 16px 24px; padding: 14px 16px; align-items: end; }
   form.settings label { display: grid; gap: 4px; color: var(--muted); font-size: 12px; }
   .muted { color: var(--muted); }
+  .guide { display: grid; grid-template-columns: repeat(auto-fit, minmax(300px, 1fr)); gap: 8px 28px; padding: 14px 16px; }
+  .guide > div { min-width: 0; }
+  .guide h3 { margin: 0 0 6px; font-size: 13px; font-weight: 650; }
+  .guide p { margin: 8px 0 4px; }
+  .guide pre { margin: 0; padding: 8px 10px; background: var(--bg); border: 1px solid var(--line); border-radius: 6px;
+               font-size: 12px; white-space: pre-wrap; overflow-wrap: anywhere; user-select: all; }
   .empty { padding: 16px; color: var(--muted); }
   .err { color: var(--bad); }
   .chart { padding: 12px 16px; }
@@ -93,9 +99,44 @@
   <h1>core<b>farm</b> coordinator</h1>
   <span class="meta" id="meta">connecting…</span>
   <span class="meta" id="who" hidden></span>
+  <button id="guide-toggle" aria-expanded="false" aria-controls="guide">Add a machine</button>
   <button id="logout" hidden>Sign out</button>
 </header>
 <main>
+  <section id="guide" hidden>
+    <h2>Add a machine <small>a helper runs jobs for others; a developer machine sends jobs</small></h2>
+    <div class="guide">
+      <div>
+        <h3>1. Create a join code</h3>
+        <p id="guide-where"></p>
+        <p>For a helper (works for 24 hours, on any number of machines):</p>
+        <pre id="guide-helper"></pre>
+        <p>For a developer (works once, within 24 hours):</p>
+        <pre id="guide-developer"></pre>
+        <p class="muted">A code is secret, like a password.</p>
+      </div>
+      <div>
+        <h3>2. Helper: run the setup</h3>
+        <p>Get the archive for the machine from the
+          <a href="https://github.com/thorsten-klein/corefarm/releases" target="_blank" rel="noopener">releases page</a>,
+          unpack it and run the setup in it. Paste the code when it asks for it.</p>
+        <p>Linux:</p>
+        <pre>./setup.sh --no-coordinator --helper</pre>
+        <p>Windows:</p>
+        <pre>setup.cmd -NoCoordinator -Helper</pre>
+        <p class="muted">The helper then shows up in the list below. Its TCP port 7700 must be open.</p>
+      </div>
+      <div>
+        <h3>3. Developer: join and build</h3>
+        <p>Put the programs from the archive on your <code>PATH</code>, then:</p>
+        <pre>corefarm init --join CODE
+corefarm run -- make -j64</pre>
+        <p class="muted"><code>corefarm doctor</code> finds problems.
+          More in the <a href="https://thorsten-klein.github.io/corefarm/" target="_blank" rel="noopener">documentation</a>.</p>
+      </div>
+    </div>
+  </section>
+
   <div class="tiles" id="tiles"></div>
 
   <section>
@@ -368,8 +409,24 @@ function renderTiles(st) {
   ].map(([v, k]) => `<div class="tile"><div class="v">${esc(v)}</div><div class="k">${k}</div></div>`).join("");
 }
 
+let guideOpen = null; // null: open only while the farm has no helper
+
+function renderGuide(st) {
+  const g = st.guide, open = guideOpen ?? !st.helpers.length;
+  $("guide").hidden = !open;
+  $("guide-toggle").setAttribute("aria-expanded", String(open));
+  const run = g.windows ? `& "${g.corefarm}"` : `sudo ${g.corefarm}`;
+  $("guide-where").textContent = !g.tls
+    ? "This coordinator runs without TLS, so machines need no code. Skip this step and enter its HOST:PORT in the setup."
+    : g.windows ? "On the coordinator's machine, in PowerShell as administrator."
+    : "On the coordinator's machine, in a terminal.";
+  $("guide-helper").textContent = `${run} certs invite --helper-machine`;
+  $("guide-developer").textContent = `${run} certs invite --name NAME`;
+}
+
 function render(st) {
   lastState = st;
+  renderGuide(st);
   renderTiles(st);
   renderHelpers(st.helpers);
   renderInitiators(st.initiators);
@@ -584,6 +641,10 @@ $("settings").addEventListener("submit", async (e) => {
     refresh();
     refreshStats();
   } catch (err) { $("settings-msg").textContent = err.message; }
+});
+$("guide-toggle").addEventListener("click", () => {
+  guideOpen = $("guide").hidden;
+  if (lastState) renderGuide(lastState);
 });
 $("logout").addEventListener("click", async () => {
   await fetch("/api/logout", { method: "POST", headers: { "X-Corefarm": "1" } });

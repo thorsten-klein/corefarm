@@ -66,7 +66,7 @@ impl TlsFiles {
 /// it only because it lacks post-quantum key exchange; switching to aws-lc-rs
 /// is a one-line change once the build toolchain allows it everywhere.
 #[allow(deprecated)]
-fn provider() -> Arc<rustls::crypto::CryptoProvider> {
+pub(crate) fn provider() -> Arc<rustls::crypto::CryptoProvider> {
     Arc::new(rustls::crypto::ring::default_provider())
 }
 
@@ -114,6 +114,24 @@ fn server_config_with(files: &TlsFiles, mandatory: bool) -> Result<Arc<ServerCon
     Ok(Arc::new(config))
 }
 
+/// Server for the join exchange only (see [`crate::join`]): no client
+/// certificate, and the CA certificate in the chain, for clients that only
+/// know its fingerprint.
+pub fn join_config(files: &TlsFiles) -> Result<Arc<ServerConfig>> {
+    let (_, mut certs, key) = load(files)?;
+    for ca in CertificateDer::pem_file_iter(&files.ca).with_context(|| format!("read {}", files.ca.display()))? {
+        certs.push(ca.context("parse CA certificate")?);
+    }
+    let mut config = ServerConfig::builder_with_provider(provider())
+        .with_safe_default_protocol_versions()?
+        .with_no_client_auth()
+        .with_single_cert(certs, key)
+        .context("server certificate")?;
+    config.session_storage = Arc::new(rustls::server::NoServerSessionStorage {});
+    config.send_tls13_tickets = 0;
+    Ok(Arc::new(config))
+}
+
 /// Client presenting its certificate; refuses helpers whose certificate is
 /// revoked.
 pub fn client_config(files: &TlsFiles) -> Result<Arc<ClientConfig>> {
@@ -155,7 +173,12 @@ pub fn client_config_no_client_auth(ca: &Path) -> Result<Arc<ClientConfig>> {
 
 /// Client side of a TLS connection. The handshake completes before returning.
 pub fn connect(config: &Arc<ClientConfig>, sock: TcpStream) -> Result<ClientStream> {
-    let name = ServerName::try_from(SERVER_NAME).expect("valid server name");
+    connect_as(config, sock, SERVER_NAME)
+}
+
+/// Like [`connect`], asking for another server name.
+pub fn connect_as(config: &Arc<ClientConfig>, sock: TcpStream, name: &'static str) -> Result<ClientStream> {
+    let name = ServerName::try_from(name).context("server name")?;
     let conn = ClientConnection::new(Arc::clone(config), name).context("TLS client")?;
     let mut stream = StreamOwned::new(conn, sock);
     while stream.conn.is_handshaking() {
@@ -172,6 +195,47 @@ pub fn accept(config: &Arc<ServerConfig>, sock: TcpStream) -> Result<ServerStrea
         stream.conn.complete_io(&mut stream.sock).context("TLS handshake")?;
     }
     Ok(stream)
+}
+
+/// A connection from [`accept_or_join`].
+pub enum Accepted {
+    /// A peer with a certificate, verified by the main configuration.
+    Peer(ServerStream),
+    /// Somebody without one, who may only redeem a join code.
+    Join(ServerStream),
+}
+
+/// Server side of a connection that is either normal, with `main`, or asks for
+/// the server name [`crate::join::JOIN_NAME`] and gets `join`.
+pub fn accept_or_join(main: &Arc<ServerConfig>, join: &Arc<ServerConfig>, mut sock: TcpStream) -> Result<Accepted> {
+    let mut acceptor = rustls::server::Acceptor::default();
+    let accepted = loop {
+        if acceptor.read_tls(&mut sock).context("TLS handshake")? == 0 {
+            bail!("TLS handshake: connection closed");
+        }
+        match acceptor.accept() {
+            Ok(Some(accepted)) => break accepted,
+            Ok(None) => {}
+            Err((e, mut alert)) => {
+                let _ = alert.write_all(&mut sock);
+                return Err(e).context("TLS handshake");
+            }
+        }
+    };
+    let joining = accepted.client_hello().server_name() == Some(crate::join::JOIN_NAME);
+    let config = if joining { join } else { main };
+    let conn = match accepted.into_connection(Arc::clone(config)) {
+        Ok(conn) => conn,
+        Err((e, mut alert)) => {
+            let _ = alert.write_all(&mut sock);
+            return Err(e).context("TLS handshake");
+        }
+    };
+    let mut stream = StreamOwned::new(conn, sock);
+    while stream.conn.is_handshaking() {
+        stream.conn.complete_io(&mut stream.sock).context("TLS handshake")?;
+    }
+    Ok(if joining { Accepted::Join(stream) } else { Accepted::Peer(stream) })
 }
 
 /// Creates a farm CA plus certificates under `dir`:

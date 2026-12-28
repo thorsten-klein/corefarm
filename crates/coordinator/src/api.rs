@@ -97,12 +97,22 @@ impl Coordinator {
         self.sessions.lookup(token, Instant::now())
     }
 
+    /// What the "Add a machine" guide in the UI needs to show commands that
+    /// work on this machine. The UI can't create join codes itself: that takes
+    /// an administrator on the coordinator's machine.
+    fn guide(&self) -> serde_json::Value {
+        let name = format!("corefarm{}", std::env::consts::EXE_SUFFIX);
+        let program = std::env::current_exe().map(|exe| exe.with_file_name(&name)).unwrap_or_else(|_| name.into());
+        serde_json::json!({ "tls": self.tls.is_some(), "windows": cfg!(windows), "corefarm": program })
+    }
+
     fn get(&self, path: &str, who: &Identity) -> Response {
         let st = self.state.lock().unwrap();
         match path {
             "/api/state" => {
                 let mut v = serde_json::to_value(st.snapshot()).unwrap_or_default();
                 v["update"] = self.updates.summary();
+                v["guide"] = self.guide();
                 Response::json(&v)
             }
             "/api/me" => Response::json(&serde_json::json!({

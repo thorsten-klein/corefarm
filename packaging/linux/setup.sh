@@ -6,7 +6,7 @@
 #   ./setup.sh
 #
 # Outside that directory it only adds the `corefarm` user, the systemd links
-# and, if wanted, ufw rules. Join files go to the current directory.
+# and, if wanted, ufw rules.
 set -eu
 
 usage() {
@@ -21,13 +21,13 @@ Asks for every value that is not given as an option.
   --prefix DIR       where to install (default: /opt/corefarm)
   --address HOST     name or IP under which other machines reach this one
                      (default: this machine's main IP)
-  --join HOST:PORT   coordinator of the helper (default with --coordinator: this machine)
+  --join CODE        join code from the coordinator: gives its address and the certificates.
+                     Or just HOST:PORT, with --tls or --no-tls
   --slots N          jobs the helper runs at once (default: number of CPUs)
-  --tls PATH         use existing certificates: a directory with ca.pem, helper.pem
-                     and helper.key, or the helper-certs.tar of the coordinator
+  --tls DIR          use existing certificates: ca.pem, helper.pem and helper.key in DIR
   --new-certs        create new certificates (default with --coordinator)
   --no-tls           no certificates: anyone on the network can run jobs here
-  --user NAME        create the join file NAME.tar for a developer machine
+  --user NAME        create a join code for a developer machine
   --no-user          don't create one
   --firewall, --no-firewall         open the ports in ufw?
   --no-start         install only, don't enable or start the services
@@ -67,7 +67,8 @@ address=
 join=
 slots=
 tls=
-certs= # path, new, none or keep
+code=
+certs= # path, code, new, none or keep
 user=
 want_user=
 firewall=
@@ -125,13 +126,28 @@ ok_host() {
     esac
     return 1
 }
+# The coordinator's address, or a join code: HOST:PORT/SECRET-PIN.
 ok_join() {
     case $1 in
+        */*)
+            digits=${1##*/}
+            case $digits in
+                *[!0-9a-f-]*) digits= ;;
+                *) ;;
+            esac
+            if [ "${#digits}" -ne 65 ]; then
+                echo "the join code is not complete"
+                return 1
+            fi
+            ;;
+        *) ;;
+    esac
+    case ${1%/*} in
         *[!A-Za-z0-9.:_-]* | :* | *: | *:*[!0-9]*) ;;
         *:*) return 0 ;;
         *) ;;
     esac
-    echo "must be HOST:PORT, like buildbox1:7690"
+    echo "must be a join code, or HOST:PORT like buildbox1:7690"
     return 1
 }
 ok_slots() {
@@ -142,13 +158,9 @@ ok_slots() {
     return 1
 }
 ok_user() {
-    join_file=$1.tar
     case $1 in
-        '' | [.-]* | *[!A-Za-z0-9._-]* | helper-certs) echo "only letters, digits and . _ - are allowed" ;;
-        *)
-            [ -e "$join_file" ] || return 0
-            echo "$PWD/$join_file exists already"
-            ;;
+        '' | [.-]* | *[!A-Za-z0-9._-]*) echo "only letters, digits and . _ - are allowed" ;;
+        *) return 0 ;;
     esac
     return 1
 }
@@ -157,14 +169,9 @@ ok_user_or_none() {
 }
 ok_tls() {
     path=$1
-    if [ -d "$path" ]; then
-        for f in ca.pem helper.pem helper.key; do
-            [ -f "$path/$f" ] || { echo "$path/$f is missing"; return 1; }
-        done
-    elif [ ! -f "$path" ] || ! tar tf "$path" ca.pem helper.pem helper.key >/dev/null 2>&1; then
-        echo "$path is not a directory or tar file with ca.pem, helper.pem and helper.key"
-        return 1
-    fi
+    for f in ca.pem helper.pem helper.key; do
+        [ -f "$path/$f" ] || { echo "$path/$f is missing"; return 1; }
+    done
 }
 ok_tls_or_new() {
     [ "$1" = new ] || ok_tls "$1"
@@ -266,6 +273,20 @@ if [ "$coordinator" = yes ]; then
     ip=$(ip -4 route get 192.0.2.1 2>/dev/null | sed -n 's/.* src \([0-9.]*\).*/\1/p') || ip=
     ask address "Name or IP under which other machines reach this one" "$ip" ok_host
 fi
+# use_code: takes a join code apart.
+use_code() {
+    case $join in
+        */*)
+            [ -z "$certs" ] || die "a join code brings the certificates; leave out --tls, --new-certs and --no-tls"
+            code=$join
+            join=${join%/*}
+            certs=code
+            ;;
+        *) ;;
+    esac
+}
+use_code
+[ -z "$code" ] || [ "$coordinator" = no ] || die "a join code is for helpers of another coordinator"
 if [ "$helper" = yes ]; then
     if has_section helper; then
         [ -z "$join$slots" ] || echo "note: $config already has [helper]; --join and --slots are ignored"
@@ -273,7 +294,10 @@ if [ "$helper" = yes ]; then
         # Over 127.0.0.1 the coordinator can't see our real address, so the
         # helper must announce it (advertise, below).
         [ "$coordinator" = no ] || join=${join:-127.0.0.1:7690}
-        ask join "Coordinator (HOST:PORT)" "" ok_join
+        if [ -z "$join" ]; then
+            ask join "Join code from the coordinator (or its HOST:PORT)" "" ok_join
+            use_code
+        fi
         ask slots "Jobs to run at once" "$(getconf _NPROCESSORS_ONLN)" ok_slots
     fi
 fi
@@ -284,23 +308,22 @@ if [ -z "$certs" ]; then
     elif [ -f "$config" ] && ! grep -q '^[[:space:]]*tls' "$config"; then
         certs=none # set up with --no-tls before
     elif [ "$coordinator" = yes ]; then
-        ask tls "Certificates: 'new' to create them, or the path of existing ones" new ok_tls_or_new
+        ask tls "Certificates: 'new' to create them, or the directory of existing ones" new ok_tls_or_new
         certs=path
         [ "$tls" != new ] || certs=new
     else
-        ask tls "Path of helper-certs.tar from the coordinator (or a certificate directory)" "" ok_tls
+        ask tls "Directory with ca.pem, helper.pem and helper.key" "" ok_tls
         certs=path
     fi
 fi
 if [ "$certs" = new ]; then
-    [ "$coordinator" = yes ] || die "--new-certs is for the coordinator; use its helper-certs.tar here"
+    [ "$coordinator" = yes ] || die "--new-certs is for the coordinator; use a join code here"
     [ ! -e "$prefix/ca" ] || die "$prefix/ca exists already; leave out --new-certs to keep the certificates"
-    [ ! -e helper-certs.tar ] || die "$PWD/helper-certs.tar exists already"
 fi
 
-# Join files need the CA key, which only --new-certs leaves on this machine.
+# Join codes need the CA, which only --new-certs leaves on this machine.
 if [ "$certs" != new ] && [ ! -f "$prefix/ca/ca.key" ]; then
-    [ "$want_user" != yes ] || die "--user needs the CA in $prefix/ca; use: corefarm certs bundle"
+    [ "$want_user" != yes ] || die "--user needs the coordinator and its CA in $prefix/ca"
     want_user=no
 elif [ "$coordinator" = no ]; then
     want_user=no
@@ -308,8 +331,7 @@ fi
 if [ -z "$want_user" ] && [ "$interactive" = yes ]; then
     default=-
     [ "$certs" != new ] || default=${SUDO_USER:-developer}
-    [ ! -e "$default.tar" ] || default=-
-    ask user "Create a join file for a developer: name (- for none)" "$default" ok_user_or_none
+    ask user "Create a join code for a developer: name (- for none)" "$default" ok_user_or_none
     [ "$user" != - ] || user=
 fi
 
@@ -331,12 +353,6 @@ put() {
     install -m "$1" -o "$2" "$3" "$4.new"
     mv -f "$4.new" "$4"
 }
-# give FILE: hands a join file to the user who called sudo.
-give() {
-    chmod 0600 "$1"
-    [ -z "${SUDO_UID:-}" ] || chown "$SUDO_UID:${SUDO_GID:-$SUDO_UID}" "$1"
-}
-
 echo
 if ! getent passwd corefarm >/dev/null 2>&1; then
     nologin=/usr/sbin/nologin
@@ -346,6 +362,7 @@ if ! getent passwd corefarm >/dev/null 2>&1; then
 fi
 install -d -o root -g root -m 0755 "$prefix" "$prefix/systemd"
 install -d -o corefarm -g corefarm -m 0750 "$prefix/state" "$prefix/state/helper"
+install -d -o corefarm -g corefarm -m 0700 "$prefix/state/join"
 install -d -o corefarm -g corefarm -m 0700 "$prefix/tls"
 for f in $binaries; do
     put 0755 root "$src/$f" "$prefix/$f"
@@ -355,26 +372,32 @@ if [ "$certs" = new ]; then
     install -d -o root -g root -m 0700 "$prefix/ca"
     "$prefix/corefarm" certs init "$prefix/ca" >/dev/null
     tls=$prefix/ca
-    (umask 077 && tar cf helper-certs.tar -C "$prefix/ca" ca.pem helper.pem helper.key)
-    give helper-certs.tar
 fi
-if [ "$certs" = new ] || [ "$certs" = path ]; then
-    unpacked=
-    if [ -f "$tls" ]; then
-        unpacked=$(mktemp -d)
-        trap 'rm -rf "$unpacked"' EXIT
-        tar xf "$tls" -C "$unpacked" ca.pem helper.pem helper.key
-        tls=$unpacked
-    fi
+if [ "$certs" = code ]; then
+    tls=$(mktemp -d)
+    trap 'rm -rf "$tls"' EXIT
+    "$prefix/corefarm" certs join "$code" --role helper --out "$tls" >/dev/null || die "can't join with this code"
+fi
+if [ "$certs" = new ] || [ "$certs" = path ] || [ "$certs" = code ]; then
     for f in ca.pem helper.pem helper.key revoked.txt; do
         [ ! -f "$tls/$f" ] || put 0600 corefarm "$tls/$f" "$prefix/tls/$f"
     done
 fi
-if [ -n "$user" ]; then
-    (umask 077 && "$prefix/corefarm" certs bundle --ca "$prefix/ca" --name "$user" \
-        --coordinator "$address:7690" -o "$user.tar" >/dev/null)
-    give "$user.tar"
+# What `corefarm certs invite` needs to know, now and later.
+if [ "$coordinator" = yes ] && [ -d "$prefix/ca" ]; then
+    {
+        echo "coordinator = \"$address:7690\""
+        echo "join_dir = \"$prefix/state/join\""
+    } >"$prefix/ca/invite.toml"
 fi
+# invite OPTION...: prints a join code.
+invite() {
+    "$prefix/corefarm" certs invite --ca "$prefix/ca" "$@"
+}
+helper_code=
+user_code=
+if [ "$certs" = new ]; then helper_code=$(invite --helper-machine); fi
+if [ -n "$user" ]; then user_code=$(invite --name "$user"); fi
 
 for name in $services; do
     unit=$prefix/systemd/$name.service
@@ -456,16 +479,21 @@ echo
 if [ "$coordinator" = yes ]; then
     echo "Web UI: ssh -L 7680:127.0.0.1:7680 $address, then open http://127.0.0.1:7680/"
 fi
+if [ -n "$helper_code" ]; then
+    echo
+    echo "More helpers: run setup there and paste this join code (valid for 24 hours):"
+    echo "  $helper_code"
+fi
+if [ -n "$user_code" ]; then
+    echo
+    echo "Developer machine of $user: install corefarm there and run (once, within 24 hours):"
+    echo "  corefarm init --join $user_code"
+fi
+if [ "$coordinator" = yes ] && [ -f "$prefix/ca/ca.key" ]; then
+    echo
+    echo "New codes: sudo $prefix/corefarm certs invite --helper-machine   (or --name DEVELOPER)"
+    echo "Codes are secret, like passwords."
+fi
 if [ "$certs" = new ]; then
-    echo "More helpers: copy $PWD/helper-certs.tar to the machine and run there:"
-    echo "  ./setup.sh --no-coordinator --helper --join $address:7690 --tls helper-certs.tar"
-    echo "  (Windows: setup.cmd -NoCoordinator -Helper -Join $address:7690 -Tls helper-certs.tar)"
     echo "$prefix/ca/ca.key signs new certificates: make a backup and keep it secret."
-fi
-if [ -n "$user" ]; then
-    echo "Developer machine: copy $PWD/$user.tar there, install corefarm and run:"
-    echo "  corefarm init --join $user.tar"
-fi
-if [ "$certs" = new ] || [ -n "$user" ]; then
-    echo "The .tar files hold private keys: delete them when they are copied."
 fi

@@ -8,6 +8,7 @@ use std::path::{Path, PathBuf};
 
 use anyhow::{Context, Result, bail};
 use corefarm_proto::cli::{is_help, positional};
+use corefarm_proto::join::{self, Code};
 use corefarm_proto::pki::{self, CertInfo, Leaf, Role};
 
 pub const USAGE: &str = "\
@@ -25,6 +26,16 @@ usage: corefarm certs <command> [OPTIONS]
         issue an initiator certificate and pack it with ca.pem and a config.toml
         into a join bundle for a colleague or CI (OUT: NAME.tar by default; a
         name not ending in .tar makes a directory)
+  invite --helper-machine | --name NAME [--ca DIR] [--coordinator HOST:PORT]
+         [--join-dir DIR] [--hours N] [--cache URL] [--days N]
+        print a join code: the new machine then gets its certificate from the
+        coordinator. A helper code works until it expires, a developer's once.
+        Run it on the coordinator's machine. DIR defaults to `ca` next to this
+        program; --coordinator and --join-dir (`join` next to the coordinator's
+        state file) are remembered there. --hours: validity (default: 24)
+  join CODE --role initiator|helper --out DIR
+        get the files a join code stands for (setup.sh and
+        `corefarm init --join CODE` do this for you)
   list DIR
         certificates the CA issued: name, role, expiry, fingerprint, revoked
   revoke --ca DIR NAME|FINGERPRINT
@@ -52,6 +63,9 @@ struct Opts {
     coordinators: Vec<String>,
     helpers: Vec<String>,
     cache: Option<String>,
+    helper_machine: bool,
+    join_dir: Option<PathBuf>,
+    hours: Option<u32>,
 }
 
 fn parse(args: &[String]) -> Result<Opts> {
@@ -69,6 +83,9 @@ fn parse(args: &[String]) -> Result<Opts> {
             "--coordinator" => o.coordinators.push(value()?),
             "--helper" => o.helpers.push(value()?),
             "--cache" => o.cache = Some(value()?),
+            "--helper-machine" => o.helper_machine = true,
+            "--join-dir" => o.join_dir = Some(value()?.into()),
+            "--hours" => o.hours = Some(value()?.parse().context("--hours")?),
             other => o.positional.push(positional("argument", Some(other))?.to_owned()),
         }
     }
@@ -111,6 +128,8 @@ fn run(cmd: &str, rest: &[String]) -> Result<()> {
         "init" => init(&o),
         "issue" => issue(&o),
         "bundle" => bundle(&o),
+        "invite" => invite(&o),
+        "join" => join(&o),
         "list" => list(&o),
         "revoke" => revoke(&o),
         "show" => show(&o),
@@ -303,6 +322,82 @@ fn bundle(o: &Opts) -> Result<()> {
     let info = r?;
     println!("wrote {} (certificate {:?}, expires {})", out.display(), info.name, info.expires());
     println!("It contains a private key: hand it over like a password.");
+    Ok(())
+}
+
+/// What `certs invite` remembers in the CA directory.
+const INVITE_FILE: &str = "invite.toml";
+
+#[derive(Default, serde::Serialize, serde::Deserialize)]
+struct InviteSettings {
+    coordinator: Option<String>,
+    join_dir: Option<PathBuf>,
+}
+
+fn invite_settings(o: &Opts, ca: &Path) -> Result<(String, PathBuf)> {
+    let path = ca.join(INVITE_FILE);
+    let saved = match std::fs::read_to_string(&path) {
+        Ok(text) => toml::from_str(&text).with_context(|| format!("read {}", path.display()))?,
+        Err(_) => InviteSettings::default(),
+    };
+    let coordinator = o.coordinators.first().cloned().or(saved.coordinator);
+    let coordinator = coordinator.context("--coordinator HOST:PORT is required the first time")?;
+    let join_dir = o.join_dir.clone().or(saved.join_dir).context("--join-dir DIR is required the first time")?;
+    let join_dir = std::path::absolute(join_dir)?;
+    if !o.coordinators.is_empty() || o.join_dir.is_some() {
+        // Debug strings are valid TOML basic strings for paths and addresses.
+        let text = format!("coordinator = {coordinator:?}\njoin_dir = {:?}\n", join_dir.display().to_string());
+        std::fs::write(&path, text).with_context(|| format!("write {}", path.display()))?;
+    }
+    Ok((coordinator, join_dir))
+}
+
+fn default_ca() -> Option<PathBuf> {
+    let ca = std::env::current_exe().ok()?.parent()?.join("ca");
+    ca.join("ca.pem").is_file().then_some(ca)
+}
+
+fn invite_hint(who: &str, hours: u32) {
+    if std::io::IsTerminal::is_terminal(&std::io::stdout()) {
+        println!("Join code for {who}, valid for {hours} hours:");
+    }
+}
+
+/// Prints only the code when it is not on a terminal, for scripts.
+fn invite(o: &Opts) -> Result<()> {
+    no_positional(o)?;
+    let ca = o.ca.clone().or_else(default_ca).context("--ca DIR is required (the directory made by `certs init`)")?;
+    if o.helper_machine == o.name.is_some() {
+        bail!("give either --helper-machine or --name NAME");
+    }
+    let (coordinator, join_dir) = invite_settings(o, &ca)?;
+    let hours = o.hours.unwrap_or(24);
+    let valid = std::time::Duration::from_secs(u64::from(hours) * 3600);
+    let ca_pem = ca.join("ca.pem");
+    let Some(name) = o.name.as_deref() else {
+        let code = join::invite(&join_dir, &coordinator, &ca_pem, None, valid)?;
+        invite_hint("helper machines", hours);
+        println!("{code}");
+        return Ok(());
+    };
+    pki::check_name(name)?;
+    let dir = staging_dir(&ca.join("invite"))?;
+    let opts =
+        Opts { coordinators: vec![coordinator.clone()], cache: o.cache.clone(), days: o.days, ..Opts::default() };
+    let code = fill_bundle(&opts, &ca, name, &dir)
+        .and_then(|_| join::invite(&join_dir, &coordinator, &ca_pem, Some((name, &dir)), valid));
+    let _ = std::fs::remove_dir_all(&dir);
+    let code = code?;
+    invite_hint(&format!("{name}, for one machine"), hours);
+    println!("{code}");
+    Ok(())
+}
+
+fn join(o: &Opts) -> Result<()> {
+    let code = Code::parse(one_positional(o, "join code")?).context("this is not a join code")?;
+    let role = Role::parse(o.role.as_deref().context("--role initiator|helper is required")?)?;
+    let out = o.out.as_deref().context("--out DIR is required")?;
+    print_written(&join::redeem(&code, role, out)?);
     Ok(())
 }
 

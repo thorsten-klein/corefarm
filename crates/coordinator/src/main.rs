@@ -27,6 +27,7 @@ use std::thread;
 use std::time::{Duration, Instant};
 
 use anyhow::{Context, Result, bail};
+use corefarm_proto::tls::{Accepted, ServerStream, TlsFiles};
 use corefarm_proto::{Conn, CoordReply, CoordRequest, HelperInfo, PROTOCOL_VERSION, read_frame, write_frame};
 
 use crate::auth::{Sessions, Users};
@@ -144,13 +145,20 @@ fn parse_args(args: Vec<String>) -> Result<Config> {
 pub struct Coordinator {
     state: Mutex<State>,
     state_file: PathBuf,
-    tls: Option<Arc<rustls::ServerConfig>>,
+    tls: Option<Tls>,
     /// `None`: no login.
     users: Option<Users>,
     sessions: Sessions,
     autoscaler: Mutex<Autoscaler>,
     /// Builds offered for automatic updates.
     updates: update::Store,
+}
+
+struct Tls {
+    config: Arc<rustls::ServerConfig>,
+    /// For machines that redeem a join code (`corefarm_proto::join`).
+    join: Arc<rustls::ServerConfig>,
+    files: corefarm_proto::tls::TlsFiles,
 }
 
 /// A helper's registration, from either hello.
@@ -193,8 +201,13 @@ impl Coordinator {
         // Helpers and initiators talk every few seconds; silence means gone.
         s.set_read_timeout(Some(Duration::from_secs(30)))?;
         let mut conn: Box<dyn Conn> = match &self.tls {
-            Some(cfg) => {
-                let tls = corefarm_proto::tls::accept(cfg, s).with_context(|| format!("TLS from {peer}"))?;
+            Some(t) => {
+                let accepted = corefarm_proto::tls::accept_or_join(&t.config, &t.join, s)
+                    .with_context(|| format!("TLS from {peer}"))?;
+                let tls = match accepted {
+                    Accepted::Peer(tls) => tls,
+                    Accepted::Join(tls) => return self.serve_join(tls, peer, &t.files),
+                };
                 // Names are chosen by the peers; the certificate says who it really is.
                 if let Some(who) = corefarm_proto::tls::peer_label(&tls.conn) {
                     eprintln!("[coordinator] {peer}: certificate {who}");
@@ -227,6 +240,15 @@ impl Coordinator {
             }
             other => bail!("expected a hello from {peer}, got {other:?}"),
         }
+    }
+
+    /// Hands out the certificate a join code stands for.
+    fn serve_join(&self, mut conn: ServerStream, peer: SocketAddr, tls: &TlsFiles) -> Result<()> {
+        let dir = self.state_file.with_file_name(corefarm_proto::join::JOIN_DIR);
+        let who = corefarm_proto::join::serve(&mut conn, &dir, tls).with_context(|| format!("{peer}"))?;
+        eprintln!("[coordinator] {peer}: {who} joined with a join code");
+        self.state.lock().unwrap().audit(&who, "join", format!("got a certificate, from {}", peer.ip()));
+        Ok(())
     }
 
     fn serve_helper(&self, conn: &mut dyn Conn, peer: SocketAddr, j: HelperJoin) -> Result<()> {
@@ -455,7 +477,11 @@ fn run(args: Vec<String>) -> Result<()> {
     coord.updates = update::Store::new(Some(update_dir), cfg.update_pin.clone());
     if let Some(dir) = &cfg.tls {
         let files = corefarm_proto::tls::TlsFiles::in_dir(dir, "helper").with_revoked(cfg.revoked.clone());
-        coord.tls = Some(corefarm_proto::tls::server_config(&files)?);
+        coord.tls = Some(Tls {
+            config: corefarm_proto::tls::server_config(&files)?,
+            join: corefarm_proto::tls::join_config(&files)?,
+            files,
+        });
     }
     let coord = Arc::new(coord);
 

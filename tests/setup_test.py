@@ -9,6 +9,7 @@ the setup again as an upgrade and uninstalls. Linux and Windows.
 import json
 import os
 import pathlib
+import re
 import shutil
 import subprocess
 import sys
@@ -18,7 +19,7 @@ import urllib.request
 
 WINDOWS = os.name == "nt"
 # What to answer, by a part of the question; everything else gets the default.
-ANSWERS = [("Jobs to run at once", "2"), ("Create a join file", "alice")]
+ANSWERS = [("Jobs to run at once", "2"), ("Create a join code", "alice")]
 
 
 def interactive_unix(argv, cwd):
@@ -96,10 +97,10 @@ def main():
         installed = data = pathlib.Path("/opt/corefarm")
 
     print("=== first install")
-    expect(first)
+    text = expect(first)
     check_farm()
-    assert sorted(p.name for p in out.iterdir()) == ["alice.tar", "helper-certs.tar"]
-    assert (out / "alice.tar").read_bytes(), "the user must be able to read the join file"
+    helper_code, user_code = re.findall(r"\S+:7690/[0-9a-f]{32}-[0-9a-f]{32}", text)
+    assert not list(out.iterdir()), "no files are left behind"
     if WINDOWS:
         acl = subprocess.run(["icacls", str(installed / "ca")], capture_output=True, text=True).stdout
         print(acl)
@@ -108,6 +109,19 @@ def main():
     else:
         assert not os.access(installed / "ca" / "ca.key", os.R_OK)
         assert not os.access(data / "tls" / "helper.key", os.R_OK)
+
+    print("=== join codes")
+    corefarm = str(installed / ("corefarm.exe" if WINDOWS else "corefarm"))
+    redeem = [corefarm, "certs", "join"]
+    expect(run(redeem + [helper_code, "--role", "helper", "--out", "tls"], out))
+    assert (out / "tls" / "helper.key").is_file()
+    expect(run(redeem + [user_code, "--role", "initiator", "--out", "alice"], out))
+    assert "7690" in (out / "alice" / "config.toml").read_text()
+    expect(run(redeem + [user_code, "--role", "initiator", "--out", "again"], out), code=1)
+    # The service must not have needed or seen the CA key; new codes work later, too.
+    admin = [] if WINDOWS else ["sudo"]
+    code = expect(run(admin + [corefarm, "certs", "invite", "--helper-machine"], out)).strip()
+    expect(run(redeem + [code, "--role", "helper", "--out", "later"], out))
 
     print("=== run again, as an upgrade")
     config = (data / "config.toml").read_text()
@@ -130,8 +144,7 @@ def main():
             shutil.rmtree(d)
         else:
             subprocess.run(["sudo", "rm", "-r", str(d)], check=True)
-    # The certificates come from the archive the first install wrote.
-    text = expect(run(script + yes + no_coordinator + [join, "127.0.0.1:9", tls, "helper-certs.tar"], out), code=1)
+    text = expect(run(script + yes + no_coordinator + [join, "127.0.0.1:9", tls, "tls"], out), code=1)
     assert "can't reach its coordinator" in text
     expect(run(script + uninstall, out))
     print("setup works")

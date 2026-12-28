@@ -254,3 +254,45 @@ def test_console_summary_counts_fallbacks(farm, project, needs_linux, needs_make
     r = farm.make(project, intercept=True)
     assert f"0 remote, 0 local, 0 cached, {NSRC} fallback" in r.stderr, r.stderr
     assert f"top fallback reasons: {NSRC}x corefarmd not reachable" in r.stderr
+
+
+def test_join_codes(farm, bin_dir, tmp_path):
+    """Machines get their certificates from the coordinator, with a code."""
+    corefarm = binary(bin_dir, "corefarm")
+    ca = tmp_path / "ca"
+
+    def certs(*args, ok=True):
+        r = subprocess.run([corefarm, "certs", *map(str, args)], capture_output=True, text=True)
+        assert (r.returncode == 0) == ok, r.stdout + r.stderr
+        return r.stdout.strip() if ok else r.stderr
+
+    certs("init", ca)
+    c = Coordinator(bin_dir, tmp_path / "coord", tls=ca)
+    try:
+        assert c.state()["guide"]["tls"]
+        where = ["--ca", ca, "--coordinator", c.addr, "--join-dir", tmp_path / "coord" / "join"]
+        code = certs("invite", "--helper-machine", *where)
+        certs("join", code, "--role", "helper", "--out", tmp_path / "helper")
+        assert (tmp_path / "helper" / "helper.key").stat().st_mode & 0o077 == 0
+        farm.helper(sandbox=False, tls=tmp_path / "helper", extra=["--coordinator", c.addr, "--name", "joined"])
+        wait_for(lambda: [h["name"] for h in c.state()["helpers"] if h["online"]] == ["joined"], "helper to register")
+
+        # The address and the directory are remembered.
+        code = certs("invite", "--name", "alice", "--ca", ca)
+        assert "for a developer" in certs("join", code, "--role", "helper", "--out", tmp_path / "x", ok=False)
+        home = tmp_path / "home"
+        env = {"PATH": os.environ["PATH"], "HOME": str(home), "XDG_CONFIG_HOME": str(home / ".config")}
+        init = [corefarm, "init", "--join", code, "--yes", "--no-doctor"]
+        r = subprocess.run(init, env=env, capture_output=True, text=True)
+        assert r.returncode == 0, r.stderr
+        config = home / ".config" / "corefarm"
+        assert c.addr in (config / "config.toml").read_text()
+        assert sorted(p.name for p in config.iterdir()) == ["config.toml", "tls"]
+        wait_for(lambda: not list((tmp_path / "coord" / "join").glob("*.taken")), "the code to be used up")
+        r = subprocess.run([*init, "--force"], env=env, capture_output=True, text=True)
+        assert r.returncode != 0
+        assert "unknown, used or expired" in r.stderr
+        assert "alice joined" in c.text()
+        assert any(e["action"] == "join" for e in c.api("/api/audit")[1])
+    finally:
+        c.stop()

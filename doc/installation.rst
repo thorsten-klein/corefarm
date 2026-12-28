@@ -165,27 +165,27 @@ checks that they work.
        ``C:\ProgramData\corefarm`` (settings, state, logs)
      - Windows services
 
-On the coordinator it also writes two files to the current directory:
+On the coordinator it also prints :ref:`join codes <join-codes>`:
 
-* ``helper-certs.tar`` for further helper machines, Linux or Windows. Run
-  the setup script there and give it this file.
-* ``NAME.tar`` for a developer: ``corefarm init --join NAME.tar`` (see
-  :ref:`join-bundle`).
+* one for further helper machines, Linux or Windows. Run the setup script
+  there and paste the code. It brings the address and the certificates.
+* one for a developer: ``corefarm init --join CODE``.
 
-Both hold private keys. Delete them when they are copied. The key of the farm
-CA stays in the ``ca`` directory, readable by administrators only. Make a
-backup of it.
+The same steps are in the coordinator's web UI, under *Add a machine*.
+
+The key of the farm CA stays in the ``ca`` directory, readable by
+administrators only. Make a backup of it.
 
 Every answer is also an option, for example for scripts:
 
 .. code-block:: console
 
    $ sudo ./setup.sh --yes --coordinator --helper --slots 12 --user alice
-   $ sudo ./setup.sh --yes --helper --join buildbox1:7690 --tls helper-certs.tar
+   $ sudo ./setup.sh --yes --helper --join CODE
 
 .. code-block:: doscon
 
-   > setup.cmd -Yes -Helper -Join buildbox1:7690 -Tls helper-certs.tar
+   > setup.cmd -Yes -Helper -Join CODE
 
 Run the script from a newer archive to upgrade: config, certificates and
 state are kept. ``--uninstall`` (``-Uninstall``) removes the services. All

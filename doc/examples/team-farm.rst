@@ -58,6 +58,9 @@ If your farm uses certificates from a version before M4, create a new set:
 older helper certificates can't connect to a coordinator (see
 :ref:`regenerate-certs`).
 
+Or skip the copying: once the coordinator runs, helpers and developers can
+get their certificates from it with a :ref:`join code <join-codes>`.
+
 2. Coordinator
 --------------
 
