@@ -60,6 +60,7 @@ def test_changing_donated_slots_at_runtime(coord_farm):
     wait_for(lambda: helper(c.state(), "beta")["slots"] == 1, "beta to offer 1 slot")
     wait_for(lambda: "slots: 1" in coord_farm.helpers[1].text(), "helper to apply")
     assert c.api("/api/helpers/beta", {"slots": None})[0] == 200
+    assert c.api("/api/helpers/beta", {"comment": "4th floor"})[1]["comment"] == "4th floor"
     wait_for(lambda: helper(c.state(), "beta")["slots"] == 2, "beta back to its own 2 slots")
 
 

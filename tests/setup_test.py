@@ -137,6 +137,7 @@ def main():
     code = expect(run(admin + [corefarm, "certs", "invite", "--helper-machine"], out)).strip()
     expect(run(redeem + [code, "--role", "helper", "--out", "later"], out))
 
+    address = helper_code.split("/")[0]
     cookie = login()
     guide = api("/api/join-code", {}, cookie)[0]
     code = guide["code"]
@@ -162,8 +163,25 @@ def main():
     assert script[-1].endswith(tuple(names)), "the setup script is in it"
     assert bundle or names == {p.name for p in archive.iterdir()}
 
+    print("=== the commands of the web UI")
+
+    def install(*args):
+        if WINDOWS:
+            command = f"irm {guide['ui']}/install.ps1 | iex; corefarm-join {' '.join(args)}"
+            return run(["powershell", "-NoProfile", "-ExecutionPolicy", "Bypass", "-Command", command], out)
+        with urllib.request.urlopen(f"{guide['ui']}/install.sh", timeout=10) as r:  # no login
+            return run(["sh", "-s", *args], out, r.read().decode())
+
+    expect(install("helper", code))
+    check_farm()
+    expect(install("initiator", "CODE"), code=1)
+    text = expect(install(expect(run(admin + [corefarm, "certs", "invite", "--name", "bob"], out)).strip()))
+    assert "is registered" in text, "it is a helper"
+    assert "wrote " in text, "and an initiator"
+    settings = pathlib.Path(os.environ["APPDATA"]) if WINDOWS else pathlib.Path.home() / ".config"
+    assert address in (settings / "corefarm" / "config.toml").read_text()
+
     print("=== password")
-    address = helper_code.split("/")[0]
     join_password = redeem + [address, "--password-file", "-", "--out"]
     expect(run(join_password + ["by-password"], out, PASSWORD + "\n"))
     assert (out / "by-password" / "helper.key").is_file()

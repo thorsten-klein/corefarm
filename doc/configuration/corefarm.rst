@@ -316,7 +316,7 @@ logs one line per request on stderr.
    corefarm certs issue --ca DIR --role initiator|helper --name NAME [--out DIR] [--days N] [--san HOST]...
    corefarm certs bundle --ca DIR --name NAME [-o OUT] [--coordinator HOST:PORT]... [--helper HOST:PORT[=SLOTS]]...
                          [--cache URL] [--days N]
-   corefarm certs invite --helper-machine | --name NAME [--ca DIR] [--coordinator HOST:PORT]
+   corefarm certs invite --name NAME [--initiator-only] | --helper-machine [--ca DIR] [--coordinator HOST:PORT]
                          [--join-dir DIR] [--hours N] [--cache URL] [--days N]
    corefarm certs join CODE --role initiator|helper --out DIR
    corefarm certs join HOST:PORT --password-file FILE [--name USER] --out DIR
@@ -339,7 +339,9 @@ lifecycle.
    Issues an initiator certificate and packs it with ``ca.pem`` and a
    ``config.toml`` into a :ref:`join bundle <join-bundle>`.
 ``invite``
-   Prints a :ref:`join code <join-codes>`. Run it on the coordinator's machine.
+   Prints a :ref:`join code <join-codes>` and the command for the new machine. Run
+   it on the coordinator's machine. A code with ``--name`` is for one machine, as
+   initiator and helper, or with ``--initiator-only`` only as initiator.
 ``join``
    Gets the files for a join code from the coordinator into ``--out``. The
    setup script and ``corefarm init --join CODE`` do this for you. With

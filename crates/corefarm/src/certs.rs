@@ -26,10 +26,12 @@ usage: corefarm certs <command> [OPTIONS]
         issue an initiator certificate and pack it with ca.pem and a config.toml
         into a join bundle for a colleague or CI (OUT: NAME.tar by default; a
         name not ending in .tar makes a directory)
-  invite --helper-machine | --name NAME [--ca DIR] [--coordinator HOST:PORT]
+  invite --name NAME [--initiator-only] | --helper-machine [--ca DIR] [--coordinator HOST:PORT]
          [--join-dir DIR] [--hours N] [--cache URL] [--days N]
-        print a join code: the new machine then gets its certificate from the
-        coordinator. A helper code works until it expires, a developer's once.
+        print a join code: the new machine then gets its certificates from the
+        coordinator. With --name, for one machine of this developer: initiator
+        and helper, or only initiator. With --helper-machine, for any number of
+        helpers until it expires.
         Run it on the coordinator's machine. DIR defaults to `ca` next to this
         program; --coordinator and --join-dir (`join` next to the coordinator's
         state file) are remembered there. --hours: validity (default: 24)
@@ -67,6 +69,7 @@ struct Opts {
     helpers: Vec<String>,
     cache: Option<String>,
     helper_machine: bool,
+    initiator_only: bool,
     join_dir: Option<PathBuf>,
     hours: Option<u32>,
     password_file: Option<PathBuf>,
@@ -88,6 +91,7 @@ fn parse(args: &[String]) -> Result<Opts> {
             "--helper" => o.helpers.push(value()?),
             "--cache" => o.cache = Some(value()?),
             "--helper-machine" => o.helper_machine = true,
+            "--initiator-only" => o.initiator_only = true,
             "--join-dir" => o.join_dir = Some(value()?.into()),
             "--password-file" => o.password_file = Some(value()?.into()),
             "--hours" => o.hours = Some(value()?.parse().context("--hours")?),
@@ -337,9 +341,11 @@ const INVITE_FILE: &str = "invite.toml";
 struct InviteSettings {
     coordinator: Option<String>,
     join_dir: Option<PathBuf>,
+    /// Web UI, if other machines reach it. Written by the setup scripts.
+    web: Option<String>,
 }
 
-fn invite_settings(o: &Opts, ca: &Path) -> Result<(String, PathBuf)> {
+fn invite_settings(o: &Opts, ca: &Path) -> Result<(String, PathBuf, Option<String>)> {
     let path = ca.join(INVITE_FILE);
     let saved = match std::fs::read_to_string(&path) {
         Ok(text) => toml::from_str(&text).with_context(|| format!("read {}", path.display()))?,
@@ -351,10 +357,13 @@ fn invite_settings(o: &Opts, ca: &Path) -> Result<(String, PathBuf)> {
     let join_dir = std::path::absolute(join_dir)?;
     if !o.coordinators.is_empty() || o.join_dir.is_some() {
         // Debug strings are valid TOML basic strings for paths and addresses.
-        let text = format!("coordinator = {coordinator:?}\njoin_dir = {:?}\n", join_dir.display().to_string());
+        let mut text = format!("coordinator = {coordinator:?}\njoin_dir = {:?}\n", join_dir.display().to_string());
+        if let Some(web) = &saved.web {
+            text += &format!("web = {web:?}\n");
+        }
         std::fs::write(&path, text).with_context(|| format!("write {}", path.display()))?;
     }
-    Ok((coordinator, join_dir))
+    Ok((coordinator, join_dir, saved.web))
 }
 
 fn default_ca() -> Option<PathBuf> {
@@ -362,27 +371,43 @@ fn default_ca() -> Option<PathBuf> {
     ca.join("ca.pem").is_file().then_some(ca)
 }
 
-fn invite_hint(who: &str, hours: u32) {
-    if std::io::IsTerminal::is_terminal(&std::io::stdout()) {
-        println!("Join code for {who}, valid for {hours} hours:");
+/// The commands for the new machine; without a web UI only the one after the installation.
+/// `role`: "helper", "initiator", or "" for both.
+fn join_commands(web: Option<&str>, role: &str, code: &Code) -> String {
+    let args = format!("{role} {code}");
+    let args = args.trim_start();
+    match web {
+        Some(web) => format!(
+            "Run this on the new machine.\n\nLinux:\n  curl -fsS {web}/install.sh | sh -s {args}\n\n\
+             Windows, in PowerShell:\n  irm {web}/install.ps1 | iex; corefarm-join {args}"
+        ),
+        None if role == "helper" => format!("Give this code to the setup script on the new machine:\n  {code}"),
+        None => format!("Install corefarm on the new machine and run:\n  corefarm init --join {code}"),
     }
 }
 
 /// Prints only the code when it is not on a terminal, for scripts.
+fn print_code(code: &Code, web: Option<&str>, role: &str, who: &str, hours: u32) {
+    if std::io::IsTerminal::is_terminal(&std::io::stdout()) {
+        println!("{who}, valid for {hours} hours. {}", join_commands(web, role, code));
+    } else {
+        println!("{code}");
+    }
+}
+
 fn invite(o: &Opts) -> Result<()> {
     no_positional(o)?;
     let ca = o.ca.clone().or_else(default_ca).context("--ca DIR is required (the directory made by `certs init`)")?;
     if o.helper_machine == o.name.is_some() {
         bail!("give either --helper-machine or --name NAME");
     }
-    let (coordinator, join_dir) = invite_settings(o, &ca)?;
+    let (coordinator, join_dir, web) = invite_settings(o, &ca)?;
     let hours = o.hours.unwrap_or(24);
     let valid = std::time::Duration::from_secs(u64::from(hours) * 3600);
     let ca_pem = ca.join("ca.pem");
     let Some(name) = o.name.as_deref() else {
-        let code = join::invite(&join_dir, &coordinator, &ca_pem, None, valid)?;
-        invite_hint("helper machines", hours);
-        println!("{code}");
+        let code = join::invite(&join_dir, &coordinator, &ca_pem, None, true, valid)?;
+        print_code(&code, web.as_deref(), "helper", "Join code for helpers", hours);
         return Ok(());
     };
     pki::check_name(name)?;
@@ -390,11 +415,10 @@ fn invite(o: &Opts) -> Result<()> {
     let opts =
         Opts { coordinators: vec![coordinator.clone()], cache: o.cache.clone(), days: o.days, ..Opts::default() };
     let code = fill_bundle(&opts, &ca, name, &dir)
-        .and_then(|_| join::invite(&join_dir, &coordinator, &ca_pem, Some((name, &dir)), valid));
+        .and_then(|_| join::invite(&join_dir, &coordinator, &ca_pem, Some((name, &dir)), !o.initiator_only, valid));
     let _ = std::fs::remove_dir_all(&dir);
-    let code = code?;
-    invite_hint(&format!("{name}, for one machine"), hours);
-    println!("{code}");
+    let role = if o.initiator_only { "initiator" } else { "" };
+    print_code(&code?, web.as_deref(), role, &format!("Join code for one machine of {name}"), hours);
     Ok(())
 }
 

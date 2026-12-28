@@ -466,6 +466,7 @@ if [ "$coordinator" = yes ] && [ -d "$prefix/ca" ]; then
     {
         echo "coordinator = \"$address:7690\""
         echo "join_dir = \"$prefix/state/join\""
+        [ "$ui" != 0.0.0.0:7680 ] || echo "web = \"http://$address:7680\"" # NOSONAR: the web UI has no HTTPS
     } >"$prefix/ca/invite.toml"
 fi
 # invite OPTION...: prints a join code.
@@ -487,7 +488,7 @@ if [ "$coordinator" = yes ] && [ -d "$docs" ]; then
     mv "$prefix/docs.new" "$prefix/docs"
 fi
 
-# Packages for the "Add cores" dialog of the web UI: all, or this one again.
+# Packages for the "Add a machine" dialog of the web UI: all, or this one again.
 if [ "$coordinator" = yes ] && [ -n "$packages" ]; then
     install -d -o root -g root -m 0755 "$prefix/state/downloads"
     for f in "$packages"/corefarm-*; do
@@ -628,8 +629,12 @@ if [ -n "$helper_code" ]; then
 fi
 if [ -n "$user_code" ]; then
     echo
-    echo "Developer machine of $user: install corefarm there and run (once, within 24 hours):"
-    echo "  corefarm init --join $user_code"
+    echo "Machine of $user, as helper and initiator (once, within 24 hours):"
+    if [ "$ui" = 0.0.0.0:7680 ]; then
+        echo "  curl -fsS http://$address:7680/install.sh | sh -s $user_code" # NOSONAR
+    else
+        echo "  run setup there and paste $user_code, then: corefarm init --join $user_code"
+    fi
 fi
 if [ "$coordinator" = yes ] && [ -f "$prefix/ca/ca.key" ]; then
     echo

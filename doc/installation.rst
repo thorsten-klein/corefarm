@@ -183,11 +183,33 @@ On the coordinator it also prints :ref:`join codes <join-codes>`:
 
 * one for further helper machines, Linux or Windows. Run the setup script
   there and paste the code. It brings the address and the certificates.
-* one for a developer: ``corefarm init --join CODE``.
+* one for the machine of a developer, with the command to run there.
 
-The coordinator's web UI does the same: *Add cores* creates a join code and
-shows the commands for each system, ready to copy. They download the archive
-from the coordinator, check it, and join.
+The coordinator's web UI does the same: *Add a machine* shows one command for
+each system, ready to copy. It downloads the archive from the coordinator,
+checks it, and joins:
+
+.. code-block:: console
+
+   $ curl -fsS http://HOST:7680/install.sh | sh -s CODE
+
+.. code-block:: powershell
+
+   irm http://HOST:7680/install.ps1 | iex; corefarm-join CODE
+
+Run it as your own user, without ``sudo``; it asks for the password itself.
+
+* The machine becomes a **helper** (it runs build jobs) and an **initiator** (it
+  sends its builds to the farm). For only one of them, put ``helper`` or
+  ``initiator`` before the code.
+* Create the code on the coordinator's machine: ``sudo /opt/corefarm/corefarm
+  certs invite --name NAME``. It prints the whole command. For only a helper, the
+  web UI has a code.
+* More options go to the setup script, for example ``--slots 8``. With
+  ``initiator`` they go to ``corefarm init``, for example ``--force`` to replace a
+  config file.
+* In a farm without TLS, use ``HOST:7690`` instead of a code. A helper also needs
+  ``--no-tls`` (Windows: ``-NoTls``).
 
 The web UI also has this documentation, under ``/docs/`` and without a login.
 

@@ -385,8 +385,9 @@ if ($joining) { Remove-Item -Recurse -Force $joined }
 
 # What `corefarm certs invite` needs to know, now and later.
 if ($isCoordinator -and (Test-Path $caDir)) {
-    Set-Content -Path (Join-Path $caDir 'invite.toml') -Encoding ascii `
-        -Value @("coordinator = `"${Address}:7690`"", "join_dir = '$(Join-Path $data 'join')'")
+    $invite = @("coordinator = `"${Address}:7690`"", "join_dir = '$(Join-Path $data 'join')'")
+    if ($ui -eq '0.0.0.0:7680') { $invite += "web = `"http://${Address}:7680`"" }
+    Set-Content -Path (Join-Path $caDir 'invite.toml') -Encoding ascii -Value $invite
 }
 # Returns a join code.
 function New-JoinCode([string[]]$for) {
@@ -407,7 +408,7 @@ if ($isCoordinator -and (Test-Path $docs)) {
     Copy-Item -Recurse -Path $docs -Destination $target
 }
 
-# Packages for the "Add cores" dialog of the web UI: all, or this one again.
+# Packages for the "Add a machine" dialog of the web UI: all, or this one again.
 if ($isCoordinator) {
     $downloads = Join-Path $data 'downloads'
     New-Item -ItemType Directory -Force -Path $downloads | Out-Null
@@ -526,8 +527,9 @@ if ($helperCode) {
     Write-Host "  $helperCode"
 }
 if ($userCode) {
-    Write-Host "`nDeveloper machine of ${User}: install corefarm there and run (once, within 24 hours):"
-    Write-Host "  corefarm init --join $userCode"
+    Write-Host "`nMachine of ${User}, as helper and initiator (once, within 24 hours):"
+    if ($ui -eq '0.0.0.0:7680') { Write-Host "  irm http://${Address}:7680/install.ps1 | iex; corefarm-join $userCode" }
+    else { Write-Host "  run setup there and paste $userCode, then: corefarm init --join $userCode" }
 }
 if ($canIssue) {
     Write-Host "`nNew codes, as administrator: corefarm certs invite --helper-machine   (or --name DEVELOPER)"

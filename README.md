@@ -150,7 +150,7 @@ To set up a farm, download `corefarm-<version>.tar.gz` from the
 the packages for all systems and the documentation. Unpack it on the coordinator's machine and run
 `./setup.sh` (Linux) or `setup.cmd` (Windows). It asks for what it needs,
 creates the certificates and starts the services. For all other machines, open
-the coordinator's web UI, click *Add cores* and copy the command.
+the coordinator's web UI, click *Add a machine* and copy the command.
 
 There is also an archive for each system:
 

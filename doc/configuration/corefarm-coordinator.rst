@@ -220,7 +220,8 @@ Tiles
 
 Helpers
    Every helper with its address, platform, sandbox support, status, busy
-   slots, load per CPU, free memory and jobs done.
+   slots, load per CPU in percent (100 %: as much work as the CPUs can do),
+   free memory and jobs done.
 
    The coordinator also tries to connect to each helper's port. If it can't,
    the helper shows **not reachable: fix**. Click it for the commands that open
@@ -238,11 +239,14 @@ Helpers
    * **Enabled** switches the helper off and on. A disabled helper finishes
      its running jobs and takes no new ones.
 
+   **Comment** is free text, for example where the machine is. It is one line
+   with at most 200 characters. Everybody who can sign in sees it.
+
 Initiators
    Connected and known initiators: local slots, demand (running on helpers
    + waiting), current remote job limit, pool and priority (both can be
-   overridden here; empty means the initiator's own setting), and totals
-   from the history: jobs, builds and time saved.
+   overridden here; empty means the initiator's own setting), totals from the
+   history (jobs, builds and time saved), and a **comment** as for helpers.
 
 Farm settings
    Limits for the whole farm; see :ref:`farm-settings`.
@@ -328,8 +332,8 @@ All three are off (no limit) by default.
    * - Max load per CPU on helpers
      - ``max_load``
      - Helpers whose one-minute load average per CPU, not counting their own
-       corefarm jobs, is above this value aren't offered. For example
-       ``0.5``: keep away from machines that are half busy with other work.
+       corefarm jobs, is above this value aren't offered. For example 50 %
+       (``0.5`` in the API): keep away from machines that are half busy with other work.
    * - Min free memory on helpers (MB)
      - ``min_free_mem_mb``
      - Helpers with less available memory aren't offered. Only Linux helpers
@@ -606,7 +610,7 @@ path, helper, initiator or build) or ``405`` (wrong method).
    * - ``POST /api/helpers/{name}``
      - Change a helper's settings
    * - ``POST /api/initiators/{name}``
-     - Change an initiator's pool or priority
+     - Change an initiator's pool, priority or comment
    * - ``POST /api/settings``
      - Change the farm settings
    * - ``POST /api/join-code``
@@ -615,6 +619,9 @@ path, helper, initiator or build) or ``405`` (wrong method).
    * - ``GET /download/{file}``
      - A release archive for new machines, from ``downloads`` next to the state
        file or from the update directory. Needs no login
+   * - ``GET /install.sh``, ``GET /install.ps1``
+     - The :ref:`install script <setup-script>` for new machines, Linux and Windows.
+       Needs no login
    * - ``GET /docs/``
      - The documentation, from ``docs`` next to the program; without it, a
        redirect to the public one. Needs no login
@@ -661,7 +668,7 @@ this:
      "accepting": true,
      "offered": true,
      "status": "available",
-     "settings": { "enabled": true, "slots": null, "pool": null },
+     "settings": { "enabled": true, "slots": null, "pool": null, "comment": null },
      "jobs_done": 1730,
      "pool": "default",
      "own_pool": "default",
@@ -741,7 +748,7 @@ refused. The answer is the helper's new settings.
 
    $ curl -s -X POST -H 'X-Corefarm: 1' -d '{"enabled": false}' \
        http://127.0.0.1:7680/api/helpers/ws-bob
-   {"enabled":false,"slots":null,"pool":null}
+   {"enabled":false,"slots":null,"pool":null,"comment":null}
    $ curl -s -X POST -H 'X-Corefarm: 1' -d '{"enabled": true, "slots": 2, "pool": "release"}' \
        http://127.0.0.1:7680/api/helpers/ws-bob
    {"enabled":true,"slots":2,"pool":"release"}
@@ -796,11 +803,11 @@ to it). The directory is created if needed. Builds and jobs are kept in the
        "min_free_mem_mb": null
      },
      "helpers": {
-       "ws-bob": { "enabled": false, "slots": null, "pool": null },
-       "build3": { "enabled": true, "slots": 8, "pool": "release" }
+       "ws-bob": { "enabled": false, "slots": null, "pool": null, "comment": null },
+       "build3": { "enabled": true, "slots": 8, "pool": "release", "comment": "4th floor" }
      },
      "initiators": {
-       "alice@ws-alice": { "pool": null, "priority": 3 }
+       "alice@ws-alice": { "pool": null, "priority": 3, "comment": null }
      }
    }
 

@@ -162,12 +162,13 @@ impl fmt::Debug for Code {
 /// What an invite's file contains.
 #[derive(Serialize, Deserialize)]
 struct Invite {
+    /// For a helper. Together with `files`, the code is for both roles.
     helper: bool,
     /// Shown in the coordinator's log.
     name: String,
     /// Unix time in seconds.
     expires: u64,
-    /// Empty for helpers: they get the coordinator's current files.
+    /// For an initiator. Helpers get the coordinator's current files.
     files: Files,
 }
 
@@ -181,12 +182,14 @@ fn invite_path(dir: &Path, secret: &Secret) -> PathBuf {
 
 /// Creates an invite in `dir` and returns its code. `issued` is the directory
 /// with a developer's certificate and config; without it, the invite is for
-/// helpers and works until it expires. A developer's works once.
+/// helpers and works until it expires. A developer's works once; with `helper`,
+/// the machine can become a helper before that.
 pub fn invite(
     dir: &Path,
     coordinator: &str,
     ca: &Path,
     issued: Option<(&str, &Path)>,
+    helper: bool,
     valid: Duration,
 ) -> Result<Code> {
     use rustls::pki_types::pem::PemObject;
@@ -202,7 +205,7 @@ pub fn invite(
         None => Files::new(),
     };
     let name = issued.map_or("helper", |(name, _)| name).to_owned();
-    let invite = Invite { helper: issued.is_none(), name, expires: now() + valid.as_secs(), files };
+    let invite = Invite { helper: helper || issued.is_none(), name, expires: now() + valid.as_secs(), files };
     fs::create_dir_all(dir).with_context(|| format!("create {}", dir.display()))?;
     let path = invite_path(dir, &secret);
     pki::write_file(&path, &bincode::serialize(&invite)?, true)?;
@@ -336,13 +339,16 @@ pub fn serve(conn: &mut ServerStream, dir: &Path, tls: &TlsFiles, passwords: Opt
     let Ok(invite) = load(&path) else {
         return refuse(conn, "this join code is unknown, used or expired; ask for a new one");
     };
-    if invite.helper != (role == Role::Helper) {
-        let (is, not) = if invite.helper { ("a helper", "a developer") } else { ("a developer", "a helper") };
-        return refuse(conn, &format!("this join code is for {is} machine, not for {not} machine"));
-    }
-    if invite.helper {
+    if role == Role::Helper {
+        if !invite.helper {
+            return refuse(conn, "this join code is for an initiator, not for a helper");
+        }
         answer(conn, true, &bincode::serialize(&helper_files(tls)?)?)?;
-        return Ok("a new helper".into());
+        let whose = if invite.files.is_empty() { String::new() } else { format!(" (code of {})", invite.name) };
+        return Ok(format!("a new helper{whose}"));
+    }
+    if invite.files.is_empty() {
+        return refuse(conn, "this join code is for a helper, not for an initiator");
     }
     // Single use: only one connection can win the rename. If the files don't
     // arrive, the code stays valid.
@@ -572,7 +578,7 @@ mod tests {
             Farm { dir, addr }
         }
 
-        fn invite(&self, who: Option<&str>, valid: Duration) -> Code {
+        fn invite(&self, who: Option<&str>, helper: bool, valid: Duration) -> Code {
             let issued = who.map(|name| {
                 let out = self.dir.join(name);
                 let leaf = Leaf { role: Role::Initiator, name: name.into(), days: 5, sans: vec![] };
@@ -581,7 +587,7 @@ mod tests {
                 (name, out)
             });
             let issued = issued.as_ref().map(|(n, p)| (*n, p.as_path()));
-            invite(&self.dir.join(JOIN_DIR), &self.addr, &self.dir.join("ca/ca.pem"), issued, valid).unwrap()
+            invite(&self.dir.join(JOIN_DIR), &self.addr, &self.dir.join("ca/ca.pem"), issued, helper, valid).unwrap()
         }
 
         fn redeem(&self, code: &Code, role: Role, out: &str) -> Result<Vec<PathBuf>> {
@@ -610,13 +616,15 @@ mod tests {
     #[test]
     fn helpers_join_until_the_code_expires() {
         let farm = Farm::new("helper");
-        let code = farm.invite(None, HOUR);
+        let code = farm.invite(None, true, HOUR);
         for out in ["h1", "h2"] {
             assert_eq!(farm.redeem(&code, Role::Helper, out).unwrap().len(), 3);
         }
         // The files work for a normal connection.
         server_config(&TlsFiles::in_dir(&farm.dir.join("h1"), "helper")).unwrap();
-        let old = farm.invite(None, Duration::ZERO);
+        let e = farm.redeem(&code, Role::Initiator, "h3").unwrap_err();
+        assert!(format!("{e:#}").contains("for a helper"), "{e:#}");
+        let old = farm.invite(None, true, Duration::ZERO);
         let e = farm.redeem(&old, Role::Helper, "h3").unwrap_err();
         assert!(format!("{e:#}").contains("expired"), "{e:#}");
         assert!(!farm.dir.join("h3").exists());
@@ -625,15 +633,25 @@ mod tests {
     #[test]
     fn developers_join_once_and_only_as_developers() {
         let farm = Farm::new("dev");
-        let code = farm.invite(Some("alice"), HOUR);
+        let code = farm.invite(Some("alice"), false, HOUR);
         let e = farm.redeem(&code, Role::Helper, "x").unwrap_err();
-        assert!(format!("{e:#}").contains("for a developer"), "{e:#}");
+        assert!(format!("{e:#}").contains("for an initiator"), "{e:#}");
         farm.redeem(&code, Role::Initiator, "a1").unwrap();
         assert_eq!(pki::info_file(&farm.dir.join("a1/initiator.pem")).unwrap().name, "alice");
         // The confirmation may arrive a moment after redeem() returns.
         std::thread::sleep(Duration::from_millis(200));
         assert!(farm.redeem(&code, Role::Initiator, "a2").is_err());
         assert_eq!(fs::read_dir(farm.dir.join(JOIN_DIR)).unwrap().count(), 0);
+    }
+
+    #[test]
+    fn one_code_can_be_for_both_roles() {
+        let farm = Farm::new("both");
+        let code = farm.invite(Some("alice"), true, HOUR);
+        farm.redeem(&code, Role::Helper, "h").unwrap();
+        farm.redeem(&code, Role::Initiator, "i").unwrap();
+        std::thread::sleep(Duration::from_millis(200));
+        assert!(farm.redeem(&code, Role::Helper, "h2").is_err(), "used up");
     }
 
     #[test]
@@ -679,7 +697,7 @@ mod tests {
     #[test]
     fn refuses_a_coordinator_of_another_farm() {
         let (good, evil) = (Farm::new("good"), Farm::new("evil"));
-        let mut code = good.invite(None, HOUR);
+        let mut code = good.invite(None, true, HOUR);
         code.coordinator.clone_from(&evil.addr);
         let e = good.redeem(&code, Role::Helper, "x").unwrap_err();
         assert!(format!("{e:#}").contains("not the coordinator"), "{e:#}");

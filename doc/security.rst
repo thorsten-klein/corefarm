@@ -134,8 +134,9 @@ coordinator's machine:
 
 * A **helper** code works for 24 hours, on any number of machines. Paste it
   into the :ref:`setup script <setup-script>`.
-* A **developer** code works once, within 24 hours:
-  ``corefarm init --join CODE``.
+* A **developer** code (``--name``) works once, within 24 hours. The machine can
+  become a helper and an initiator with it. With ``--initiator-only`` it can't
+  become a helper.
 
 ``--hours N`` changes how long a code is valid. Without the setup script, also
 give ``--ca DIR``, ``--coordinator HOST:PORT`` and ``--join-dir DIR`` the first
@@ -152,10 +153,13 @@ How it is protected:
   keeps that developer's private key there until the code is used or expires.
 * The coordinator never needs ``ca.key``. Only an administrator can create
   developer codes.
-* *Add cores* in the web UI creates helper codes. With a login, this needs the
+* *Add a machine* in the web UI creates helper codes. With a login, this needs the
   ``admin`` role. Without a login, it only works over ``127.0.0.1``. Then every
   user of the coordinator's machine can do it. Use
   :option:`--users <corefarm-coordinator --users>` if you don't trust them all.
+* The web UI has no HTTPS. In a network you don't trust, somebody in between
+  could change the install script. Then open the web UI through an HTTPS proxy, or
+  copy the archive yourself and check it.
 * It uses the normal port (7690). All other connections still need a
   certificate.
 
