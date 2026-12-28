@@ -26,6 +26,11 @@ Name or IP under which other machines reach this one (default: its main IP).
 Join code from the coordinator: gives its address and the certificates. Or just
 HOST:PORT, with -Tls or -NoTls.
 
+.PARAMETER PasswordFile
+File with the password (first line). Coordinator: login of the web UI, as user
+admin; the UI is then open to the network. Without a password, only this
+machine can open it. Helper with -Join HOST:PORT: gets the certificates with it.
+
 .PARAMETER Slots
 Jobs the helper runs at once (default: number of CPUs).
 
@@ -60,6 +65,7 @@ param(
     [string]$InstallDir,
     [string]$Address,
     [string]$Join,
+    [string]$PasswordFile,
     [string]$Slots,
     [string]$Tls, [switch]$NewCerts, [switch]$NoTls,
     [string]$User, [switch]$NoUser,
@@ -79,6 +85,7 @@ function Stop-Setup([string]$message) {
 }
 trap { Stop-Setup $_.Exception.Message }
 
+if ($PasswordFile) { $PasswordFile = $ExecutionContext.SessionState.Path.GetUnresolvedProviderPathFromPSPath($PasswordFile) }
 if ($Tls) { $Tls = $ExecutionContext.SessionState.Path.GetUnresolvedProviderPathFromPSPath($Tls) }
 
 $principal = New-Object Security.Principal.WindowsPrincipal([Security.Principal.WindowsIdentity]::GetCurrent())
@@ -86,6 +93,7 @@ if (-not $principal.IsInRole([Security.Principal.WindowsBuiltInRole]::Administra
     Write-Host 'corefarm setup needs administrator rights, it continues in a new window'
     $PSBoundParameters['Elevated'] = [switch]$true
     if ($Tls) { $PSBoundParameters['Tls'] = $Tls }
+    if ($PasswordFile) { $PSBoundParameters['PasswordFile'] = $PasswordFile }
     $line = "-NoProfile -ExecutionPolicy Bypass -File `"$PSCommandPath`""
     foreach ($p in $PSBoundParameters.GetEnumerator()) {
         if ($p.Value -is [switch]) { if ($p.Value) { $line += " -$($p.Key)" } }
@@ -100,6 +108,7 @@ $installer = Join-Path $PSScriptRoot 'install-service.ps1'
 if (-not $InstallDir -and $Uninstall) { $InstallDir = Join-Path $env:ProgramFiles 'corefarm' }
 if ($Uninstall) {
     & $installer -Helper -Coordinator -Uninstall -InstallDir $InstallDir
+    Get-NetFirewallRule -Name 'corefarm-coordinator-ui' -ErrorAction SilentlyContinue | Remove-NetFirewallRule
     # Windows removes a service, and unlocks its program, only once it has stopped.
     for ($i = 0; $i -lt 30; $i++) {
         $left = @(Get-Service -Name 'corefarm-*' -ErrorAction SilentlyContinue) + @(Get-Process -Name 'corefarm-*' -ErrorAction SilentlyContinue)
@@ -154,6 +163,17 @@ function Get-Answer([string]$value, [string]$question, [string]$default, [script
     }
     throw 'too many wrong answers'
 }
+# Asks for a password, which is not shown while typing.
+function Read-Hidden([string]$question) {
+    if ([Console]::IsInputRedirected) { return "$(Read-Host $question)" }
+    return (New-Object Net.NetworkCredential('', (Read-Host $question -AsSecureString))).Password
+}
+# Passes $text to a program on stdin.
+function Invoke-WithInput([string]$text, [string]$program, [string[]]$arguments) {
+    $OutputEncoding = New-Object Text.UTF8Encoding $false
+    $ErrorActionPreference = 'Continue'   # messages on stderr are no errors
+    $text | & $program @arguments 2>&1 | ForEach-Object { "$_" }
+}
 function Get-YesNo([bool]$on, [bool]$off, [string]$question, [bool]$default) {
     if ($on -and $off) { throw "$question both yes and no are given" }
     if ($on) { return $true }
@@ -183,6 +203,13 @@ function Get-Section([string]$name) {
 function Test-Configured([string]$name) {
     return [bool](@(Get-Section $name) -match '^\s*listen\s*=')
 }
+# A string from [coordinator] in the config, or ''.
+function Get-CoordinatorSetting([string]$key) {
+    foreach ($line in @(Get-Section 'coordinator')) {
+        if ($line -match "^\s*$key\s*=\s*[`"']([^`"']*)[`"']") { return $Matches[1] }
+    }
+    return ''
+}
 function Test-Service([string]$name) { return [bool](Get-Service -Name $name -ErrorAction SilentlyContinue) }
 
 $InstallDir = (Get-Answer $InstallDir 'Install directory' (Join-Path $env:ProgramFiles 'corefarm') $checkDir).TrimEnd('\')
@@ -196,6 +223,12 @@ foreach ($s in @(Get-CimInstance Win32_Service -Filter "Name LIKE 'corefarm-%'")
     if ($s.PathName -notlike "*$InstallDir\*") { throw "$($s.Name) is installed from another directory; run setup.cmd -Uninstall first" }
 }
 
+$password = ''
+$usersFile = ''
+if ($PasswordFile) {
+    $password = "$(Get-Content -LiteralPath $PasswordFile -TotalCount 1 -Encoding UTF8)"
+    if (-not $password) { throw "$PasswordFile is empty" }
+}
 if ($isCoordinator) {
     $ip = ''
     $route = Get-NetRoute -DestinationPrefix '0.0.0.0/0' -ErrorAction SilentlyContinue |
@@ -205,6 +238,19 @@ if ($isCoordinator) {
             Select-Object -First 1 -ExpandProperty IPAddress
     }
     $Address = Get-Answer $Address 'Name or IP under which other machines reach this one' $ip $checkHost
+    $usersFile = Get-CoordinatorSetting 'users'
+    if (-not $password -and -not $usersFile -and -not $Yes) {
+        Write-Host 'The web UI can have a password. Then the whole network can open it, and helpers can join with it.'
+        for ($i = 0; $i -lt 10; $i++) {
+            $password = Read-Hidden 'Web UI password (empty: none, only this machine can open the web UI)'
+            if (-not $password) { break }
+            if ($password.Length -lt 8) { Write-Warning 'must have at least 8 characters' }
+            elseif ((Read-Hidden 'Password again') -cne $password) { Write-Warning 'not the same' }
+            else { break }
+            $password = ''
+        }
+    }
+    if ($password -and $password.Length -lt 8) { throw 'the password must have at least 8 characters' }
 } elseif ($Address) { $Address = Get-Answer $Address '' '' $checkHost }
 
 $askHelper = $isHelper -and -not (Test-Configured 'helper')
@@ -232,13 +278,16 @@ if ($code) { $certs = 'code' }
 elseif ($NoTls) { $certs = 'none' }
 elseif ($NewCerts) { $certs = 'new' }
 elseif ($Tls) { $Tls = Get-Answer $Tls '' '' $checkTls }
+elseif ($password -and $Join -and -not $isCoordinator) { $certs = 'password' }
 elseif (Test-Path (Join-Path $tlsDir 'helper.key')) { $certs = 'keep' }
 elseif ((Test-Configured 'helper') -or (Test-Configured 'coordinator')) { $certs = 'none' }   # set up with -NoTls before
 elseif ($isCoordinator) {
     $Tls = Get-Answer '' "Certificates: 'new' to create them, or the directory of existing ones" 'new' $checkTlsOrNew
     if ($Tls -eq 'new') { $certs = 'new' }
 } else {
-    $Tls = Get-Answer '' 'Directory with ca.pem, helper.pem and helper.key' '' $checkTls
+    if (-not $Yes) { $password = Read-Hidden 'Web UI password of the coordinator (empty: use existing certificates)' }
+    if ($password) { $certs = 'password' }
+    else { $Tls = Get-Answer '' 'Directory with ca.pem, helper.pem and helper.key' '' $checkTls }
 }
 if ($certs -eq 'new') {
     if (-not $isCoordinator) { throw '-NewCerts is for the coordinator; use a join code here' }
@@ -261,6 +310,12 @@ $ports = @()
 $roles = @{}
 if ($isCoordinator) { $ports += 7690; $roles['Coordinator'] = $true }
 if ($isHelper) { $ports += 7700; $roles['Helper'] = $true }
+$ui = Get-CoordinatorSetting 'ui'
+if ($isCoordinator -and ($password -or $usersFile)) {
+    # A login makes it safe to open the UI; an address of your own is kept.
+    if ($password -and (-not $ui -or $ui -eq '127.0.0.1:7680')) { $ui = '0.0.0.0:7680' }
+    if ($ui -eq '0.0.0.0:7680') { $ports += 7680 }
+}
 $openFirewall = Get-YesNo $Firewall $NoFirewall "Open TCP port(s) $($ports -join ', ') in Windows Firewall?" (-not $Yes)
 
 # --- 2. Install ---
@@ -300,20 +355,22 @@ if ($certs -eq 'new') {
     $Tls = $caDir
 }
 $joined = Join-Path $data 'tls.new'
-if ($code) {
+$joining = $certs -eq 'code' -or $certs -eq 'password'
+if ($joining) {
     if (Test-Path $joined) { Remove-Item -Recurse -Force $joined }
-    & $corefarm certs join $code --role helper --out $joined | Out-Null
-    if ($LASTEXITCODE -ne 0) { throw "can't join with this code" }
+    if ($code) { & $corefarm certs join $code --role helper --out $joined | Out-Null }
+    else { Invoke-WithInput $password $corefarm @('certs', 'join', $Join, '--password-file', '-', '--out', $joined) | Write-Host }
+    if ($LASTEXITCODE -ne 0) { throw "can't join with this $certs" }
     $Tls = $joined
 }
-if (@('new', 'path', 'code') -contains $certs) {
+if (@('new', 'path', 'code', 'password') -contains $certs) {
     New-Item -ItemType Directory -Force -Path $tlsDir | Out-Null
     foreach ($f in $certFiles + 'revoked.txt') {
         $from = Join-Path $Tls $f
         if (Test-Path -LiteralPath $from) { Copy-Item -Force -LiteralPath $from -Destination $tlsDir }
     }
 }
-if ($code) { Remove-Item -Recurse -Force $joined }
+if ($joining) { Remove-Item -Recurse -Force $joined }
 
 # What `corefarm certs invite` needs to know, now and later.
 if ($isCoordinator -and (Test-Path $caDir)) {
@@ -337,6 +394,24 @@ if ($isCoordinator) {
     $settings = @('listen = "0.0.0.0:7690"', 'ui = "127.0.0.1:7680"', "state = '$data\coordinator.json'")
     if ($Address) { $settings += "advertise = `"${Address}:7690`"" }
     Add-Settings 'coordinator' ($settings + $tlsLine)
+}
+if ($isCoordinator -and $password) {
+    # In the data directory, so that the web UI can change the password.
+    if (-not $usersFile) { $usersFile = Join-Path $data 'users.toml' }
+    $message = Invoke-WithInput $password (Join-Path $InstallDir 'corefarm-coordinator.exe') @('set-password', $usersFile, 'admin')
+    if ($LASTEXITCODE -ne 0) { throw "can't set the password: $message" }
+    $inside = $false
+    $text = foreach ($line in Get-Content $config) {
+        if ($line -match '^\s*\[') { $inside = $line -match '^\s*\[coordinator\]' }
+        if ($inside -and $line -match '^\s*(ui|users)\s*=') { continue }
+        $line
+        if ($inside -and $line -match '^\s*\[') { "ui = `"$ui`""; "users = '$usersFile'" }
+    }
+    Set-Content -Path $config -Value $text -Encoding ascii
+}
+if ($openFirewall -and $ports -contains 7680 -and -not (Get-NetFirewallRule -Name 'corefarm-coordinator-ui' -ErrorAction SilentlyContinue)) {
+    New-NetFirewallRule -Name 'corefarm-coordinator-ui' -DisplayName 'corefarm-coordinator-ui' -Direction Inbound `
+        -Protocol TCP -LocalPort 7680 -Action Allow | Out-Null
 }
 if ($askHelper) {
     $settings = @('listen = "0.0.0.0:7700"', "slots = $Slots", "coordinator = `"$Join`"", "workdir = '$data\helper'")
@@ -391,7 +466,10 @@ if ($NoStart) {
 
 Write-Host ''
 if (-not $openFirewall) { Write-Host "If there is a firewall, open TCP port(s) $($ports -join ', ')." }
-if ($isCoordinator) { Write-Host 'Web UI, on this machine: http://127.0.0.1:7680/' }
+if ($isCoordinator -and $ui -eq '0.0.0.0:7680') {
+    Write-Host "Web UI: http://${Address}:7680/"
+    if ($password) { Write-Host 'Its user is: admin' }
+} elseif ($isCoordinator) { Write-Host 'Web UI, on this machine: http://127.0.0.1:7680/' }
 if ($helperCode) {
     Write-Host "`nMore helpers: run setup there and paste this join code (valid for 24 hours):"
     Write-Host "  $helperCode"

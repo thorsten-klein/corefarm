@@ -1,6 +1,7 @@
 //! The web UI and its JSON API: routing, login and roles, settings changes
 //! (each recorded in the audit log), history and statistics.
 
+use std::sync::{Mutex, PoisonError, RwLock};
 use std::time::{Duration, Instant};
 
 use corefarm_proto::join;
@@ -57,6 +58,18 @@ fn parse<'a, T: Deserialize<'a>>(body: &'a [u8]) -> Result<T, Response> {
     serde_json::from_slice(body).map_err(|e| Response::error(400, e.to_string()))
 }
 
+/// Checks a password. One at a time, however many connections there are, so
+/// that the delay after a wrong one limits guessing.
+fn check_password(users: &RwLock<auth::Users>, user: &str, password: &str) -> Option<Identity> {
+    static GUESS: Mutex<()> = Mutex::new(());
+    let _guard = GUESS.lock().unwrap_or_else(PoisonError::into_inner);
+    let id = users.read().unwrap().check_password(user, password);
+    if id.is_none() {
+        std::thread::sleep(FAILED_LOGIN_DELAY);
+    }
+    id
+}
+
 /// Whether a `Host` header names this machine's loopback address. Another name
 /// means a foreign web page that made its name point to 127.0.0.1.
 fn local_host(host: Option<&str>) -> bool {
@@ -104,7 +117,7 @@ impl Coordinator {
             return Some(Identity { user: "anonymous".into(), role: Role::Admin, bearer: false });
         };
         if let Some(auth) = req.header("authorization") {
-            return auth.strip_prefix("Bearer ").and_then(|t| users.check_token(t.trim()));
+            return auth.strip_prefix("Bearer ").and_then(|t| users.read().unwrap().check_token(t.trim()));
         }
         let token = auth::cookie(req.header("cookie")?, auth::COOKIE)?;
         self.sessions.lookup(token, Instant::now())
@@ -173,6 +186,9 @@ impl Coordinator {
         if !who.bearer && req.header("x-corefarm") != Some("1") {
             return Response::error(403, "missing X-Corefarm header");
         }
+        if path == "/api/password" {
+            return self.change_password(req, who);
+        }
         if who.role < Role::Admin {
             return Response::error(403, "changing settings needs the admin role");
         }
@@ -204,7 +220,7 @@ impl Coordinator {
             Ok(l) => l,
             Err(r) => return r,
         };
-        match users.check_password(&l.user, &l.password) {
+        match check_password(users, &l.user, &l.password) {
             Some(id) => {
                 eprintln!("[coordinator] login: {} ({:?})", id.user, id.role);
                 let token = self.sessions.create(&id, Instant::now());
@@ -213,10 +229,45 @@ impl Coordinator {
             }
             None => {
                 eprintln!("[coordinator] failed login for {:?}", l.user);
-                std::thread::sleep(FAILED_LOGIN_DELAY);
                 Response::error(401, "wrong user name or password")
             }
         }
+    }
+
+    /// Everybody can change their own password.
+    fn change_password(&self, req: &Request, who: &Identity) -> Response {
+        #[derive(Deserialize)]
+        #[serde(deny_unknown_fields)]
+        struct Change {
+            old: String,
+            new: String,
+        }
+        let Some(users) = &self.users else { return Response::error(404, "login is not enabled") };
+        if who.bearer {
+            return Response::error(403, "tokens have no password");
+        }
+        let c: Change = match parse(&req.body) {
+            Ok(c) => c,
+            Err(r) => return r,
+        };
+        if check_password(users, &who.user, &c.old).is_none() {
+            eprintln!("[coordinator] failed password change for {:?}", who.user);
+            return Response::error(403, "the current password is wrong");
+        }
+        {
+            let mut users = users.write().unwrap();
+            match auth::Users::set_password(&self.users_file, &who.user, &c.new, false) {
+                Ok(new) => *users = new,
+                Err(e) => return Response::error(400, format!("password not changed: {e:#}")),
+            }
+        }
+        let token = req.header("cookie").and_then(|c| auth::cookie(c, auth::COOKIE)).unwrap_or_default();
+        self.sessions.remove_others(&who.user, token);
+        eprintln!("[coordinator] password of {} changed", who.user);
+        let mut st = self.state.lock().unwrap();
+        st.audit(&who.user, "password", "changed".into());
+        self.save(&st);
+        Response::json(&serde_json::json!({ "ok": true }))
     }
 
     fn logout(&self, req: &Request) -> Response {

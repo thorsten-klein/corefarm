@@ -71,7 +71,10 @@
   dialog { width: min(680px, calc(100vw - 24px)); max-height: calc(100vh - 24px); padding: 0; color: var(--text);
            background: var(--panel); border: 1px solid var(--line); border-radius: 12px; }
   dialog::backdrop { background: rgb(0 0 0 / .45); }
-  dialog > div { padding: 14px 18px 18px; }
+  dialog > div, dialog > form { padding: 14px 18px 18px; }
+  dialog label { display: grid; gap: 4px; margin-bottom: 10px; color: var(--muted); font-size: 12px; }
+  dialog input { padding: 6px 8px; border: 1px solid var(--line); border-radius: 6px; background: var(--bg);
+                 color: var(--text); font: inherit; font-size: 14px; }
   dialog h2 { display: flex; align-items: center; margin: 0; padding: 12px 18px; font-size: 16px; font-weight: 650;
               border-bottom: 1px solid var(--line); }
   dialog h2 button { margin-left: auto; }
@@ -113,6 +116,7 @@
   <span class="meta" id="meta">connecting…</span>
   <span class="meta" id="who" hidden></span>
   <button id="add" class="primary">Add cores</button>
+  <button id="password" hidden>Change password</button>
   <button id="logout" hidden>Sign out</button>
 </header>
 <main>
@@ -222,7 +226,7 @@
         <div class="copy"><pre id="add-commands"></pre><button data-copy="add-commands">Copy</button></div>
       </div>
       <p class="muted">The other machines must reach its TCP port 7700.</p>
-      <p id="add-status" role="status"></p>
+      <p><output id="add-status"></output></p>
       <details id="add-developer">
         <summary>Add a developer machine, which sends jobs</summary>
         <p>1. Create a code for it on the coordinator's machine<span id="add-admin"></span>:</p>
@@ -232,6 +236,17 @@
       </details>
     </div>
   </div>
+</dialog>
+<dialog id="password-dialog" aria-labelledby="password-title">
+  <h2><span id="password-title">Change password</span><button id="password-close">Close</button></h2>
+  <form id="password-form">
+    <label>Current password<input name="old" type="password" autocomplete="current-password" required></label>
+    <label>New password (at least 8 characters)
+      <input name="new" type="password" autocomplete="new-password" minlength="8" required></label>
+    <label>New password again<input name="again" type="password" autocomplete="new-password" required></label>
+    <p><button class="primary" type="submit">Change password</button> <output id="password-msg"></output></p>
+    <p class="muted">An admin's password can also add helper machines. Other browsers are signed out.</p>
+  </form>
 </dialog>
 <script type="module">
 const $ = (id) => document.getElementById(id);
@@ -425,13 +440,14 @@ const linuxCommands = (target) => (g) => [
 const windowsCommands = (target) => (g) => [
   `Expand-Archive corefarm-*-${target}.zip .`,
   `cd corefarm-*-${target}`,
-  `.\\setup.cmd -Yes -NoCoordinator -Helper -Join ${g.code ?? g.address + " -NoTls"}`,
+  String.raw`.\setup.cmd -Yes -NoCoordinator -Helper -Join ${g.code ?? g.address + " -NoTls"}`,
 ];
 const SYSTEMS = [
   { name: "Linux x86-64", target: "x86_64-unknown-linux-musl", ext: "tar.gz", shell: "in a terminal", commands: linuxCommands },
   { name: "Linux ARM64", target: "aarch64-unknown-linux-musl", ext: "tar.gz", shell: "in a terminal", commands: linuxCommands },
   { name: "Windows x86-64", target: "x86_64-pc-windows-msvc", ext: "zip", shell: "in PowerShell", commands: windowsCommands },
 ];
+let hasLogin = false;
 let addGuide = null; // answer of /api/join-code
 let addKnown = new Set(); // helpers online when the dialog was opened
 
@@ -472,7 +488,8 @@ async function openAddDialog() {
   $("add-code-label").textContent = g.code ? "Join code" : "Address of the coordinator";
   $("add-code").textContent = g.code ?? g.address;
   $("add-code-note").textContent = g.code
-    ? `Works for ${g.hours} hours, on any number of machines. Keep it secret, like a password.`
+    ? `Works for ${g.hours} hours, on any number of machines. Keep it secret, like a password.` +
+      (hasLogin ? ` Or give the setup ${g.address} and the password of the user admin.` : "")
     : "This coordinator runs without TLS, so machines need no code.";
   const program = g.windows ? `& "${g.corefarm}"` : `sudo ${g.corefarm}`;
   $("add-admin").textContent = g.windows ? ", in PowerShell as administrator" : "";
@@ -734,6 +751,23 @@ $("add-dialog").addEventListener("click", (e) => {
   if (e.target === $("add-dialog")) $("add-dialog").close(); // the backdrop
   if (e.target.matches("[data-copy]")) copyText(e.target);
 });
+$("password").addEventListener("click", () => {
+  $("password-form").reset();
+  $("password-msg").textContent = "";
+  $("password-dialog").showModal();
+});
+$("password-close").addEventListener("click", () => $("password-dialog").close());
+$("password-form").addEventListener("submit", async (e) => {
+  e.preventDefault();
+  const f = e.target.elements, msg = $("password-msg");
+  const show = (text, ok) => { msg.textContent = text; msg.className = ok ? "ok-text" : "err"; };
+  if (f.new.value !== f.again.value) { show("The new passwords are not the same.", false); return; }
+  try {
+    await post("/api/password", { old: f.old.value, new: f.new.value });
+    e.target.reset();
+    show("Password changed.", true);
+  } catch (err) { show(err.message, false); }
+});
 $("logout").addEventListener("click", async () => {
   await fetch("/api/logout", { method: "POST", headers: { "X-Corefarm": "1" } });
   location.href = "/login";
@@ -745,7 +779,8 @@ try {
   if (me.login) {
     $("who").textContent = `${me.user} (${me.role})`;
     $("who").hidden = false;
-    $("logout").hidden = false;
+    $("logout").hidden = $("password").hidden = false;
+    hasLogin = true;
   }
 } catch (e) { console.warn(e); }
 await refresh();

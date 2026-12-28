@@ -22,7 +22,7 @@ use std::io::BufRead;
 use std::net::{IpAddr, Ipv4Addr, SocketAddr, TcpListener, TcpStream, UdpSocket};
 use std::path::{Path, PathBuf};
 use std::process::exit;
-use std::sync::{Arc, Mutex};
+use std::sync::{Arc, Mutex, RwLock};
 use std::thread;
 use std::time::{Duration, Instant};
 
@@ -37,6 +37,8 @@ use crate::state::{InitiatorHello, State};
 const USAGE: &str = "\
 usage: corefarm-coordinator [OPTIONS]
        corefarm-coordinator hash-password      (reads the password from stdin)
+       corefarm-coordinator set-password FILE [USER]  (the same, and puts it into the users file
+                                              FILE; adds USER as admin if missing, default: admin)
        corefarm-coordinator gen-token NAME [admin|viewer]
        corefarm-coordinator update add FILE | list    (builds offered to helpers; see update --help)
 
@@ -156,7 +158,9 @@ pub struct Coordinator {
     /// The UI only listens on loopback.
     ui_local: bool,
     /// `None`: no login.
-    users: Option<Users>,
+    users: Option<RwLock<Users>>,
+    /// Where `users` come from; the web UI changes passwords there.
+    users_file: PathBuf,
     sessions: Sessions,
     autoscaler: Mutex<Autoscaler>,
     /// Builds offered for automatic updates.
@@ -193,7 +197,8 @@ impl Coordinator {
             tls: None,
             address: String::new(),
             ui_local: false,
-            users,
+            users: users.map(RwLock::new),
+            users_file: PathBuf::new(),
             sessions: Sessions::default(),
             autoscaler: Mutex::new(Autoscaler::new(scale)),
             updates: update::Store::new(None, None),
@@ -256,8 +261,14 @@ impl Coordinator {
     /// Hands out the certificate a join code stands for.
     fn serve_join(&self, mut conn: ServerStream, peer: SocketAddr, tls: &TlsFiles) -> Result<()> {
         let dir = self.state_file.with_file_name(corefarm_proto::join::JOIN_DIR);
-        let who = corefarm_proto::join::serve(&mut conn, &dir, tls).with_context(|| format!("{peer}"))?;
-        eprintln!("[coordinator] {peer}: {who} joined with a join code");
+        let who = corefarm_proto::join::serve(
+            &mut conn,
+            &dir,
+            tls,
+            self.users.is_some().then_some(&|name: &str| self.users.as_ref()?.read().unwrap().join_key(name)),
+        )
+        .with_context(|| format!("{peer}"))?;
+        eprintln!("[coordinator] {peer}: {who} joined");
         self.state.lock().unwrap().audit(&who, "join", format!("got a certificate, from {}", peer.ip()));
         Ok(())
     }
@@ -383,15 +394,29 @@ impl Coordinator {
 }
 
 /// `corefarm-coordinator hash-password`.
-fn hash_password_cmd() -> Result<()> {
+fn read_password() -> Result<String> {
     eprintln!("Password (one line on stdin):");
     let mut line = String::new();
     std::io::stdin().lock().read_line(&mut line)?;
-    let pw = line.trim_end_matches(['\r', '\n']);
+    // Windows PowerShell may put a byte order mark in front.
+    let pw = line.trim_start_matches('\u{feff}').trim_end_matches(['\r', '\n']);
     if pw.is_empty() {
         bail!("empty password");
     }
-    println!("{}", auth::hash_password(pw, auth::DEFAULT_ITERATIONS));
+    Ok(pw.to_owned())
+}
+
+fn hash_password_cmd() -> Result<()> {
+    println!("{}", auth::hash_password(&read_password()?, auth::DEFAULT_ITERATIONS));
+    Ok(())
+}
+
+/// `corefarm-coordinator set-password FILE [USER]`.
+fn set_password_cmd(file: Option<String>, user: Option<String>) -> Result<()> {
+    let file = corefarm_proto::cli::positional("users file", file.as_deref()).context("set-password FILE")?.to_owned();
+    let user = user.unwrap_or_else(|| "admin".into());
+    Users::set_password(Path::new(&file), &user, &read_password()?, true)?;
+    println!("{file}: password of {user} set; restart the coordinator");
     Ok(())
 }
 
@@ -481,6 +506,10 @@ fn run(args: Vec<String>) -> Result<()> {
     let mut args = args.into_iter().peekable();
     match args.peek().map(String::as_str) {
         Some("hash-password") => return hash_password_cmd(),
+        Some("set-password") => {
+            args.next();
+            return set_password_cmd(args.next(), args.next());
+        }
         Some("gen-token") => {
             args.next();
             return gen_token_cmd(args.next(), args.next());
@@ -510,6 +539,7 @@ fn run(args: Vec<String>) -> Result<()> {
     let listener = TcpListener::bind(&cfg.listen).with_context(|| format!("bind {}", cfg.listen))?;
     let ui = TcpListener::bind(&cfg.ui).with_context(|| format!("bind {}", cfg.ui))?;
     let (listen_addr, ui_addr) = (listener.local_addr()?, ui.local_addr()?);
+    coord.users_file = cfg.users.clone().unwrap_or_default();
     coord.address = cfg.advertise.clone().unwrap_or_else(|| default_address(listen_addr));
     coord.ui_local = ui_addr.ip().is_loopback();
     let coord = Arc::new(coord);

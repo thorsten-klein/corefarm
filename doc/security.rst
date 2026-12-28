@@ -163,6 +163,24 @@ A code is a secret like a password: whoever has it can join the farm. Every
 join is in the coordinator's log and in the audit log. To take back a code
 early, delete the files in the ``join`` directory.
 
+.. _join-password:
+
+Joining with the password
+~~~~~~~~~~~~~~~~~~~~~~~~~
+
+If the web UI has a login, an admin's password is enough to add a helper. Give
+the setup script ``HOST:7690`` instead of a code, and then the password. For a
+developer machine you still need a join code.
+
+* The password is never sent. The new machine only proves that it knows it.
+  The coordinator proves the same, so nobody can pose as the coordinator.
+* The proof only works for this one TLS connection. Somebody in between can't
+  pass it on, but could try to guess the password from it. Use a long password.
+* The coordinator checks one password at a time. After a wrong one it waits a
+  second.
+* The coordinator only stores a salted PBKDF2-SHA256 hash (600,000 rounds).
+  Plain MD5, SHA-1 or SHA-256 hashes would be too easy to crack.
+
 .. _join-bundle:
 
 Join bundles

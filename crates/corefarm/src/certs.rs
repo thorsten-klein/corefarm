@@ -36,6 +36,9 @@ usage: corefarm certs <command> [OPTIONS]
   join CODE --role initiator|helper --out DIR
         get the files a join code stands for (setup.sh and
         `corefarm init --join CODE` do this for you)
+  join HOST:PORT --password-file FILE [--name USER] --out DIR
+        the same for a helper, with an admin's web UI password instead of a code
+        (FILE: its first line is the password, `-` is stdin; USER: default admin)
   list DIR
         certificates the CA issued: name, role, expiry, fingerprint, revoked
   revoke --ca DIR NAME|FINGERPRINT
@@ -66,6 +69,7 @@ struct Opts {
     helper_machine: bool,
     join_dir: Option<PathBuf>,
     hours: Option<u32>,
+    password_file: Option<PathBuf>,
 }
 
 fn parse(args: &[String]) -> Result<Opts> {
@@ -85,6 +89,7 @@ fn parse(args: &[String]) -> Result<Opts> {
             "--cache" => o.cache = Some(value()?),
             "--helper-machine" => o.helper_machine = true,
             "--join-dir" => o.join_dir = Some(value()?.into()),
+            "--password-file" => o.password_file = Some(value()?.into()),
             "--hours" => o.hours = Some(value()?.parse().context("--hours")?),
             other => o.positional.push(positional("argument", Some(other))?.to_owned()),
         }
@@ -393,7 +398,28 @@ fn invite(o: &Opts) -> Result<()> {
     Ok(())
 }
 
+/// The first line of `file` (`-`: of stdin).
+fn read_password(file: &Path) -> Result<String> {
+    use std::io::BufRead;
+    let mut line = String::new();
+    if file == Path::new("-") {
+        std::io::stdin().lock().read_line(&mut line)?;
+    } else {
+        let f = std::fs::File::open(file).with_context(|| format!("read {}", file.display()))?;
+        std::io::BufReader::new(f).read_line(&mut line)?;
+    }
+    // Windows PowerShell may put a byte order mark in front.
+    Ok(line.trim_start_matches('\u{feff}').trim_end_matches(['\r', '\n']).to_owned())
+}
+
 fn join(o: &Opts) -> Result<()> {
+    if let Some(file) = &o.password_file {
+        let coordinator = one_positional(o, "coordinator (HOST:PORT)")?;
+        let out = o.out.as_deref().context("--out DIR is required")?;
+        let user = o.name.as_deref().unwrap_or("admin");
+        print_written(&join::redeem_password(coordinator, user, &read_password(file)?, out)?);
+        return Ok(());
+    }
     let code = Code::parse(one_positional(o, "join code")?).context("this is not a join code")?;
     let role = Role::parse(o.role.as_deref().context("--role initiator|helper is required")?)?;
     let out = o.out.as_deref().context("--out DIR is required")?;

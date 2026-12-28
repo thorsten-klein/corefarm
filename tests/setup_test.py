@@ -19,7 +19,8 @@ import urllib.request
 
 WINDOWS = os.name == "nt"
 # What to answer, by a part of the question; everything else gets the default.
-ANSWERS = [("Jobs to run at once", "2"), ("Create a join code", "alice")]
+PASSWORD = "open sesame 1"
+ANSWERS = [("assword", PASSWORD), ("Jobs to run at once", "2"), ("Create a join code", "alice")]
 
 
 def interactive_unix(argv, cwd):
@@ -59,15 +60,26 @@ def expect(result, code=0):
     return result[1]
 
 
-def helpers():
-    with urllib.request.urlopen("http://127.0.0.1:7680/api/state", timeout=5) as r:
-        return json.load(r)["helpers"]
+def api(path, body=None, cookie=""):
+    data = None if body is None else json.dumps(body).encode()
+    request = urllib.request.Request("http://127.0.0.1:7680" + path, data, {"X-Corefarm": "1", "Cookie": cookie})
+    with urllib.request.urlopen(request, timeout=10) as r:
+        return json.load(r), (r.headers["Set-Cookie"] or "").split(";")[0]
 
 
-def check_farm():
+def login(password=PASSWORD):
+    return api("/api/login", {"user": "admin", "password": password})[1]
+
+
+def helpers(cookie):
+    return api("/api/state", cookie=cookie)[0]["helpers"]
+
+
+def check_farm(password=PASSWORD):
+    cookie = login(password)
     deadline = time.time() + 20
     while True:
-        found = helpers()
+        found = helpers(cookie)
         if [h["status"] for h in found if h["online"]] == ["available"] or time.time() > deadline:
             break
         time.sleep(1)
@@ -85,8 +97,8 @@ def main():
         script = ["cmd", "/c", str(archive / "setup.cmd")]
         yes, uninstall, no_coordinator = ["-Yes"], ["-Uninstall"], ["-NoCoordinator", "-Helper"]
         join, tls = "-Join", "-Tls"
-        # Directory, coordinator, helper, address, slots, certificates, user, firewall.
-        first = run(script, out, "\n\n\n\n2\n\nalice\nno\n")
+        # Directory, coordinator, helper, address, password (twice), slots, certificates, user, firewall.
+        first = run(script, out, f"\n\n\n\n{PASSWORD}\n{PASSWORD}\n2\n\nalice\nno\n")
         installed = pathlib.Path(os.environ["ProgramFiles"]) / "corefarm"
         data = pathlib.Path(os.environ["ProgramData"]) / "corefarm"
     else:
@@ -123,22 +135,42 @@ def main():
     code = expect(run(admin + [corefarm, "certs", "invite", "--helper-machine"], out)).strip()
     expect(run(redeem + [code, "--role", "helper", "--out", "later"], out))
 
-    request = urllib.request.Request("http://127.0.0.1:7680/api/join-code", b"{}", {"X-Corefarm": "1"})
-    with urllib.request.urlopen(request, timeout=10) as r:
-        code = json.load(r)["code"]
+    cookie = login()
+    code = api("/api/join-code", {}, cookie)[0]["code"]
     assert code.split("/")[0] == helper_code.split("/")[0], "the web UI must use the same address"
     expect(run(redeem + [code, "--role", "helper", "--out", "from-ui"], out))
+
+    print("=== password")
+    address = helper_code.split("/")[0]
+    join_password = redeem + [address, "--password-file", "-", "--out"]
+    expect(run(join_password + ["by-password"], out, PASSWORD + "\n"))
+    assert (out / "by-password" / "helper.key").is_file()
+    expect(run(join_password + ["wrong"], out, "something else\n"), code=1)
+    new_password = PASSWORD + " new"
+    api("/api/password", {"old": PASSWORD, "new": new_password}, cookie)
+    expect(run(join_password + ["old"], out, PASSWORD + "\n"), code=1)
+    host = address.split(":")[0]
+    with urllib.request.urlopen(f"http://{host}:7680/login", timeout=10) as r:
+        assert r.status == 200, "the web UI must be open to the network"
+    assert PASSWORD not in (data / "config.toml").read_text()
 
     print("=== run again, as an upgrade")
     config = (data / "config.toml").read_text()
     expect(run(script + yes, out))
+    check_farm(new_password)
+    assert (data / "config.toml").read_text() == config
+
+    print("=== reset the password")
+    (out / "password.txt").write_text(PASSWORD + "\n")
+    password_file = "-PasswordFile" if WINDOWS else "--password-file"
+    expect(run(script + yes + [password_file, "password.txt"], out))
     check_farm()
     assert (data / "config.toml").read_text() == config
 
     print("=== uninstall")
     expect(run(script + uninstall, out))
     try:
-        helpers()
+        login()
     except OSError:
         pass
     else:

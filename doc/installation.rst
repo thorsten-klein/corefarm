@@ -165,6 +165,17 @@ checks that they work.
        ``C:\ProgramData\corefarm`` (settings, state, logs)
      - Windows services
 
+On the coordinator it asks for a **web UI password**. This is optional:
+
+* With a password, the whole network can open the web UI at
+  ``http://HOST:7680/``. The user is ``admin``. You can change the password in
+  the web UI. New helpers can also :ref:`join with it <join-password>`.
+* Without one, only the coordinator's own machine can open the web UI, for
+  example through an SSH tunnel.
+
+Forgot it? Put a new one in a file and run
+``sudo ./setup.sh --yes --password-file FILE``.
+
 On the coordinator it also prints :ref:`join codes <join-codes>`:
 
 * one for further helper machines, Linux or Windows. Run the setup script
@@ -183,6 +194,7 @@ Every answer is also an option, for example for scripts:
 
    $ sudo ./setup.sh --yes --coordinator --helper --slots 12 --user alice
    $ sudo ./setup.sh --yes --helper --join CODE
+   $ sudo ./setup.sh --yes --helper --join HOST:7690 --password-file FILE
 
 .. code-block:: doscon
 

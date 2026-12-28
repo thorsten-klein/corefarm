@@ -186,6 +186,20 @@ def test_login_and_roles(farm, users_file):
     assert [a["user"] for a in audit[:2]] == ["token:ci", "ann"]
     assert c.api("/api/state", headers={"Authorization": "Bearer nope"})[0] == 401
 
+    # Everybody can change their own password; other sessions end.
+    other = login(c, "vic", "viewpw")
+    change = {"old": "viewpw", "new": "a new password"}
+    assert c.api("/api/password", change | {"old": "wrong"}, headers={"Cookie": viewer})[0] == 403
+    assert c.api("/api/password", change | {"new": "short"}, headers={"Cookie": viewer})[0] == 400
+    assert c.api("/api/password", change, headers=bearer)[0] == 403
+    assert c.api("/api/password", change, headers={"Cookie": viewer})[0] == 200
+    assert c.api("/api/state", headers={"Cookie": viewer})[0] == 200
+    assert c.api("/api/state", headers={"Cookie": other})[0] == 401
+    login(c, "vic", "a new password")
+    text = path.read_text()
+    assert "a new password" not in text
+    assert text.count("[[user]]") == 2
+
 
 def test_failover_to_the_second_coordinator(farm, project, reference_output, needs_make):
     c1 = farm.coord()
