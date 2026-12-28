@@ -138,7 +138,7 @@ ok_host() {
     esac
     return 1
 }
-# The coordinator's address, or a join code: HOST:PORT/SECRET-PIN.
+# Address of the coordinator, or a join code: HOST:PORT/SECRET-PIN.
 ok_join() {
     local text="$1"
     if printf '%s\n' "$text" | grep -Eqx '[A-Za-z0-9._:-]+:[0-9]+(/[0-9a-f]{32}-[0-9a-f]{32})?'; then
@@ -332,7 +332,7 @@ if [ "$helper" = yes ]; then
     if has_section helper; then
         [ -z "$join$slots" ] || echo "note: $config already has [helper]; --join and --slots are ignored"
     else
-        # Over 127.0.0.1 the coordinator can't see our real address, so the
+        # Over 127.0.0.1 the coordinator does not see our real address, so the
         # helper must announce it (advertise, below).
         [ "$coordinator" = no ] || join=${join:-127.0.0.1:7690}
         if [ -z "$join" ]; then
@@ -557,7 +557,9 @@ fi
 echo
 [ "$firewall" = yes ] || echo "If there is a firewall, open TCP port(s)$ports."
 if [ "$coordinator" = yes ] && [ "$ui" = 0.0.0.0:7680 ]; then
-    echo "Web UI: http://$address:7680/ ${password:+(user: admin)}"
+    # The web UI has no HTTPS. That is said here and in the documentation.
+    echo "Web UI: http://$address:7680/ ${password:+(user: admin)}" # NOSONAR
+    echo "It is not encrypted. In a network you don't trust, use: ssh -L 7680:127.0.0.1:7680 $address"
 elif [ "$coordinator" = yes ]; then
     echo "Web UI: ssh -L 7680:127.0.0.1:7680 $address, then open http://127.0.0.1:7680/"
 fi

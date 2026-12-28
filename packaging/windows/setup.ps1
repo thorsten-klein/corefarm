@@ -188,7 +188,7 @@ $data = Join-Path $env:ProgramData 'corefarm'
 $config = Join-Path $data 'config.toml'
 $tlsDir = Join-Path $data 'tls'
 
-# The uncommented lines of a config section, or $null if it is not there.
+# The uncommented lines of a config section. Use it as @(Get-Section ...).
 function Get-Section([string]$name) {
     if (-not (Test-Path $config)) { return $null }
     $found = $false
@@ -197,7 +197,7 @@ function Get-Section([string]$name) {
         if ($line -match '^\s*\[+([^\]]+)\]') { $in = $Matches[1].Trim() -eq $name; if ($in) { $found = $true }; continue }
         if ($in -and $line -match '^\s*[A-Za-z_]+\s*=') { $lines += $line }
     }
-    if ($found) { return ,$lines }
+    if ($found) { return $lines }
     return $null
 }
 function Test-Configured([string]$name) {
@@ -332,8 +332,8 @@ function Invoke-Checked([string]$program, [string[]]$arguments) {
 function Add-Settings([string]$section, [string[]]$settings) {
     if (Test-Configured $section) { return }
     $text = @(Get-Content $config)
-    $have = Get-Section $section
-    $new = @($settings | Where-Object { $key = ($_ -split '=')[0].Trim(); -not (@($have) -match "^\s*$key\s*=") })
+    $have = @(Get-Section $section)
+    $new = @($settings | Where-Object { $key = ($_ -split '=')[0].Trim(); -not ($have -match "^\s*$key\s*=") })
     $at = -1
     for ($i = 0; $i -lt $text.Count; $i++) { if ($text[$i] -match "^\s*\[$section\]") { $at = $i; break } }
     if ($at -lt 0) { $text = $text + @('', "[$section]") + $new }
@@ -469,6 +469,7 @@ if (-not $openFirewall) { Write-Host "If there is a firewall, open TCP port(s) $
 if ($isCoordinator -and $ui -eq '0.0.0.0:7680') {
     Write-Host "Web UI: http://${Address}:7680/"
     if ($password) { Write-Host 'Its user is: admin' }
+    Write-Host "It is not encrypted. In a network you don't trust, put an HTTPS proxy in front of it."
 } elseif ($isCoordinator) { Write-Host 'Web UI, on this machine: http://127.0.0.1:7680/' }
 if ($helperCode) {
     Write-Host "`nMore helpers: run setup there and paste this join code (valid for 24 hours):"

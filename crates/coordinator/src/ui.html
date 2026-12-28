@@ -487,9 +487,9 @@ async function openAddDialog() {
   const g = addGuide;
   $("add-code-label").textContent = g.code ? "Join code" : "Address of the coordinator";
   $("add-code").textContent = g.code ?? g.address;
+  const orPassword = hasLogin ? ` Or give the setup ${g.address} and the password of the user admin.` : "";
   $("add-code-note").textContent = g.code
-    ? `Works for ${g.hours} hours, on any number of machines. Keep it secret, like a password.` +
-      (hasLogin ? ` Or give the setup ${g.address} and the password of the user admin.` : "")
+    ? `Works for ${g.hours} hours, on any number of machines. Keep it secret, like a password.${orPassword}`
     : "This coordinator runs without TLS, so machines need no code.";
   const program = g.windows ? `& "${g.corefarm}"` : `sudo ${g.corefarm}`;
   $("add-admin").textContent = g.windows ? ", in PowerShell as administrator" : "";
