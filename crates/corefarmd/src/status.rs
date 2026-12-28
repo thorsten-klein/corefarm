@@ -97,6 +97,8 @@ fn unexported(exports: &[PathBuf], project: &Path, paths: &[String]) -> Vec<Stri
 mod tests {
     use super::*;
 
+    // Exports only matter to exec mode, which needs a Linux helper sandbox.
+    #[cfg(unix)]
     #[test]
     fn finds_unexported_paths() {
         let dir = std::env::temp_dir().join(format!("cfd-status-{}", std::process::id()));
