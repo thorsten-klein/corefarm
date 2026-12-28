@@ -104,7 +104,18 @@ if (-not $principal.IsInRole([Security.Principal.WindowsBuiltInRole]::Administra
     exit $process.ExitCode
 }
 
-$installer = Join-Path $PSScriptRoot 'install-service.ps1'
+# The archive for all systems has one package for each.
+$source = $PSScriptRoot
+$packages = Join-Path $PSScriptRoot 'packages'
+$package = 'corefarm-x86_64-pc-windows-msvc'
+if (Test-Path $packages) {
+    $ProgressPreference = 'SilentlyContinue'
+    $unpacked = Join-Path $env:TEMP 'corefarm-setup'
+    if (Test-Path $unpacked) { Remove-Item -Recurse -Force $unpacked }
+    Expand-Archive -Path (Join-Path $packages "$package.zip") -DestinationPath $unpacked
+    $source = Join-Path $unpacked $package
+}
+$installer = Join-Path $source 'install-service.ps1'
 if (-not $InstallDir -and $Uninstall) { $InstallDir = Join-Path $env:ProgramFiles 'corefarm' }
 if ($Uninstall) {
     & $installer -Helper -Coordinator -Uninstall -InstallDir $InstallDir
@@ -387,6 +398,35 @@ $helperCode = ''
 $userCode = ''
 if ($certs -eq 'new') { $helperCode = New-JoinCode @('--helper-machine') }
 if ($User) { $userCode = New-JoinCode @('--name', $User) }
+
+$docs = Join-Path $PSScriptRoot 'docs'
+if ($isCoordinator -and (Test-Path $docs)) {
+    # Served by the web UI.
+    $target = Join-Path $InstallDir 'docs'
+    if (Test-Path $target) { Remove-Item -Recurse -Force $target }
+    Copy-Item -Recurse -Path $docs -Destination $target
+}
+
+# Packages for the "Add cores" dialog of the web UI: all, or this one again.
+if ($isCoordinator) {
+    $downloads = Join-Path $data 'downloads'
+    New-Item -ItemType Directory -Force -Path $downloads | Out-Null
+    if (Test-Path $packages) {
+        Copy-Item -Force -Path (Join-Path $packages 'corefarm-*') -Destination $downloads
+    } else {
+        $pack = Join-Path $data 'downloads.new'
+        if (Test-Path $pack) { Remove-Item -Recurse -Force $pack }
+        New-Item -ItemType Directory -Force -Path (Join-Path $pack $package) | Out-Null
+        foreach ($f in 'corefarm.exe', 'corefarmd.exe', 'corefarm-helper.exe', 'corefarm-coordinator.exe',
+            'setup.cmd', 'setup.ps1', 'install-service.ps1', 'README.md') {
+            $from = Join-Path $source $f
+            if (Test-Path -LiteralPath $from) { Copy-Item -LiteralPath $from -Destination (Join-Path $pack $package) }
+        }
+        $ProgressPreference = 'SilentlyContinue'
+        Compress-Archive -Path (Join-Path $pack $package) -DestinationPath (Join-Path $downloads "$package.zip") -Force
+        Remove-Item -Recurse -Force $pack
+    }
+}
 
 $tlsLine = @()
 if ($certs -ne 'none') { $tlsLine = @("tls = '$tlsDir'") }

@@ -3,9 +3,10 @@ name: Build
 # Builds corefarmd, corefarm (initiator), corefarm-helper and corefarm-coordinator for every platform.
 # All builds speak the same wire protocol (see crates/proto), so any initiator
 # works with any helper. The Linux builds are also packaged as .deb and .rpm
-# (packaging/linux), and the documentation is built as a PDF. Tags matching v*
-# (pushed, or created with a release in the GitHub UI) publish all of it as
-# release assets, with a SHA256SUMS file that packaging/install.sh verifies.
+# (packaging/linux), and the documentation is built as PDF and HTML. One archive
+# holds the packages for all systems and the HTML (packaging/bundle.sh). Tags matching v* (pushed,
+# or created with a release in the GitHub UI) publish all of it as release
+# assets, with a SHA256SUMS file that packaging/install.sh verifies.
 
 on:
   push:
@@ -138,8 +139,64 @@ jobs:
           path: dist/*
           if-no-files-found: error
 
-  docs-pdf:
-    name: docs (PDF)
+  # One archive for all systems. The coordinator offers the packages in it to
+  # new machines.
+  bundle:
+    name: all systems
+    needs: [build, docs]
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          ref: ${{ inputs.tag }}
+
+      - uses: actions/download-artifact@v8
+        with:
+          pattern: corefarm-*
+          path: dist
+          merge-multiple: true
+
+      - name: Bundle
+        run: |
+          version=${VERSION//\//-}
+          packaging/bundle.sh "$version" dist
+          mkdir bundle
+          mv "dist/corefarm-$version.tar.gz" bundle/
+
+      - uses: actions/upload-artifact@v7
+        with:
+          name: corefarm-all-systems
+          path: bundle/*
+          if-no-files-found: error
+
+  bundle-setup:
+    name: all systems (setup, ${{ matrix.os }})
+    needs: bundle
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [ubuntu-latest, windows-latest]
+    runs-on: ${{ matrix.os }}
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          ref: ${{ inputs.tag }}
+
+      - uses: actions/download-artifact@v8
+        with:
+          name: corefarm-all-systems
+
+      - name: Setup script
+        shell: bash
+        run: |
+          python=python3
+          [[ "$RUNNER_OS" == Windows ]] && python=python
+          mkdir unpacked
+          tar xzf corefarm-*.tar.gz -C unpacked --strip-components=1
+          "$python" tests/setup_test.py unpacked
+
+  docs:
+    name: docs
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@v7
@@ -162,17 +219,24 @@ jobs:
           sphinx-build -M latexpdf doc doc/_build -W --keep-going -q
           mkdir -p dist
           cp doc/_build/latex/corefarm.pdf "dist/corefarm-${VERSION//\//-}-docs.pdf"
+
+      # For the archive for all systems: the coordinator serves it.
+      - name: Build HTML
+        run: |
+          name=corefarm-${VERSION//\//-}-docs-html
+          sphinx-build -W --keep-going -q -b html -d doc/_build/doctrees doc "$RUNNER_TEMP/$name"
+          tar czf "dist/$name.tar.gz" -C "$RUNNER_TEMP" "$name"
           ls -l dist
 
       - uses: actions/upload-artifact@v7
         with:
-          name: corefarm-docs-pdf
+          name: corefarm-docs
           path: dist/*
           if-no-files-found: error
 
   release:
     name: release
-    needs: [build, docs-pdf]
+    needs: [build, bundle-setup, docs]
     if: startsWith(github.ref, 'refs/tags/v') || inputs.tag != ''
     runs-on: ubuntu-latest
     permissions:

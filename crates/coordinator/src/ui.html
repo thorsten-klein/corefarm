@@ -115,6 +115,7 @@
   <h1>core<b>farm</b> coordinator</h1>
   <span class="meta" id="meta">connecting…</span>
   <span class="meta" id="who" hidden></span>
+  <a href="/docs/" target="_blank" rel="noopener">Documentation</a>
   <button id="add" class="primary">Add cores</button>
   <button id="password" hidden>Change password</button>
   <button id="logout" hidden>Sign out</button>
@@ -220,12 +221,11 @@
       <p class="muted" id="add-code-note"></p>
       <div class="tabs" role="tablist" id="add-tabs"></div>
       <div role="tabpanel" id="add-panel">
-        <p>1. Download <code id="add-file"></code> from the
-          <a href="https://github.com/thorsten-klein/corefarm/releases" target="_blank" rel="noopener">releases page</a>.</p>
+        <p><span id="add-get"></span> <a id="add-link" href="/" target="_blank" rel="noopener">archive</a></p>
         <p id="add-run"></p>
         <div class="copy"><pre id="add-commands"></pre><button data-copy="add-commands">Copy</button></div>
       </div>
-      <p class="muted">The other machines must reach its TCP port 7700.</p>
+      <p class="muted">Other machines must reach TCP port 7700 of the new machine.</p>
       <p><output id="add-status"></output></p>
       <details id="add-developer">
         <summary>Add a developer machine, which sends jobs</summary>
@@ -432,16 +432,23 @@ function renderTiles(st) {
 
 // --- "Add cores" dialog -----------------------------------------------------
 
-const linuxCommands = (target) => (g) => [
-  `tar xzf corefarm-*-${target}.tar.gz`,
-  `cd corefarm-*-${target}/`,
-  `sudo ./setup.sh --yes --no-coordinator --helper --join ${g.code ?? g.address + " --no-tls"}`,
-];
-const windowsCommands = (target) => (g) => [
-  `Expand-Archive corefarm-*-${target}.zip .`,
-  `cd corefarm-*-${target}`,
-  String.raw`.\setup.cmd -Yes -NoCoordinator -Helper -Join ${g.code ?? g.address + " -NoTls"}`,
-];
+// `get`: the download commands, if the new machine can reach this web UI.
+const linuxCommands = (g, file, url, sha256) => {
+  const name = file.replace(".tar.gz", "");
+  const get = url ? [`(curl -fO ${url} || wget -nv -O ${file} ${url}) &&`, `echo "${sha256}  ${file}" | sha256sum -c &&`] : [];
+  return [...get, `tar xzf ${file} &&`,
+    `sudo ./${name}/setup.sh --yes --no-coordinator --helper --join ${g.code ?? g.address + " --no-tls"}`];
+};
+const windowsCommands = (g, file, url, sha256) => {
+  const name = file.replace(".zip", "");
+  const get = url ? [
+    `  [Net.ServicePointManager]::SecurityProtocol = "Tls12"`,
+    `  Invoke-WebRequest ${url} -OutFile ${file} -UseBasicParsing`,
+    `  if ((Get-FileHash ${file}).Hash -ne "${sha256}") { throw "wrong checksum" }`] : [];
+  return ["& {", `  $ErrorActionPreference = "Stop"; $ProgressPreference = "SilentlyContinue"`, ...get,
+    `  Expand-Archive ${file} . -Force`,
+    `  ./${name}/setup.cmd -Yes -NoCoordinator -Helper -Join ${g.code ?? g.address + " -NoTls"}`, "}"];
+};
 const SYSTEMS = [
   { name: "Linux x86-64", target: "x86_64-unknown-linux-musl", ext: "tar.gz", shell: "in a terminal", commands: linuxCommands },
   { name: "Linux ARM64", target: "aarch64-unknown-linux-musl", ext: "tar.gz", shell: "in a terminal", commands: linuxCommands },
@@ -451,6 +458,12 @@ let hasLogin = false;
 let addGuide = null; // answer of /api/join-code
 let addKnown = new Set(); // helpers online when the dialog was opened
 
+/** Where new machines reach this web UI; null if only this machine does. */
+function webAddress() {
+  const local = ["localhost", "127.0.0.1", "[::1]"].includes(location.hostname);
+  return local ? addGuide.ui : location.origin;
+}
+
 function selectSystem(index) {
   const s = SYSTEMS[index];
   [...$("add-tabs").children].forEach((tab, i) => {
@@ -458,9 +471,22 @@ function selectSystem(index) {
     tab.tabIndex = i === index ? 0 : -1;
   });
   $("add-panel").setAttribute("aria-labelledby", `add-tab-${index}`);
-  $("add-file").textContent = `corefarm-…-${s.target}.${s.ext}`;
-  $("add-run").textContent = `2. Run this ${s.shell}, in the download directory:`;
-  $("add-commands").textContent = s.commands(s.target)(addGuide).join("\n");
+  const archive = addGuide.downloads[s.target];
+  const url = archive && webAddress() ? `${webAddress()}/download/${archive.file}` : null;
+  const file = archive?.file ?? `corefarm-VERSION-${s.target}.${s.ext}`;
+  const link = $("add-link");
+  if (archive) {
+    $("add-get").textContent = url ? "Archive:" : "1. Download this file and copy it to the new machine:";
+    link.textContent = file;
+    link.href = `/download/${file}`;
+  } else {
+    $("add-get").textContent = `1. The coordinator has no package for this system. Run its setup from the archive with all` +
+      ` systems, or put the package into ${addGuide.download_dir}. You find both on the`;
+    link.textContent = "releases page";
+    link.href = "https://github.com/thorsten-klein/corefarm/releases";
+  }
+  $("add-run").textContent = `${url ? "Run" : "2. Run"} this on the new machine, ${s.shell}:`;
+  $("add-commands").textContent = s.commands(addGuide, file, url, archive?.sha256).join("\n");
 }
 
 function renderAddStatus() {

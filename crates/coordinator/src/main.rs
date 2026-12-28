@@ -12,6 +12,7 @@
 mod api;
 mod auth;
 mod autoscale;
+mod download;
 mod fairshare;
 mod history;
 mod http;
@@ -157,6 +158,8 @@ pub struct Coordinator {
     address: String,
     /// The UI only listens on loopback.
     ui_local: bool,
+    /// Address of the UI for other machines, if they can reach it.
+    ui_url: Option<String>,
     /// `None`: no login.
     users: Option<RwLock<Users>>,
     /// Where `users` come from; the web UI changes passwords there.
@@ -197,6 +200,7 @@ impl Coordinator {
             tls: None,
             address: String::new(),
             ui_local: false,
+            ui_url: None,
             users: users.map(RwLock::new),
             users_file: PathBuf::new(),
             sessions: Sessions::default(),
@@ -542,6 +546,8 @@ fn run(args: Vec<String>) -> Result<()> {
     coord.users_file = cfg.users.clone().unwrap_or_default();
     coord.address = cfg.advertise.clone().unwrap_or_else(|| default_address(listen_addr));
     coord.ui_local = ui_addr.ip().is_loopback();
+    let host = coord.address.rsplit_once(':').map_or(coord.address.as_str(), |(host, _)| host);
+    coord.ui_url = (!coord.ui_local).then(|| format!("http://{host}:{}", ui_addr.port()));
     let coord = Arc::new(coord);
     eprintln!(
         "[coordinator] listening on {listen_addr} (tls: {}), web UI on http://{ui_addr}/ (state: {}, login: {})",
