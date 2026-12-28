@@ -14,6 +14,7 @@
 
 mod denials;
 mod exports;
+mod own;
 mod sched;
 mod status;
 mod toolchain;
@@ -337,6 +338,8 @@ impl Daemon {
             eprintln!("[corefarmd] connected to coordinator {addr} (standby; {} unreachable)", link.addrs[0]);
         }
         *logged = false;
+        // Without local slots, the own helper is the only one that uses this machine.
+        let mut own = (link.local_slots > 0).then(|| own::OwnHelper::new(host_name()));
         let since = Instant::now();
         loop {
             if idx > 0 && since.elapsed() >= RECHECK_PRIMARY {
@@ -345,7 +348,10 @@ impl Daemon {
             let reports = self.reports.as_ref().map(|r| std::mem::take(&mut *r.lock().unwrap())).unwrap_or_default();
             write_frame(&mut c, &CoordRequest::DaemonReport { reports, demand: self.sched.demand() })?;
             match read_frame(&mut c)? {
-                CoordReply::Helpers { helpers, max_remote } => {
+                CoordReply::Helpers { mut helpers, max_remote } => {
+                    for line in own.iter_mut().flat_map(|o| o.remove(&mut helpers)) {
+                        eprintln!("[corefarmd] {line}");
+                    }
                     for line in self.sched.sync_coordinator(&helpers, max_remote) {
                         eprintln!("[corefarmd] {line}");
                     }
@@ -1162,14 +1168,17 @@ fn startup_summary(cfg: &Config) -> String {
 /// How this initiator shows up in the coordinator: `user@host`.
 fn initiator_name() -> String {
     let user = std::env::var("USER").or_else(|_| std::env::var("USERNAME")).unwrap_or_else(|_| "user".into());
-    let host = std::env::var("HOSTNAME")
+    format!("{user}@{}", host_name())
+}
+
+fn host_name() -> String {
+    std::env::var("HOSTNAME")
         .ok()
         .or_else(|| first_line("/proc/sys/kernel/hostname"))
         .or_else(|| first_line("/etc/hostname"))
         .or_else(|| std::env::var("COMPUTERNAME").ok())
         .filter(|h| !h.is_empty())
-        .unwrap_or_else(|| "localhost".into());
-    format!("{user}@{host}")
+        .unwrap_or_else(|| "localhost".into())
 }
 
 /// First line of a file that is neither empty nor a `#` comment.
