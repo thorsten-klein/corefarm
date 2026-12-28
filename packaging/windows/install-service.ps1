@@ -73,10 +73,25 @@ if ($Uninstall) {
 
 # Binaries. Stop running services first: Windows locks running executables.
 foreach ($s in $services) {
-    if ((Get-Service -Name $s -ErrorAction SilentlyContinue).Status -eq 'Running') { Stop-Service -Name $s }
+    if ((Get-Service -Name $s -ErrorAction SilentlyContinue).Status -eq 'Running') {
+        Stop-Service -Name $s
+        # The program ends a moment after the service reports "stopped".
+        Wait-Process -Name $s -Timeout 30 -ErrorAction SilentlyContinue
+    }
 }
 New-Item -ItemType Directory -Force -Path $InstallDir | Out-Null
-Copy-Item -Force -Path (Join-Path $PSScriptRoot '*.exe') -Destination $InstallDir
+foreach ($exe in Get-ChildItem -Path (Join-Path $PSScriptRoot '*.exe')) {
+    $target = Join-Path $InstallDir $exe.Name
+    # A running program (corefarmd, the other service) can't be overwritten, but
+    # renamed. It goes on with the old file until its next start.
+    if (Test-Path $target) {
+        $old = "$target.$([Guid]::NewGuid().ToString('N')).old"
+        Move-Item -Path $target -Destination $old
+    }
+    Copy-Item -Path $exe.FullName -Destination $target
+}
+# Old files that are still in use stay until the next run.
+Get-ChildItem -Path (Join-Path $InstallDir '*.exe.*.old') | Remove-Item -Force -ErrorAction SilentlyContinue
 $machinePath = [Environment]::GetEnvironmentVariable('Path', 'Machine')
 if (($machinePath -split ';') -notcontains $InstallDir) {
     [Environment]::SetEnvironmentVariable('Path', "$machinePath;$InstallDir", 'Machine')
