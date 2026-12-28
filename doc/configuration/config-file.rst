@@ -373,6 +373,9 @@ Reference
    * - ``ui``
      - string
      - :option:`corefarm-coordinator --ui`
+   * - ``advertise``
+     - string
+     - :option:`corefarm-coordinator --advertise`
    * - ``tls``
      - path
      - :option:`corefarm-coordinator --tls`

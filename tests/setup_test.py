@@ -123,6 +123,12 @@ def main():
     code = expect(run(admin + [corefarm, "certs", "invite", "--helper-machine"], out)).strip()
     expect(run(redeem + [code, "--role", "helper", "--out", "later"], out))
 
+    request = urllib.request.Request("http://127.0.0.1:7680/api/join-code", b"{}", {"X-Corefarm": "1"})
+    with urllib.request.urlopen(request, timeout=10) as r:
+        code = json.load(r)["code"]
+    assert code.split("/")[0] == helper_code.split("/")[0], "the web UI must use the same address"
+    expect(run(redeem + [code, "--role", "helper", "--out", "from-ui"], out))
+
     print("=== run again, as an upgrade")
     config = (data / "config.toml").read_text()
     expect(run(script + yes, out))

@@ -151,7 +151,11 @@ How it is protected:
 * The coordinator stores only a hash of the secret. An unused developer code
   keeps that developer's private key there until the code is used or expires.
 * The coordinator never needs ``ca.key``. Only an administrator can create
-  codes.
+  developer codes.
+* *Add cores* in the web UI creates helper codes. With a login, this needs the
+  ``admin`` role. Without a login, it only works over ``127.0.0.1``. Then every
+  user of the coordinator's machine can do it. Use
+  :option:`--users <corefarm-coordinator --users>` if you don't trust them all.
 * It uses the normal port (7690). All other connections still need a
   certificate.
 

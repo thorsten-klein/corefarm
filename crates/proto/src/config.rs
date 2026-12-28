@@ -205,6 +205,9 @@ pub struct CacheConfig {
 pub struct CoordinatorConfig {
     pub listen: Option<String>,
     pub ui: Option<String>,
+    /// `HOST:PORT` other machines use for this coordinator; goes into join
+    /// codes made in the web UI.
+    pub advertise: Option<String>,
     pub tls: Option<PathBuf>,
     /// Revocation list (default: `revoked.txt` in the `tls` directory).
     pub revoked: Option<PathBuf>,

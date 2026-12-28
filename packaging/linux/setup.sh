@@ -128,26 +128,10 @@ ok_host() {
 }
 # The coordinator's address, or a join code: HOST:PORT/SECRET-PIN.
 ok_join() {
-    case $1 in
-        */*)
-            digits=${1##*/}
-            case $digits in
-                *[!0-9a-f-]*) digits= ;;
-                *) ;;
-            esac
-            if [ "${#digits}" -ne 65 ]; then
-                echo "the join code is not complete"
-                return 1
-            fi
-            ;;
-        *) ;;
-    esac
-    case ${1%/*} in
-        *[!A-Za-z0-9.:_-]* | :* | *: | *:*[!0-9]*) ;;
-        *:*) return 0 ;;
-        *) ;;
-    esac
-    echo "must be a join code, or HOST:PORT like buildbox1:7690"
+    if printf '%s\n' "$1" | grep -Eqx '[A-Za-z0-9._:-]+:[0-9]+(/[0-9a-f]{32}-[0-9a-f]{32})?'; then
+        return 0
+    fi
+    echo "must be a complete join code, or HOST:PORT like buildbox1:7690"
     return 1
 }
 ok_slots() {
@@ -421,6 +405,7 @@ if [ "$coordinator" = yes ] && ! has_section coordinator; then
         echo "[coordinator]"
         echo 'listen = "0.0.0.0:7690"'
         echo 'ui = "127.0.0.1:7680"   # no login: keep on loopback, tunnel with ssh -L'
+        [ -z "$address" ] || echo "advertise = \"$address:7690\""
         tls_line
     } >>"$config"
 fi

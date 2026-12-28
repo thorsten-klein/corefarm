@@ -58,6 +58,12 @@ Options
    tunnel, put it behind a reverse proxy with authentication, or use
    :option:`--users`. See :ref:`coordinator-security`.
 
+.. option:: --advertise HOST:PORT
+
+   Address of this coordinator for other machines. It goes into the
+   :ref:`join codes <join-codes>` made in the web UI. Default: this machine's
+   IP address and the port of :option:`--listen`.
+
 .. option:: --users FILE
 
    Require a login for the UI and the API. ``FILE`` lists users and API
@@ -588,6 +594,9 @@ path, helper, initiator or build) or ``405`` (wrong method).
      - Change an initiator's pool or priority
    * - ``POST /api/settings``
      - Change the farm settings
+   * - ``POST /api/join-code``
+     - Create a :ref:`join code <join-codes>` for helpers. Without a login,
+       only over ``127.0.0.1``
    * - ``POST /api/login``, ``POST /api/logout``
      - Sign in (``{"user": ..., "password": ...}``, sets the session
        cookie) and out

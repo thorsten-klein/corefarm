@@ -269,7 +269,13 @@ def test_join_codes(farm, bin_dir, tmp_path):
     certs("init", ca)
     c = Coordinator(bin_dir, tmp_path / "coord", tls=ca)
     try:
-        assert c.state()["guide"]["tls"]
+        # The web UI makes codes for helpers, but not for foreign web pages.
+        status, answer = c.api("/api/join-code", {})
+        assert status == 200
+        assert answer["code"].startswith(c.addr + "/")
+        certs("join", answer["code"], "--role", "helper", "--out", tmp_path / "from-ui")
+        assert c.api("/api/join-code", {}, headers={"Host": "evil.example"})[0] == 403
+        assert c.api("/api/join-code", {}, header=False)[0] == 403
         where = ["--ca", ca, "--coordinator", c.addr, "--join-dir", tmp_path / "coord" / "join"]
         code = certs("invite", "--helper-machine", *where)
         certs("join", code, "--role", "helper", "--out", tmp_path / "helper")

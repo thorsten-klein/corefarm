@@ -1,7 +1,8 @@
 //! Join codes: a new machine gets its certificate from the coordinator.
 //!
 //! An admin creates an *invite* on the coordinator's machine
-//! (`corefarm certs invite`) and hands out its code:
+//! (`corefarm certs invite`), or in the web UI for helpers, and hands out its
+//! code:
 //!
 //! ```text
 //! coord.example.com:7690/SECRET-PIN
@@ -261,10 +262,11 @@ pub fn serve<S: Read + Write>(conn: &mut S, dir: &Path, tls: &TlsFiles) -> Resul
         return refuse(conn, "this join code is being used right now");
     }
     let delivered = answer(conn, true, &bincode::serialize(&invite.files)?)
-        .and_then(|()| conn.read_exact(&mut [0u8; 1]).context("no confirmation"));
+        .and_then(|()| conn.read_exact(&mut [0u8; 1]).context("no confirmation"))
+        .with_context(|| format!("join of {}", invite.name));
     if let Err(e) = delivered {
         let _ = fs::rename(&taken, &path);
-        return Err(e.context(format!("join of {}", invite.name)));
+        return Err(e);
     }
     fs::remove_file(&taken).with_context(|| format!("delete {}", taken.display()))?;
     Ok(invite.name)

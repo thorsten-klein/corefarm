@@ -19,7 +19,7 @@ mod state;
 mod update;
 
 use std::io::BufRead;
-use std::net::{SocketAddr, TcpListener, TcpStream};
+use std::net::{IpAddr, Ipv4Addr, SocketAddr, TcpListener, TcpStream, UdpSocket};
 use std::path::{Path, PathBuf};
 use std::process::exit;
 use std::sync::{Arc, Mutex};
@@ -43,6 +43,8 @@ usage: corefarm-coordinator [OPTIONS]
   --listen ADDR      address for helpers and initiators (default: 0.0.0.0:7690)
   --ui ADDR          web UI and JSON API (default: 127.0.0.1:7680); without --users it has no
                      login, so keep it on loopback or behind a reverse proxy with authentication
+  --advertise H:P    address of this coordinator for other machines; goes into join codes made
+                     in the web UI (default: this machine's IP address and the --listen port)
   --users FILE       require a login for the UI and API; users and API tokens are in FILE
   --tls DIR          require mutual TLS on --listen; uses DIR/ca.pem, DIR/helper.pem, DIR/helper.key
   --revoked FILE     refuse certificates listed in FILE (default: DIR/revoked.txt from --tls;
@@ -65,6 +67,7 @@ const HOUSEKEEPING: Duration = Duration::from_secs(5);
 struct Config {
     listen: String,
     ui: String,
+    advertise: Option<String>,
     tls: Option<PathBuf>,
     revoked: Option<PathBuf>,
     state: PathBuf,
@@ -97,6 +100,7 @@ fn parse_args(args: Vec<String>) -> Result<Config> {
     let mut cfg = Config {
         listen: file.listen.unwrap_or_else(|| "0.0.0.0:7690".into()),
         ui: file.ui.unwrap_or_else(|| "127.0.0.1:7680".into()),
+        advertise: file.advertise,
         tls: file.tls,
         revoked: file.revoked,
         state: file.state.unwrap_or_else(default_state_file),
@@ -118,6 +122,7 @@ fn parse_args(args: Vec<String>) -> Result<Config> {
         match a.as_str() {
             "--listen" => cfg.listen = value()?,
             "--ui" => cfg.ui = value()?,
+            "--advertise" => cfg.advertise = Some(value()?),
             "--tls" => cfg.tls = Some(value()?.into()),
             "--revoked" => cfg.revoked = Some(value()?.into()),
             "--state" => cfg.state = value()?.into(),
@@ -146,6 +151,10 @@ pub struct Coordinator {
     state: Mutex<State>,
     state_file: PathBuf,
     tls: Option<Tls>,
+    /// `HOST:PORT` other machines use for this coordinator.
+    address: String,
+    /// The UI only listens on loopback.
+    ui_local: bool,
     /// `None`: no login.
     users: Option<Users>,
     sessions: Sessions,
@@ -182,6 +191,8 @@ impl Coordinator {
             state: Mutex::new(state),
             state_file,
             tls: None,
+            address: String::new(),
+            ui_local: false,
             users,
             sessions: Sessions::default(),
             autoscaler: Mutex::new(Autoscaler::new(scale)),
@@ -402,6 +413,18 @@ fn gen_token_cmd(name: Option<String>, role: Option<String>) -> Result<()> {
     Ok(())
 }
 
+/// The address other machines most likely reach `listen` at.
+fn default_address(listen: SocketAddr) -> String {
+    if !listen.ip().is_unspecified() {
+        return listen.to_string();
+    }
+    // Connecting a UDP socket sends nothing; it only picks the outgoing address.
+    let ip = UdpSocket::bind("0.0.0.0:0")
+        .and_then(|s| s.connect("192.0.2.1:9").and_then(|()| s.local_addr()))
+        .map_or(IpAddr::V4(Ipv4Addr::LOCALHOST), |a| a.ip());
+    SocketAddr::new(ip, listen.port()).to_string()
+}
+
 fn warn_exposed(coord: &Coordinator, listen_addr: SocketAddr, ui_addr: SocketAddr) {
     if !listen_addr.ip().is_loopback() && coord.tls.is_none() {
         eprintln!(
@@ -483,11 +506,13 @@ fn run(args: Vec<String>) -> Result<()> {
             files,
         });
     }
-    let coord = Arc::new(coord);
 
     let listener = TcpListener::bind(&cfg.listen).with_context(|| format!("bind {}", cfg.listen))?;
     let ui = TcpListener::bind(&cfg.ui).with_context(|| format!("bind {}", cfg.ui))?;
     let (listen_addr, ui_addr) = (listener.local_addr()?, ui.local_addr()?);
+    coord.address = cfg.advertise.clone().unwrap_or_else(|| default_address(listen_addr));
+    coord.ui_local = ui_addr.ip().is_loopback();
+    let coord = Arc::new(coord);
     eprintln!(
         "[coordinator] listening on {listen_addr} (tls: {}), web UI on http://{ui_addr}/ (state: {}, login: {})",
         if coord.tls.is_some() { "yes" } else { "no" },

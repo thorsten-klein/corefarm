@@ -171,7 +171,8 @@ On the coordinator it also prints :ref:`join codes <join-codes>`:
   there and paste the code. It brings the address and the certificates.
 * one for a developer: ``corefarm init --join CODE``.
 
-The same steps are in the coordinator's web UI, under *Add a machine*.
+The coordinator's web UI does the same: *Add cores* creates a join code and
+shows the commands for each system, ready to copy.
 
 The key of the farm CA stays in the ``ca`` directory, readable by
 administrators only. Make a backup of it.

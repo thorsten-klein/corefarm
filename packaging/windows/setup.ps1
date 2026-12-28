@@ -334,7 +334,9 @@ if ($User) { $userCode = New-JoinCode @('--name', $User) }
 $tlsLine = @()
 if ($certs -ne 'none') { $tlsLine = @("tls = '$tlsDir'") }
 if ($isCoordinator) {
-    Add-Settings 'coordinator' (@('listen = "0.0.0.0:7690"', 'ui = "127.0.0.1:7680"', "state = '$data\coordinator.json'") + $tlsLine)
+    $settings = @('listen = "0.0.0.0:7690"', 'ui = "127.0.0.1:7680"', "state = '$data\coordinator.json'")
+    if ($Address) { $settings += "advertise = `"${Address}:7690`"" }
+    Add-Settings 'coordinator' ($settings + $tlsLine)
 }
 if ($askHelper) {
     $settings = @('listen = "0.0.0.0:7700"', "slots = $Slots", "coordinator = `"$Join`"", "workdir = '$data\helper'")
