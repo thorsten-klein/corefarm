@@ -58,6 +58,12 @@ Options
    tunnel, put it behind a reverse proxy with authentication, or use
    :option:`--users`. See :ref:`coordinator-security`.
 
+.. option:: --advertise HOST:PORT
+
+   Address of this coordinator for other machines. It goes into the
+   :ref:`join codes <join-codes>` made in the web UI. Default: this machine's
+   IP address and the port of :option:`--listen`.
+
 .. option:: --users FILE
 
    Require a login for the UI and the API. ``FILE`` lists users and API
@@ -458,7 +464,14 @@ it, the UI and the API require a login. The users file is TOML:
   Requests with a token don't need the ``X-Corefarm`` header.
 * Unauthenticated API requests get ``401``; a viewer's ``POST`` gets
   ``403``.
-* The file is read at startup; restart the coordinator after changing it.
+* Everybody can change their own password in the web UI, if the coordinator
+  may write the file and its directory. New passwords need at least 8
+  characters. Other sessions of that user end.
+* ``corefarm-coordinator set-password FILE [USER]`` sets a password from
+  stdin. It adds the user as an admin if it is missing (default: ``admin``).
+* An admin's password can also :ref:`add helpers <join-password>`.
+* The file is read at startup; restart the coordinator after changing it by
+  hand.
 
 .. _audit-log:
 
@@ -588,6 +601,11 @@ path, helper, initiator or build) or ``405`` (wrong method).
      - Change an initiator's pool or priority
    * - ``POST /api/settings``
      - Change the farm settings
+   * - ``POST /api/join-code``
+     - Create a :ref:`join code <join-codes>` for helpers. Without a login,
+       only over ``127.0.0.1``
+   * - ``POST /api/password``
+     - Change your own password (``{"old": ..., "new": ...}``)
    * - ``POST /api/login``, ``POST /api/logout``
      - Sign in (``{"user": ..., "password": ...}``, sets the session
        cookie) and out

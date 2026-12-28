@@ -158,6 +158,10 @@ Each archive contains all four binaries. Put them on your `PATH`.
 `corefarm-coordinator` is only needed on one machine, and only if you use a
 coordinator. On macOS, build from source.
 
+To set up a coordinator or helper, run `./setup.sh` (Linux) or
+`setup.cmd` (Windows) from the unpacked archive. It asks for what it needs,
+creates the certificates and starts the services.
+
 Releases also contain `.deb` and `.rpm` packages for both Linux
 architectures (binaries, systemd units, example `/etc/corefarm/config.toml`;
 no service is started), an `install.sh` that downloads and verifies the

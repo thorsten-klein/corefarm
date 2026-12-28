@@ -316,6 +316,10 @@ logs one line per request on stderr.
    corefarm certs issue --ca DIR --role initiator|helper --name NAME [--out DIR] [--days N] [--san HOST]...
    corefarm certs bundle --ca DIR --name NAME [-o OUT] [--coordinator HOST:PORT]... [--helper HOST:PORT[=SLOTS]]...
                          [--cache URL] [--days N]
+   corefarm certs invite --helper-machine | --name NAME [--ca DIR] [--coordinator HOST:PORT]
+                         [--join-dir DIR] [--hours N] [--cache URL] [--days N]
+   corefarm certs join CODE --role initiator|helper --out DIR
+   corefarm certs join HOST:PORT --password-file FILE [--name USER] --out DIR
    corefarm certs list DIR
    corefarm certs revoke --ca DIR NAME|FINGERPRINT
    corefarm certs show FILE
@@ -334,6 +338,13 @@ lifecycle.
 ``bundle``
    Issues an initiator certificate and packs it with ``ca.pem`` and a
    ``config.toml`` into a :ref:`join bundle <join-bundle>`.
+``invite``
+   Prints a :ref:`join code <join-codes>`. Run it on the coordinator's machine.
+``join``
+   Gets the files for a join code from the coordinator into ``--out``. The
+   setup script and ``corefarm init --join CODE`` do this for you. With
+   ``--password-file``, a helper :ref:`joins with the password <join-password>`
+   of an admin. ``-`` reads it from stdin.
 ``list``
    Lists the certificates the CA issued: name, role, expiry, fingerprint,
    status.

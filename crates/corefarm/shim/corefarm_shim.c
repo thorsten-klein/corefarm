@@ -19,9 +19,12 @@
  *
  * Covers execve, execv, execvp, execvpe, posix_spawn and posix_spawnp.
  * Statically linked build tools and direct syscalls are not intercepted.
+ *
+ * build.rs links this without libc, so it carries no glibc symbol versions and
+ * loads into processes of any glibc or musl. Use only plain functions that
+ * every libc has; no <ctype.h>, whose macros need glibc internals.
  */
 #define _GNU_SOURCE
-#include <ctype.h>
 #include <dlfcn.h>
 #include <errno.h>
 #include <spawn.h>
@@ -36,12 +39,20 @@ static const char *stub_path(void) {
     return (s && *s) ? s : NULL;
 }
 
+static int is_digit(char c) {
+    return c >= '0' && c <= '9';
+}
+
+static char to_lower(char c) {
+    return (c >= 'A' && c <= 'Z') ? (char)(c - 'A' + 'a') : c;
+}
+
 /* Whether s[0..n) is a version suffix: digits and dots only. */
 static int is_version(const char *s, size_t n) {
     if (n == 0)
         return 0;
     for (size_t i = 0; i < n; i++)
-        if (!isdigit((unsigned char)s[i]) && s[i] != '.')
+        if (!is_digit(s[i]) && s[i] != '.')
             return 0;
     return 1;
 }
@@ -54,7 +65,7 @@ static int is_compiler_name(const char *base) {
     if (n == 0 || n >= sizeof low)
         return 0;
     for (size_t i = 0; i <= n; i++)
-        low[i] = (char)tolower((unsigned char)base[i]);
+        low[i] = to_lower(base[i]);
     const char *dash = strrchr(low, '-');
     if (dash && is_version(dash + 1, strlen(dash + 1)))
         n = (size_t)(dash - low);

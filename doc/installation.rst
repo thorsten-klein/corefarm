@@ -46,8 +46,9 @@ contains:
        ``corefarm-<version>-docs.pdf`` (this documentation as PDF)
 
 Each archive and package contains all four binaries. The Linux binaries are
-static, so the same files work on every distribution. There are no macOS
-builds for now; on macOS, build :ref:`from source <from-source>`.
+static, so the same files work on every distribution, with glibc (tested from
+2.27) or musl. There are no macOS builds for now; on macOS, build
+:ref:`from source <from-source>`.
 
 Builds of the ``develop`` branch, including the packages, are attached to
 each run of the *Build* workflow on GitHub Actions.
@@ -132,6 +133,77 @@ Unpack and put the binaries on your ``PATH``:
 The Linux archives also contain the systemd units (``systemd/``) and the
 example config file (``config.toml.example``).
 
+.. _setup-script:
+
+Setup script (Linux, Windows)
+^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
+
+The Linux and Windows archives have a setup script. Unpack the archive anywhere and run it:
+
+.. code-block:: console
+
+   $ ./setup.sh          # Linux
+
+.. code-block:: doscon
+
+   > setup.cmd
+
+It asks for what it needs, creates the certificates, starts the services and
+checks that they work.
+
+.. list-table::
+   :header-rows: 1
+
+   * - System
+     - Directory
+     - Services
+   * - Linux
+     - ``/opt/corefarm``
+     - systemd
+   * - Windows
+     - ``C:\Program Files\corefarm`` (programs, CA),
+       ``C:\ProgramData\corefarm`` (settings, state, logs)
+     - Windows services
+
+On the coordinator it asks for a **web UI password**. This is optional:
+
+* With a password, the whole network can open the web UI at
+  ``http://HOST:7680/``. The user is ``admin``. You can change the password in
+  the web UI. New helpers can also :ref:`join with it <join-password>`.
+* Without one, only the coordinator's own machine can open the web UI, for
+  example through an SSH tunnel.
+
+Forgot it? Put a new one in a file and run
+``sudo ./setup.sh --yes --password-file FILE``.
+
+On the coordinator it also prints :ref:`join codes <join-codes>`:
+
+* one for further helper machines, Linux or Windows. Run the setup script
+  there and paste the code. It brings the address and the certificates.
+* one for a developer: ``corefarm init --join CODE``.
+
+The coordinator's web UI does the same: *Add cores* creates a join code and
+shows the commands for each system, ready to copy.
+
+The key of the farm CA stays in the ``ca`` directory, readable by
+administrators only. Make a backup of it.
+
+Every answer is also an option, for example for scripts:
+
+.. code-block:: console
+
+   $ sudo ./setup.sh --yes --coordinator --helper --slots 12 --user alice
+   $ sudo ./setup.sh --yes --helper --join CODE
+   $ sudo ./setup.sh --yes --helper --join HOST:7690 --password-file FILE
+
+.. code-block:: doscon
+
+   > setup.cmd -Yes -Helper -Join CODE
+
+Run the script from a newer archive to upgrade: config, certificates and
+state are kept. ``--uninstall`` (``-Uninstall``) removes the services. All
+options: ``./setup.sh --help`` or ``powershell Get-Help .\setup.ps1 -Detailed``.
+
 .. _windows-service-install:
 
 Windows
@@ -140,8 +212,9 @@ Windows
 Unpack the zip archive. For initiators, put the directory on your ``PATH``
 and start ``corefarmd`` at logon (see :doc:`configuration/services`).
 
-On helper machines, and for a coordinator, run ``install-service.ps1`` from
-the archive in an elevated PowerShell:
+For services, the easiest way is the :ref:`setup script <setup-script>`. It
+uses ``install-service.ps1``, which you can also run alone, in an elevated
+PowerShell. It asks nothing and creates no certificates:
 
 .. code-block:: doscon
 

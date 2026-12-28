@@ -14,6 +14,7 @@ use std::process::{Command, Stdio};
 
 use anyhow::{Context, Result, bail};
 use corefarm_proto::config::Config;
+use corefarm_proto::join::Code;
 
 const USAGE: &str = "\
 usage: corefarm init [OPTIONS]
@@ -24,8 +25,9 @@ values when run in a terminal.
 
   --coordinator HOST:PORT  get helpers from a coordinator (repeatable: standbys)
   --helper HOST:PORT[=N]   a helper and its slots (repeatable)
-  --join BUNDLE            farm bundle from the admin: directory, .tar, .tar.gz, .tgz or .zip with
-                           ca.pem, initiator.pem, initiator.key and an optional config.toml
+  --join CODE|BUNDLE       join code from the admin (`corefarm certs invite`), or a farm bundle:
+                           directory, .tar, .tar.gz, .tgz or .zip with ca.pem, initiator.pem,
+                           initiator.key and an optional config.toml
   --tls DIR                use the TLS files in DIR (ca.pem, initiator.pem, initiator.key)
   --export DIR             let sandboxed jobs read DIR (SDKs, toolchains, sibling repos; repeatable)
   --cache                  turn the local result cache on
@@ -111,7 +113,16 @@ fn run(mut o: Opts) -> Result<i32> {
     let dir = target.parent().map(Path::to_path_buf).unwrap_or_default();
     let mut snippet = Config::default();
     if let Some(bundle) = o.join.clone() {
-        let (tls, cfg) = join(&bundle, &dir.join("tls"), o.print)?;
+        let code = bundle.to_str().and_then(Code::parse);
+        if code.is_some() && target.exists() && !o.force && !o.print {
+            // Before the code is used up.
+            bail!("{} exists; use --force to replace it (the old file is kept as .bak)", target.display());
+        }
+        let (tls, cfg) = match code {
+            Some(_) if o.print => bail!("--print would use up the join code"),
+            Some(code) => join_code(&code, &dir)?,
+            None => join(&bundle, &dir.join("tls"), o.print)?,
+        };
         o.tls.get_or_insert(tls);
         snippet = cfg;
     }
@@ -293,6 +304,17 @@ fn join(bundle: &Path, tls_dir: &Path, dry_run: bool) -> Result<(PathBuf, Config
         }
         Ok((tls_dir.to_path_buf(), cfg))
     })();
+    let _ = std::fs::remove_dir_all(&scratch);
+    result
+}
+
+/// Gets the bundle from the coordinator. It is unpacked inside the config
+/// directory, not in a shared temporary one, as it contains a private key.
+fn join_code(code: &Code, config_dir: &Path) -> Result<(PathBuf, Config)> {
+    let scratch = config_dir.join(format!(".join-{}", std::process::id()));
+    let _ = std::fs::remove_dir_all(&scratch);
+    let result = corefarm_proto::join::redeem(code, corefarm_proto::pki::Role::Initiator, &scratch)
+        .and_then(|_| join(&scratch, &config_dir.join("tls"), false));
     let _ = std::fs::remove_dir_all(&scratch);
     result
 }

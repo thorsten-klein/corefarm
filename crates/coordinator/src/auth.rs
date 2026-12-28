@@ -25,6 +25,8 @@ use std::sync::Mutex;
 use std::time::{Duration, Instant};
 
 use anyhow::{Context, Result, bail};
+use corefarm_proto::join::PasswordKey;
+use corefarm_proto::pki;
 use ring::rand::{SecureRandom, SystemRandom};
 use serde::{Deserialize, Serialize};
 
@@ -32,6 +34,8 @@ use serde::{Deserialize, Serialize};
 pub const DEFAULT_ITERATIONS: u32 = 600_000;
 pub const SESSION_TTL: Duration = Duration::from_secs(12 * 3600);
 pub const COOKIE: &str = "cf_session";
+/// For new passwords. They can also add machines, so they should not be short.
+pub const MIN_PASSWORD: usize = 8;
 const SCHEME: &str = "pbkdf2-sha256";
 static PBKDF2: ring::pbkdf2::Algorithm = ring::pbkdf2::PBKDF2_HMAC_SHA256;
 
@@ -77,8 +81,11 @@ pub struct Identity {
 
 impl Users {
     pub fn load(path: &Path) -> Result<Users> {
-        let text = std::fs::read_to_string(path).with_context(|| format!("read {}", path.display()))?;
-        let users: Users = toml::from_str(&text).with_context(|| format!("{}", path.display()))?;
+        Self::parse(path, &std::fs::read_to_string(path).with_context(|| format!("read {}", path.display()))?)
+    }
+
+    fn parse(path: &Path, text: &str) -> Result<Users> {
+        let users: Users = toml::from_str(text).with_context(|| format!("{}", path.display()))?;
         for u in &users.user {
             parse_hash(&u.password).with_context(|| format!("{}: user {}", path.display(), u.name))?;
         }
@@ -86,6 +93,45 @@ impl Users {
             bail!("{}: no [[user]] or [[token]] entries", path.display());
         }
         Ok(users)
+    }
+
+    /// Changes a password in the users file; everything else in it stays as it
+    /// is. With `create`, a missing user (and file) is added, as an admin.
+    /// Returns the new content.
+    pub fn set_password(path: &Path, name: &str, password: &str, create: bool) -> Result<Users> {
+        if password.chars().count() < MIN_PASSWORD {
+            bail!("the password must have at least {MIN_PASSWORD} characters");
+        }
+        let new = !path.exists();
+        let text = if new && create { String::new() } else { std::fs::read_to_string(path)? };
+        let users: Users = toml::from_str(&text).with_context(|| format!("{}", path.display()))?;
+        let hash = hash_password(password, DEFAULT_ITERATIONS);
+        let text = match users.user.iter().find(|u| u.name == name) {
+            // Hashes are salted, so each is there only once.
+            Some(u) if text.matches(&u.password).count() == 1 => text.replace(&u.password, &hash),
+            Some(_) => bail!("{}: can't find the password of {name}", path.display()),
+            None if !create => bail!("{}: no user {name}", path.display()),
+            None if name.is_empty() || !name.chars().all(|c| c.is_ascii_alphanumeric() || "._-".contains(c)) => {
+                bail!("user names use letters, digits, '.', '_' and '-'")
+            }
+            None => format!("{text}\n[[user]]\nname = \"{name}\"\nrole = \"admin\"\npassword = \"{hash}\"\n"),
+        };
+        let users = Self::parse(path, &text)?;
+        // Written next to it and renamed, so the file is never half there.
+        let temp = path.with_extension("toml.new");
+        let _ = std::fs::remove_file(&temp);
+        pki::write_file(&temp, text.trim_start().as_bytes(), true)?;
+        let dir = path.parent().filter(|p| !p.as_os_str().is_empty()).unwrap_or(Path::new("."));
+        pki::give_to_owner_of(if new { dir } else { path }, &temp)?;
+        std::fs::rename(&temp, path).with_context(|| format!("replace {}", path.display()))?;
+        Ok(users)
+    }
+
+    /// The password hash of an admin, to check a join with a password.
+    pub fn join_key(&self, name: &str) -> Option<PasswordKey> {
+        let u = self.user.iter().find(|u| u.name == name && u.role == Role::Admin)?;
+        let (iterations, salt, key) = parse_hash(&u.password).ok()?;
+        Some(PasswordKey { iterations: iterations.get(), salt: salt.to_owned(), key })
     }
 
     pub fn check_password(&self, name: &str, password: &str) -> Option<Identity> {
@@ -179,6 +225,11 @@ impl Sessions {
         Some(Identity { user: s.user.clone(), role: s.role, bearer: false })
     }
 
+    /// Ends all sessions of `user` but the one with this token.
+    pub fn remove_others(&self, user: &str, keep: &str) {
+        self.map.lock().unwrap().retain(|token, s| s.user != user || token == keep);
+    }
+
     pub fn remove(&self, token: &str) {
         self.map.lock().unwrap().remove(token);
     }
@@ -241,6 +292,28 @@ mod tests {
         assert!(Users::load(&path).is_err(), "plain-text passwords are refused");
         std::fs::write(&path, "").unwrap();
         assert!(Users::load(&path).is_err());
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn set_password() {
+        let dir = std::env::temp_dir().join(format!("corefarm-setpw-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let path = dir.join("users.toml");
+        assert!(Users::set_password(&path, "admin", "long enough", false).is_err(), "no file");
+        assert!(Users::set_password(&path, "admin", "short", true).is_err());
+        assert!(Users::set_password(&path, "a\"b", "long enough", true).is_err());
+        Users::set_password(&path, "admin", "long enough", true).unwrap();
+        let text = std::fs::read_to_string(&path).unwrap();
+        assert!(!text.contains("long enough"));
+        std::fs::write(&path, format!("# keep me\n{text}")).unwrap();
+        let u = Users::set_password(&path, "admin", "another one", false).unwrap();
+        for u in [&u, &Users::load(&path).unwrap()] {
+            assert_eq!(u.check_password("admin", "another one").unwrap().role, Role::Admin);
+            assert!(u.check_password("admin", "long enough").is_none());
+        }
+        assert!(std::fs::read_to_string(&path).unwrap().starts_with("# keep me\n"));
+        assert!(u.join_key("admin").is_some() && u.join_key("bob").is_none());
         let _ = std::fs::remove_dir_all(&dir);
     }
 

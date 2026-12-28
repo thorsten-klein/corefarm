@@ -68,8 +68,30 @@
   form.settings { display: flex; flex-wrap: wrap; gap: 16px 24px; padding: 14px 16px; align-items: end; }
   form.settings label { display: grid; gap: 4px; color: var(--muted); font-size: 12px; }
   .muted { color: var(--muted); }
+  dialog { width: min(680px, calc(100vw - 24px)); max-height: calc(100vh - 24px); padding: 0; color: var(--text);
+           background: var(--panel); border: 1px solid var(--line); border-radius: 12px; }
+  dialog::backdrop { background: rgb(0 0 0 / .45); }
+  dialog > div, dialog > form { padding: 14px 18px 18px; }
+  dialog label { display: grid; gap: 4px; margin-bottom: 10px; color: var(--muted); font-size: 12px; }
+  dialog input { padding: 6px 8px; border: 1px solid var(--line); border-radius: 6px; background: var(--bg);
+                 color: var(--text); font: inherit; font-size: 14px; }
+  dialog h2 { display: flex; align-items: center; margin: 0; padding: 12px 18px; font-size: 16px; font-weight: 650;
+              border-bottom: 1px solid var(--line); }
+  dialog h2 button { margin-left: auto; }
+  dialog p { margin: 12px 0 6px; }
+  dialog summary { cursor: pointer; margin-top: 14px; }
+  .copy { display: flex; align-items: start; gap: 8px; padding: 8px; background: var(--bg);
+          border: 1px solid var(--line); border-radius: 8px; }
+  .copy pre { flex: 1; min-width: 0; margin: 0; padding: 4px; font-size: 12px; white-space: pre-wrap;
+              overflow-wrap: anywhere; }
+  .copy button { background: var(--panel); }
+  .tabs { display: flex; flex-wrap: wrap; gap: 4px; margin-top: 16px; border-bottom: 1px solid var(--line); }
+  .tabs button { border: 0; border-bottom: 2px solid transparent; border-radius: 0; background: none; padding: 6px 12px;
+                 color: var(--muted); }
+  .tabs button[aria-selected=true] { color: var(--text); border-bottom-color: var(--accent); font-weight: 600; }
   .empty { padding: 16px; color: var(--muted); }
   .err { color: var(--bad); }
+  .ok-text { color: var(--accent); font-weight: 600; }
   .chart { padding: 12px 16px; }
   .chart svg { display: block; width: 100%; height: auto; }
   .chart text { fill: var(--muted); font-size: 11px; }
@@ -93,6 +115,8 @@
   <h1>core<b>farm</b> coordinator</h1>
   <span class="meta" id="meta">connecting…</span>
   <span class="meta" id="who" hidden></span>
+  <button id="add" class="primary">Add cores</button>
+  <button id="password" hidden>Change password</button>
   <button id="logout" hidden>Sign out</button>
 </header>
 <main>
@@ -186,6 +210,44 @@
     </table></div>
   </section>
 </main>
+<dialog id="add-dialog" aria-labelledby="add-title">
+  <h2><span id="add-title">Add cores</span><button id="add-close">Close</button></h2>
+  <div>
+    <p id="add-error" class="err" hidden></p>
+    <div id="add-body" hidden>
+      <p id="add-code-label"></p>
+      <div class="copy"><pre id="add-code"></pre><button data-copy="add-code">Copy</button></div>
+      <p class="muted" id="add-code-note"></p>
+      <div class="tabs" role="tablist" id="add-tabs"></div>
+      <div role="tabpanel" id="add-panel">
+        <p>1. Download <code id="add-file"></code> from the
+          <a href="https://github.com/thorsten-klein/corefarm/releases" target="_blank" rel="noopener">releases page</a>.</p>
+        <p id="add-run"></p>
+        <div class="copy"><pre id="add-commands"></pre><button data-copy="add-commands">Copy</button></div>
+      </div>
+      <p class="muted">The other machines must reach its TCP port 7700.</p>
+      <p><output id="add-status"></output></p>
+      <details id="add-developer">
+        <summary>Add a developer machine, which sends jobs</summary>
+        <p>1. Create a code for it on the coordinator's machine<span id="add-admin"></span>:</p>
+        <div class="copy"><pre id="add-invite"></pre><button data-copy="add-invite">Copy</button></div>
+        <p>2. On the developer's machine, with that code:</p>
+        <div class="copy"><pre id="add-init">corefarm init --join CODE</pre><button data-copy="add-init">Copy</button></div>
+      </details>
+    </div>
+  </div>
+</dialog>
+<dialog id="password-dialog" aria-labelledby="password-title">
+  <h2><span id="password-title">Change password</span><button id="password-close">Close</button></h2>
+  <form id="password-form">
+    <label>Current password<input name="old" type="password" autocomplete="current-password" required></label>
+    <label>New password (at least 8 characters)
+      <input name="new" type="password" autocomplete="new-password" minlength="8" required></label>
+    <label>New password again<input name="again" type="password" autocomplete="new-password" required></label>
+    <p><button class="primary" type="submit">Change password</button> <output id="password-msg"></output></p>
+    <p class="muted">An admin's password can also add helper machines. Other browsers are signed out.</p>
+  </form>
+</dialog>
 <script type="module">
 const $ = (id) => document.getElementById(id);
 const esc = (s) => String(s ?? "").replace(/[&<>"']/g, (c) =>
@@ -368,8 +430,92 @@ function renderTiles(st) {
   ].map(([v, k]) => `<div class="tile"><div class="v">${esc(v)}</div><div class="k">${k}</div></div>`).join("");
 }
 
+// --- "Add cores" dialog -----------------------------------------------------
+
+const linuxCommands = (target) => (g) => [
+  `tar xzf corefarm-*-${target}.tar.gz`,
+  `cd corefarm-*-${target}/`,
+  `sudo ./setup.sh --yes --no-coordinator --helper --join ${g.code ?? g.address + " --no-tls"}`,
+];
+const windowsCommands = (target) => (g) => [
+  `Expand-Archive corefarm-*-${target}.zip .`,
+  `cd corefarm-*-${target}`,
+  String.raw`.\setup.cmd -Yes -NoCoordinator -Helper -Join ${g.code ?? g.address + " -NoTls"}`,
+];
+const SYSTEMS = [
+  { name: "Linux x86-64", target: "x86_64-unknown-linux-musl", ext: "tar.gz", shell: "in a terminal", commands: linuxCommands },
+  { name: "Linux ARM64", target: "aarch64-unknown-linux-musl", ext: "tar.gz", shell: "in a terminal", commands: linuxCommands },
+  { name: "Windows x86-64", target: "x86_64-pc-windows-msvc", ext: "zip", shell: "in PowerShell", commands: windowsCommands },
+];
+let hasLogin = false;
+let addGuide = null; // answer of /api/join-code
+let addKnown = new Set(); // helpers online when the dialog was opened
+
+function selectSystem(index) {
+  const s = SYSTEMS[index];
+  [...$("add-tabs").children].forEach((tab, i) => {
+    tab.setAttribute("aria-selected", String(i === index));
+    tab.tabIndex = i === index ? 0 : -1;
+  });
+  $("add-panel").setAttribute("aria-labelledby", `add-tab-${index}`);
+  $("add-file").textContent = `corefarm-…-${s.target}.${s.ext}`;
+  $("add-run").textContent = `2. Run this ${s.shell}, in the download directory:`;
+  $("add-commands").textContent = s.commands(s.target)(addGuide).join("\n");
+}
+
+function renderAddStatus() {
+  if (!addGuide || !lastState) return;
+  const joined = lastState.helpers.filter((h) => h.online && !addKnown.has(h.name));
+  $("add-status").className = joined.length ? "ok-text" : "muted";
+  $("add-status").textContent = joined.length
+    ? "Joined: " + joined.map((h) => `${h.name} (${h.slots} slots)`).join(", ")
+    : "Waiting for the new machine…";
+}
+
+async function openAddDialog() {
+  addKnown = new Set((lastState?.helpers ?? []).filter((h) => h.online).map((h) => h.name));
+  addGuide = null;
+  $("add-body").hidden = $("add-error").hidden = true;
+  $("add-dialog").showModal();
+  try {
+    addGuide = await post("/api/join-code", {});
+  } catch (e) {
+    $("add-error").textContent = e.message;
+    $("add-error").hidden = false;
+    return;
+  }
+  const g = addGuide;
+  $("add-code-label").textContent = g.code ? "Join code" : "Address of the coordinator";
+  $("add-code").textContent = g.code ?? g.address;
+  const orPassword = hasLogin ? ` Or give the setup ${g.address} and the password of the user admin.` : "";
+  $("add-code-note").textContent = g.code
+    ? `Works for ${g.hours} hours, on any number of machines. Keep it secret, like a password.${orPassword}`
+    : "This coordinator runs without TLS, so machines need no code.";
+  const program = g.windows ? `& "${g.corefarm}"` : `sudo ${g.corefarm}`;
+  $("add-admin").textContent = g.windows ? ", in PowerShell as administrator" : "";
+  $("add-invite").textContent = `${program} certs invite --name NAME`;
+  $("add-developer").hidden = !g.code;
+  selectSystem(0);
+  renderAddStatus();
+  $("add-body").hidden = false;
+}
+
+async function copyText(button) {
+  const source = $(button.dataset.copy);
+  try {
+    await navigator.clipboard.writeText(source.textContent);
+  } catch {
+    // Without HTTPS, browsers only allow the clipboard API on localhost.
+    getSelection().selectAllChildren(source);
+    if (!document.execCommand("copy")) return; // the text stays selected
+  }
+  button.textContent = "Copied";
+  setTimeout(() => { button.textContent = "Copy"; }, 1500);
+}
+
 function render(st) {
   lastState = st;
+  renderAddStatus();
   renderTiles(st);
   renderHelpers(st.helpers);
   renderInitiators(st.initiators);
@@ -585,6 +731,43 @@ $("settings").addEventListener("submit", async (e) => {
     refreshStats();
   } catch (err) { $("settings-msg").textContent = err.message; }
 });
+$("add-tabs").innerHTML = SYSTEMS.map((s, i) =>
+  `<button role="tab" id="add-tab-${i}" aria-controls="add-panel">${esc(s.name)}</button>`).join("");
+$("add-tabs").addEventListener("click", (e) => {
+  const index = [...$("add-tabs").children].indexOf(e.target);
+  if (index >= 0) selectSystem(index);
+});
+$("add-tabs").addEventListener("keydown", (e) => {
+  const step = { ArrowRight: 1, ArrowLeft: -1 }[e.key];
+  if (!step) return;
+  const tabs = [...$("add-tabs").children];
+  const index = (tabs.indexOf(document.activeElement) + step + tabs.length) % tabs.length;
+  selectSystem(index);
+  tabs[index].focus();
+});
+$("add").addEventListener("click", openAddDialog);
+$("add-close").addEventListener("click", () => $("add-dialog").close());
+$("add-dialog").addEventListener("click", (e) => {
+  if (e.target === $("add-dialog")) $("add-dialog").close(); // the backdrop
+  if (e.target.matches("[data-copy]")) copyText(e.target);
+});
+$("password").addEventListener("click", () => {
+  $("password-form").reset();
+  $("password-msg").textContent = "";
+  $("password-dialog").showModal();
+});
+$("password-close").addEventListener("click", () => $("password-dialog").close());
+$("password-form").addEventListener("submit", async (e) => {
+  e.preventDefault();
+  const f = e.target.elements, msg = $("password-msg");
+  const show = (text, ok) => { msg.textContent = text; msg.className = ok ? "ok-text" : "err"; };
+  if (f.new.value !== f.again.value) { show("The new passwords are not the same.", false); return; }
+  try {
+    await post("/api/password", { old: f.old.value, new: f.new.value });
+    e.target.reset();
+    show("Password changed.", true);
+  } catch (err) { show(err.message, false); }
+});
 $("logout").addEventListener("click", async () => {
   await fetch("/api/logout", { method: "POST", headers: { "X-Corefarm": "1" } });
   location.href = "/login";
@@ -596,7 +779,8 @@ try {
   if (me.login) {
     $("who").textContent = `${me.user} (${me.role})`;
     $("who").hidden = false;
-    $("logout").hidden = false;
+    $("logout").hidden = $("password").hidden = false;
+    hasLogin = true;
   }
 } catch (e) { console.warn(e); }
 await refresh();

@@ -444,6 +444,23 @@ pub fn revoke(ca_dir: &Path, what: &str) -> Result<Vec<CertInfo>> {
     Ok(new.into_iter().map(|c| CertInfo { revoked: true, ..c }).collect())
 }
 
+/// Gives `file` the owner of `like`: root creates files that a service's user
+/// must read and replace.
+#[cfg(unix)]
+pub fn give_to_owner_of(like: &Path, file: &Path) -> Result<()> {
+    use std::os::unix::fs::{MetadataExt, lchown};
+    let (l, f) = (fs::metadata(like)?, fs::symlink_metadata(file)?);
+    if l.uid() != f.uid() {
+        lchown(file, Some(l.uid()), Some(l.gid())).with_context(|| format!("change owner of {}", file.display()))?;
+    }
+    Ok(())
+}
+
+#[cfg(not(unix))]
+pub fn give_to_owner_of(_: &Path, _: &Path) -> Result<()> {
+    Ok(()) // files inherit the directory's access rights
+}
+
 /// Writes a new file; secrets get mode 0600 on Unix. Never overwrites.
 pub fn write_file(path: &Path, data: &[u8], secret: bool) -> Result<()> {
     #[cfg(unix)]

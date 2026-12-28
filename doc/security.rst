@@ -118,10 +118,75 @@ the cache server or coordinator under its real name:
 for ten years). ``corefarm certs show FILE`` prints name, role, expiry, names
 and fingerprint of any certificate.
 
+.. _join-codes:
+
+Join codes
+~~~~~~~~~~
+
+With a coordinator you don't have to copy certificates. A new machine gets
+them from the coordinator, with a *join code*. Create one on the
+coordinator's machine:
+
+.. code-block:: console
+
+   $ sudo /opt/corefarm/corefarm certs invite --helper-machine
+   $ sudo /opt/corefarm/corefarm certs invite --name bob
+
+* A **helper** code works for 24 hours, on any number of machines. Paste it
+  into the :ref:`setup script <setup-script>`.
+* A **developer** code works once, within 24 hours:
+  ``corefarm init --join CODE``.
+
+``--hours N`` changes how long a code is valid. Without the setup script, also
+give ``--ca DIR``, ``--coordinator HOST:PORT`` and ``--join-dir DIR`` the first
+time. ``DIR`` is ``join`` next to the coordinator's
+:option:`--state <corefarm-coordinator --state>` file.
+
+How it is protected:
+
+* The code has a random secret. Without it, the coordinator hands out nothing.
+* The code also has the fingerprint of the farm CA. The new machine checks it
+  before it sends the secret, so nobody in between can pose as the
+  coordinator.
+* The coordinator stores only a hash of the secret. An unused developer code
+  keeps that developer's private key there until the code is used or expires.
+* The coordinator never needs ``ca.key``. Only an administrator can create
+  developer codes.
+* *Add cores* in the web UI creates helper codes. With a login, this needs the
+  ``admin`` role. Without a login, it only works over ``127.0.0.1``. Then every
+  user of the coordinator's machine can do it. Use
+  :option:`--users <corefarm-coordinator --users>` if you don't trust them all.
+* It uses the normal port (7690). All other connections still need a
+  certificate.
+
+A code is a secret like a password: whoever has it can join the farm. Every
+join is in the coordinator's log and in the audit log. To take back a code
+early, delete the files in the ``join`` directory.
+
+.. _join-password:
+
+Joining with the password
+~~~~~~~~~~~~~~~~~~~~~~~~~
+
+If the web UI has a login, an admin's password is enough to add a helper. Give
+the setup script ``HOST:7690`` instead of a code, and then the password. For a
+developer machine you still need a join code.
+
+* The password is never sent. The new machine only proves that it knows it.
+  The coordinator proves the same, so nobody can pose as the coordinator.
+* The proof only works for this one TLS connection. Somebody in between can't
+  pass it on, but could try to guess the password from it. Use a long password.
+* The coordinator checks one password at a time. After a wrong one it waits a
+  second.
+* The coordinator only stores a salted PBKDF2-SHA256 hash (600,000 rounds).
+  Plain MD5, SHA-1 or SHA-256 hashes would be too easy to crack.
+
 .. _join-bundle:
 
 Join bundles
 ~~~~~~~~~~~~
+
+Without a coordinator, or for machines that can't reach it, use a file.
 
 A *join bundle* is everything a new colleague or a CI pipeline needs, in one
 file: their own initiator certificate, the CA certificate and a ready

@@ -1,8 +1,10 @@
 //! The web UI and its JSON API: routing, login and roles, settings changes
 //! (each recorded in the audit log), history and statistics.
 
+use std::sync::{Mutex, PoisonError, RwLock};
 use std::time::{Duration, Instant};
 
+use corefarm_proto::join;
 use serde::Deserialize;
 
 use crate::Coordinator;
@@ -17,6 +19,7 @@ const CHART_POINTS: usize = 360;
 /// Slows down password guessing.
 const FAILED_LOGIN_DELAY: Duration = Duration::from_secs(1);
 const MAX_PRIORITY: u32 = 1000;
+const JOIN_CODE_HOURS: u64 = 24;
 
 /// Distinguishes a missing field from an explicit `null`.
 mod double_option {
@@ -55,6 +58,29 @@ fn parse<'a, T: Deserialize<'a>>(body: &'a [u8]) -> Result<T, Response> {
     serde_json::from_slice(body).map_err(|e| Response::error(400, e.to_string()))
 }
 
+/// Checks a password. One at a time, however many connections there are, so
+/// that the delay after a wrong one limits guessing.
+fn check_password(users: &RwLock<auth::Users>, user: &str, password: &str) -> Option<Identity> {
+    static GUESS: Mutex<()> = Mutex::new(());
+    let _guard = GUESS.lock().unwrap_or_else(PoisonError::into_inner);
+    let id = users.read().unwrap().check_password(user, password);
+    if id.is_none() {
+        std::thread::sleep(FAILED_LOGIN_DELAY);
+    }
+    id
+}
+
+/// Whether a `Host` header names this machine's loopback address. Another name
+/// means a foreign web page that made its name point to 127.0.0.1.
+fn local_host(host: Option<&str>) -> bool {
+    let Some(host) = host else { return false };
+    let name = match host.rsplit_once(':') {
+        Some((name, port)) if port.parse::<u16>().is_ok() => name,
+        _ => host,
+    };
+    name.eq_ignore_ascii_case("localhost") || name == "127.0.0.1" || name == "[::1]"
+}
+
 /// The request body as recorded in the audit log.
 fn audit_detail(body: &[u8]) -> String {
     String::from_utf8_lossy(body).chars().filter(|c| !c.is_control()).take(500).collect()
@@ -91,10 +117,41 @@ impl Coordinator {
             return Some(Identity { user: "anonymous".into(), role: Role::Admin, bearer: false });
         };
         if let Some(auth) = req.header("authorization") {
-            return auth.strip_prefix("Bearer ").and_then(|t| users.check_token(t.trim()));
+            return auth.strip_prefix("Bearer ").and_then(|t| users.read().unwrap().check_token(t.trim()));
         }
         let token = auth::cookie(req.header("cookie")?, auth::COOKIE)?;
         self.sessions.lookup(token, Instant::now())
+    }
+
+    /// Creates a join code for helpers, for the "Add cores" dialog. Codes for
+    /// developers need the CA key, which the coordinator doesn't have.
+    fn create_join_code(&self, req: &Request, who: &Identity) -> Response {
+        if self.users.is_none() && !(self.ui_local && local_host(req.header("host"))) {
+            return Response::error(
+                403,
+                "without a login (--users), join codes can only be created over 127.0.0.1; \
+                 or run `corefarm certs invite --helper-machine` on the coordinator's machine",
+            );
+        }
+        let exe = format!("corefarm{}", std::env::consts::EXE_SUFFIX);
+        let program = std::env::current_exe().map(|p| p.with_file_name(&exe)).unwrap_or_else(|_| exe.into());
+        let mut answer = serde_json::json!({
+            "address": self.address, "code": null, "hours": JOIN_CODE_HOURS,
+            "corefarm": program, "windows": cfg!(windows),
+        });
+        if let Some(tls) = &self.tls {
+            let dir = self.state_file.with_file_name(join::JOIN_DIR);
+            let valid = Duration::from_secs(JOIN_CODE_HOURS * 3600);
+            match join::invite(&dir, &self.address, &tls.files.ca, None, valid) {
+                Ok(code) => answer["code"] = code.to_string().into(),
+                Err(e) => return Response::error(500, format!("can't create a join code: {e:#}")),
+            }
+            eprintln!("[coordinator] new join code for helpers (by {})", who.user);
+            let mut st = self.state.lock().unwrap();
+            st.audit(&who.user, "join code", format!("for helpers, valid for {JOIN_CODE_HOURS} hours"));
+            self.save(&st);
+        }
+        Response::json(&answer)
     }
 
     fn get(&self, path: &str, who: &Identity) -> Response {
@@ -129,6 +186,9 @@ impl Coordinator {
         if !who.bearer && req.header("x-corefarm") != Some("1") {
             return Response::error(403, "missing X-Corefarm header");
         }
+        if path == "/api/password" {
+            return self.change_password(req, who);
+        }
         if who.role < Role::Admin {
             return Response::error(403, "changing settings needs the admin role");
         }
@@ -138,6 +198,8 @@ impl Coordinator {
             self.update_initiator(&percent_decode(name), &req.body, who)
         } else if path == "/api/settings" {
             self.update_settings(&req.body, who)
+        } else if path == "/api/join-code" {
+            self.create_join_code(req, who)
         } else {
             Response::error(404, "not found")
         }
@@ -158,7 +220,7 @@ impl Coordinator {
             Ok(l) => l,
             Err(r) => return r,
         };
-        match users.check_password(&l.user, &l.password) {
+        match check_password(users, &l.user, &l.password) {
             Some(id) => {
                 eprintln!("[coordinator] login: {} ({:?})", id.user, id.role);
                 let token = self.sessions.create(&id, Instant::now());
@@ -167,10 +229,45 @@ impl Coordinator {
             }
             None => {
                 eprintln!("[coordinator] failed login for {:?}", l.user);
-                std::thread::sleep(FAILED_LOGIN_DELAY);
                 Response::error(401, "wrong user name or password")
             }
         }
+    }
+
+    /// Everybody can change their own password.
+    fn change_password(&self, req: &Request, who: &Identity) -> Response {
+        #[derive(Deserialize)]
+        #[serde(deny_unknown_fields)]
+        struct Change {
+            old: String,
+            new: String,
+        }
+        let Some(users) = &self.users else { return Response::error(404, "login is not enabled") };
+        if who.bearer {
+            return Response::error(403, "tokens have no password");
+        }
+        let c: Change = match parse(&req.body) {
+            Ok(c) => c,
+            Err(r) => return r,
+        };
+        if check_password(users, &who.user, &c.old).is_none() {
+            eprintln!("[coordinator] failed password change for {:?}", who.user);
+            return Response::error(403, "the current password is wrong");
+        }
+        {
+            let mut users = users.write().unwrap();
+            match auth::Users::set_password(&self.users_file, &who.user, &c.new, false) {
+                Ok(new) => *users = new,
+                Err(e) => return Response::error(400, format!("password not changed: {e:#}")),
+            }
+        }
+        let token = req.header("cookie").and_then(|c| auth::cookie(c, auth::COOKIE)).unwrap_or_default();
+        self.sessions.remove_others(&who.user, token);
+        eprintln!("[coordinator] password of {} changed", who.user);
+        let mut st = self.state.lock().unwrap();
+        st.audit(&who.user, "password", "changed".into());
+        self.save(&st);
+        Response::json(&serde_json::json!({ "ok": true }))
     }
 
     fn logout(&self, req: &Request) -> Response {
@@ -307,6 +404,17 @@ impl Coordinator {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn local_hosts() {
+        for ok in ["127.0.0.1:7680", "localhost", "LOCALHOST:80", "[::1]:7680", "[::1]"] {
+            assert!(local_host(Some(ok)), "{ok}");
+        }
+        for bad in ["evil.example:7680", "127.0.0.1.evil.example", "localhost.evil.example:1", "", "[::2]:1"] {
+            assert!(!local_host(Some(bad)), "{bad}");
+        }
+        assert!(!local_host(None));
+    }
     use crate::auth::Users;
     use crate::autoscale::ScaleConfig;
     use crate::state::{InitiatorHello, Persisted, State};

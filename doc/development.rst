@@ -11,6 +11,8 @@ Building
 
 Rust 1.85 or newer. On Linux a C compiler is needed for the interception
 library (``crates/corefarm/shim``); without one, ``corefarm run`` is disabled.
+The library is linked without libc, so it loads into build tools of any glibc
+or musl.
 
 Tests
 -----

@@ -19,14 +19,15 @@ mod state;
 mod update;
 
 use std::io::BufRead;
-use std::net::{SocketAddr, TcpListener, TcpStream};
+use std::net::{IpAddr, Ipv4Addr, SocketAddr, TcpListener, TcpStream, UdpSocket};
 use std::path::{Path, PathBuf};
 use std::process::exit;
-use std::sync::{Arc, Mutex};
+use std::sync::{Arc, Mutex, RwLock};
 use std::thread;
 use std::time::{Duration, Instant};
 
 use anyhow::{Context, Result, bail};
+use corefarm_proto::tls::{Accepted, ServerStream, TlsFiles};
 use corefarm_proto::{Conn, CoordReply, CoordRequest, HelperInfo, PROTOCOL_VERSION, read_frame, write_frame};
 
 use crate::auth::{Sessions, Users};
@@ -36,12 +37,16 @@ use crate::state::{InitiatorHello, State};
 const USAGE: &str = "\
 usage: corefarm-coordinator [OPTIONS]
        corefarm-coordinator hash-password      (reads the password from stdin)
+       corefarm-coordinator set-password FILE [USER]  (the same, and puts it into the users file
+                                              FILE; adds USER as admin if missing, default: admin)
        corefarm-coordinator gen-token NAME [admin|viewer]
        corefarm-coordinator update add FILE | list    (builds offered to helpers; see update --help)
 
   --listen ADDR      address for helpers and initiators (default: 0.0.0.0:7690)
   --ui ADDR          web UI and JSON API (default: 127.0.0.1:7680); without --users it has no
                      login, so keep it on loopback or behind a reverse proxy with authentication
+  --advertise H:P    address of this coordinator for other machines; goes into join codes made
+                     in the web UI (default: this machine's IP address and the --listen port)
   --users FILE       require a login for the UI and API; users and API tokens are in FILE
   --tls DIR          require mutual TLS on --listen; uses DIR/ca.pem, DIR/helper.pem, DIR/helper.key
   --revoked FILE     refuse certificates listed in FILE (default: DIR/revoked.txt from --tls;
@@ -64,6 +69,7 @@ const HOUSEKEEPING: Duration = Duration::from_secs(5);
 struct Config {
     listen: String,
     ui: String,
+    advertise: Option<String>,
     tls: Option<PathBuf>,
     revoked: Option<PathBuf>,
     state: PathBuf,
@@ -96,6 +102,7 @@ fn parse_args(args: Vec<String>) -> Result<Config> {
     let mut cfg = Config {
         listen: file.listen.unwrap_or_else(|| "0.0.0.0:7690".into()),
         ui: file.ui.unwrap_or_else(|| "127.0.0.1:7680".into()),
+        advertise: file.advertise,
         tls: file.tls,
         revoked: file.revoked,
         state: file.state.unwrap_or_else(default_state_file),
@@ -117,6 +124,7 @@ fn parse_args(args: Vec<String>) -> Result<Config> {
         match a.as_str() {
             "--listen" => cfg.listen = value()?,
             "--ui" => cfg.ui = value()?,
+            "--advertise" => cfg.advertise = Some(value()?),
             "--tls" => cfg.tls = Some(value()?.into()),
             "--revoked" => cfg.revoked = Some(value()?.into()),
             "--state" => cfg.state = value()?.into(),
@@ -144,13 +152,26 @@ fn parse_args(args: Vec<String>) -> Result<Config> {
 pub struct Coordinator {
     state: Mutex<State>,
     state_file: PathBuf,
-    tls: Option<Arc<rustls::ServerConfig>>,
+    tls: Option<Tls>,
+    /// `HOST:PORT` other machines use for this coordinator.
+    address: String,
+    /// The UI only listens on loopback.
+    ui_local: bool,
     /// `None`: no login.
-    users: Option<Users>,
+    users: Option<RwLock<Users>>,
+    /// Where `users` come from; the web UI changes passwords there.
+    users_file: PathBuf,
     sessions: Sessions,
     autoscaler: Mutex<Autoscaler>,
     /// Builds offered for automatic updates.
     updates: update::Store,
+}
+
+struct Tls {
+    config: Arc<rustls::ServerConfig>,
+    /// For machines that redeem a join code (`corefarm_proto::join`).
+    join: Arc<rustls::ServerConfig>,
+    files: corefarm_proto::tls::TlsFiles,
 }
 
 /// A helper's registration, from either hello.
@@ -174,7 +195,10 @@ impl Coordinator {
             state: Mutex::new(state),
             state_file,
             tls: None,
-            users,
+            address: String::new(),
+            ui_local: false,
+            users: users.map(RwLock::new),
+            users_file: PathBuf::new(),
             sessions: Sessions::default(),
             autoscaler: Mutex::new(Autoscaler::new(scale)),
             updates: update::Store::new(None, None),
@@ -193,8 +217,13 @@ impl Coordinator {
         // Helpers and initiators talk every few seconds; silence means gone.
         s.set_read_timeout(Some(Duration::from_secs(30)))?;
         let mut conn: Box<dyn Conn> = match &self.tls {
-            Some(cfg) => {
-                let tls = corefarm_proto::tls::accept(cfg, s).with_context(|| format!("TLS from {peer}"))?;
+            Some(t) => {
+                let accepted = corefarm_proto::tls::accept_or_join(&t.config, &t.join, s)
+                    .with_context(|| format!("TLS from {peer}"))?;
+                let tls = match accepted {
+                    Accepted::Peer(tls) => tls,
+                    Accepted::Join(tls) => return self.serve_join(tls, peer, &t.files),
+                };
                 // Names are chosen by the peers; the certificate says who it really is.
                 if let Some(who) = corefarm_proto::tls::peer_label(&tls.conn) {
                     eprintln!("[coordinator] {peer}: certificate {who}");
@@ -227,6 +256,21 @@ impl Coordinator {
             }
             other => bail!("expected a hello from {peer}, got {other:?}"),
         }
+    }
+
+    /// Hands out the certificate a join code stands for.
+    fn serve_join(&self, mut conn: ServerStream, peer: SocketAddr, tls: &TlsFiles) -> Result<()> {
+        let dir = self.state_file.with_file_name(corefarm_proto::join::JOIN_DIR);
+        let who = corefarm_proto::join::serve(
+            &mut conn,
+            &dir,
+            tls,
+            self.users.is_some().then_some(&|name: &str| self.users.as_ref()?.read().unwrap().join_key(name)),
+        )
+        .with_context(|| format!("{peer}"))?;
+        eprintln!("[coordinator] {peer}: {who} joined");
+        self.state.lock().unwrap().audit(&who, "join", format!("got a certificate, from {}", peer.ip()));
+        Ok(())
     }
 
     fn serve_helper(&self, conn: &mut dyn Conn, peer: SocketAddr, j: HelperJoin) -> Result<()> {
@@ -350,15 +394,29 @@ impl Coordinator {
 }
 
 /// `corefarm-coordinator hash-password`.
-fn hash_password_cmd() -> Result<()> {
+fn read_password() -> Result<String> {
     eprintln!("Password (one line on stdin):");
     let mut line = String::new();
     std::io::stdin().lock().read_line(&mut line)?;
-    let pw = line.trim_end_matches(['\r', '\n']);
+    // Windows PowerShell may put a byte order mark in front.
+    let pw = line.trim_start_matches('\u{feff}').trim_end_matches(['\r', '\n']);
     if pw.is_empty() {
         bail!("empty password");
     }
-    println!("{}", auth::hash_password(pw, auth::DEFAULT_ITERATIONS));
+    Ok(pw.to_owned())
+}
+
+fn hash_password_cmd() -> Result<()> {
+    println!("{}", auth::hash_password(&read_password()?, auth::DEFAULT_ITERATIONS));
+    Ok(())
+}
+
+/// `corefarm-coordinator set-password FILE [USER]`.
+fn set_password_cmd(file: Option<String>, user: Option<String>) -> Result<()> {
+    let file = corefarm_proto::cli::positional("users file", file.as_deref()).context("set-password FILE")?.to_owned();
+    let user = user.unwrap_or_else(|| "admin".into());
+    Users::set_password(Path::new(&file), &user, &read_password()?, true)?;
+    println!("{file}: password of {user} set; restart the coordinator");
     Ok(())
 }
 
@@ -378,6 +436,18 @@ fn gen_token_cmd(name: Option<String>, role: Option<String>) -> Result<()> {
     println!("token (give this to the script; it is not stored): {token}\n");
     println!("add to the users file:\n\n[[token]]\nname = \"{name}\"\nrole = \"{role}\"\nsha256 = \"{hash}\"");
     Ok(())
+}
+
+/// The address other machines most likely reach `listen` at.
+fn default_address(listen: SocketAddr) -> String {
+    if !listen.ip().is_unspecified() {
+        return listen.to_string();
+    }
+    // Connecting a UDP socket sends nothing; it only picks the outgoing address.
+    let ip = UdpSocket::bind("0.0.0.0:0")
+        .and_then(|s| s.connect("192.0.2.1:9").and_then(|()| s.local_addr()))
+        .map_or(IpAddr::V4(Ipv4Addr::LOCALHOST), |a| a.ip());
+    SocketAddr::new(ip, listen.port()).to_string()
 }
 
 fn warn_exposed(coord: &Coordinator, listen_addr: SocketAddr, ui_addr: SocketAddr) {
@@ -436,6 +506,10 @@ fn run(args: Vec<String>) -> Result<()> {
     let mut args = args.into_iter().peekable();
     match args.peek().map(String::as_str) {
         Some("hash-password") => return hash_password_cmd(),
+        Some("set-password") => {
+            args.next();
+            return set_password_cmd(args.next(), args.next());
+        }
         Some("gen-token") => {
             args.next();
             return gen_token_cmd(args.next(), args.next());
@@ -455,13 +529,20 @@ fn run(args: Vec<String>) -> Result<()> {
     coord.updates = update::Store::new(Some(update_dir), cfg.update_pin.clone());
     if let Some(dir) = &cfg.tls {
         let files = corefarm_proto::tls::TlsFiles::in_dir(dir, "helper").with_revoked(cfg.revoked.clone());
-        coord.tls = Some(corefarm_proto::tls::server_config(&files)?);
+        coord.tls = Some(Tls {
+            config: corefarm_proto::tls::server_config(&files)?,
+            join: corefarm_proto::tls::join_config(&files)?,
+            files,
+        });
     }
-    let coord = Arc::new(coord);
 
     let listener = TcpListener::bind(&cfg.listen).with_context(|| format!("bind {}", cfg.listen))?;
     let ui = TcpListener::bind(&cfg.ui).with_context(|| format!("bind {}", cfg.ui))?;
     let (listen_addr, ui_addr) = (listener.local_addr()?, ui.local_addr()?);
+    coord.users_file = cfg.users.clone().unwrap_or_default();
+    coord.address = cfg.advertise.clone().unwrap_or_else(|| default_address(listen_addr));
+    coord.ui_local = ui_addr.ip().is_loopback();
+    let coord = Arc::new(coord);
     eprintln!(
         "[coordinator] listening on {listen_addr} (tls: {}), web UI on http://{ui_addr}/ (state: {}, login: {})",
         if coord.tls.is_some() { "yes" } else { "no" },
