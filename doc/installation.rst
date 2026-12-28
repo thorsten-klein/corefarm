@@ -41,14 +41,17 @@ contains:
        ``corefarm_<version>-1_arm64.deb``, ``corefarm-<version>-1.aarch64.rpm``
    * - Windows x86_64
      - ``corefarm-<version>-x86_64-pc-windows-msvc.zip``
+   * - macOS (Apple silicon, Intel)
+     - ``corefarm-<version>-aarch64-apple-darwin.tar.gz``,
+       ``corefarm-<version>-x86_64-apple-darwin.tar.gz``
    * - all
      - ``SHA256SUMS`` (checksums of all files), ``install.sh``,
        ``corefarm-<version>-docs.pdf`` (this documentation as PDF)
 
 Each archive and package contains all four binaries. The Linux binaries are
 static, so the same files work on every distribution, with glibc (tested from
-2.27) or musl. There are no macOS builds for now; on macOS, build
-:ref:`from source <from-source>`.
+2.27) or musl. The macOS programs are not signed by Apple. ``setup.sh`` lets
+them run; otherwise use ``xattr -d com.apple.quarantine FILE``.
 
 Builds of the ``develop`` branch, including the packages, are attached to
 each run of the *Build* workflow on GitHub Actions.
@@ -133,26 +136,51 @@ Unpack and put the binaries on your ``PATH``:
 The Linux archives also contain the systemd units (``systemd/``) and the
 example config file (``config.toml.example``).
 
-To run services, use ``setup.sh`` from the archive. Unpack it anywhere and
-run:
+.. _setup-script:
+
+Setup script (Linux, macOS, Windows)
+^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
+
+Every archive has a setup script. Unpack the archive anywhere and run it:
 
 .. code-block:: console
 
-   $ ./setup.sh
+   $ ./setup.sh          # Linux, macOS
+
+.. code-block:: doscon
+
+   > setup.cmd
 
 It asks for what it needs, creates the certificates, starts the services and
-checks that they work. Everything goes to one directory, ``/opt/corefarm`` by
-default. Only the ``corefarm`` user and the systemd links are outside.
+checks that they work.
+
+.. list-table::
+   :header-rows: 1
+
+   * - System
+     - Directory
+     - Services
+   * - Linux
+     - ``/opt/corefarm``
+     - systemd
+   * - macOS
+     - ``/opt/corefarm``
+     - launchd daemons, running as ``_corefarm``
+   * - Windows
+     - ``C:\Program Files\corefarm`` (programs, CA),
+       ``C:\ProgramData\corefarm`` (settings, state, logs)
+     - Windows services
 
 On the coordinator it also writes two files to the current directory:
 
-* ``helper-certs.tar`` for further helper machines. Run ``setup.sh`` there and
-  give it this file.
+* ``helper-certs.tar`` for further helper machines, on any system. Run the
+  setup script there and give it this file.
 * ``NAME.tar`` for a developer: ``corefarm init --join NAME.tar`` (see
   :ref:`join-bundle`).
 
 Both hold private keys. Delete them when they are copied. The key of the farm
-CA stays in ``/opt/corefarm/ca``, readable by root only. Make a backup of it.
+CA stays in the ``ca`` directory, readable by administrators only. Make a
+backup of it.
 
 Every answer is also an option, for example for scripts:
 
@@ -161,9 +189,13 @@ Every answer is also an option, for example for scripts:
    $ sudo ./setup.sh --yes --coordinator --helper --slots 12 --user alice
    $ sudo ./setup.sh --yes --helper --join buildbox1:7690 --tls helper-certs.tar
 
-Run ``setup.sh`` from a newer archive to upgrade: config, certificates and
-state are kept. ``--uninstall`` stops the services and removes the links. See
-``--help`` for all options.
+.. code-block:: doscon
+
+   > setup.cmd -Yes -Helper -Join buildbox1:7690 -Tls helper-certs.tar
+
+Run the script from a newer archive to upgrade: config, certificates and
+state are kept. ``--uninstall`` (``-Uninstall``) removes the services. All
+options: ``./setup.sh --help`` or ``powershell Get-Help .\setup.ps1 -Detailed``.
 
 .. _windows-service-install:
 
@@ -173,8 +205,9 @@ Windows
 Unpack the zip archive. For initiators, put the directory on your ``PATH``
 and start ``corefarmd`` at logon (see :doc:`configuration/services`).
 
-On helper machines, and for a coordinator, run ``install-service.ps1`` from
-the archive in an elevated PowerShell:
+For services, the easiest way is the :ref:`setup script <setup-script>`. It
+uses ``install-service.ps1``, which you can also run alone, in an elevated
+PowerShell. It asks nothing and creates no certificates:
 
 .. code-block:: doscon
 

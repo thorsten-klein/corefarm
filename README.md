@@ -153,10 +153,16 @@ Download the archive for your platform from the
 | Linux x86_64 (static) | `corefarm-<version>-x86_64-unknown-linux-musl.tar.gz` |
 | Linux aarch64 (static) | `corefarm-<version>-aarch64-unknown-linux-musl.tar.gz` |
 | Windows x86_64 | `corefarm-<version>-x86_64-pc-windows-msvc.zip` |
+| macOS (Apple silicon) | `corefarm-<version>-aarch64-apple-darwin.tar.gz` |
+| macOS (Intel) | `corefarm-<version>-x86_64-apple-darwin.tar.gz` |
 
 Each archive contains all four binaries. Put them on your `PATH`.
 `corefarm-coordinator` is only needed on one machine, and only if you use a
-coordinator. On macOS, build from source.
+coordinator.
+
+To set up a coordinator or helper, run `./setup.sh` (Linux, macOS) or
+`setup.cmd` (Windows) from the unpacked archive. It asks for what it needs,
+creates the certificates and starts the services.
 
 Releases also contain `.deb` and `.rpm` packages for both Linux
 architectures (binaries, systemd units, example `/etc/corefarm/config.toml`;
@@ -642,7 +648,7 @@ Known limitations:
 - In compile mode, helpers need the same compiler version as the initiator, and preprocessing uses initiator CPU.
 - MSVC precompiled headers are never used remotely; the `cl.exe` path isn't verified with Visual Studio itself yet.
 - Coordinator failover has no state replication; login sessions are in memory; the UI is plain HTTP (use a reverse proxy for HTTPS).
-- No tray icon, no MSI, no macOS release archives yet.
+- No tray icon, no MSI, unsigned macOS programs.
 
 See the [roadmap](https://thorsten-klein.github.io/corefarm/roadmap.html) for the full list.
 

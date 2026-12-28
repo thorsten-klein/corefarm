@@ -46,6 +46,8 @@ jobs:
           - { target: x86_64-unknown-linux-musl, os: ubuntu-latest }
           - { target: aarch64-unknown-linux-musl, os: ubuntu-24.04-arm }
           - { target: x86_64-pc-windows-msvc, os: windows-latest }
+          - { target: aarch64-apple-darwin, os: macos-latest }
+          - { target: x86_64-apple-darwin, os: macos-latest }
     runs-on: ${{ matrix.os }}
     steps:
       - uses: actions/checkout@v7
@@ -96,9 +98,11 @@ jobs:
           done
           cp README.md "dist/$name/"
           if [[ -n "$ext" ]]; then
-            cp packaging/windows/install-service.ps1 "dist/$name/"
+            cp packaging/windows/install-service.ps1 packaging/windows/setup.ps1 packaging/windows/setup.cmd "dist/$name/"
           else
-            cp packaging/linux/setup.sh "dist/$name/"
+            cp packaging/setup.sh "dist/$name/"
+          fi
+          if [[ "${{ matrix.target }}" == *linux* ]]; then
             # For setup.sh and packaging/install.sh --helper / --coordinator.
             mkdir "dist/$name/systemd"
             cp packaging/linux/systemd/*.service "dist/$name/systemd/"
@@ -110,8 +114,18 @@ jobs:
           else
             tar czf "$name.tar.gz" "$name"
           fi
-          rm -rf "$name"
+          mv "$name" "$RUNNER_TEMP/unpacked"
           ls -l
+
+      # Really installs the services on this runner. Not for x86_64 macOS,
+      # which is cross-compiled.
+      - name: Setup script
+        if: matrix.target != 'x86_64-apple-darwin'
+        shell: bash
+        run: |
+          python=python3
+          [[ "$RUNNER_OS" == Windows ]] && python=python
+          "$python" tests/setup_test.py "$RUNNER_TEMP/unpacked"
 
       # Same script as for local builds; downloads a pinned, checksummed nfpm.
       - name: Linux packages (.deb, .rpm)

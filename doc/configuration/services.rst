@@ -185,6 +185,8 @@ setup.
 macOS (launchd)
 ---------------
 
+For helpers and the coordinator, use the :ref:`setup script <setup-script>`.
+For ``corefarmd``, create
 ``~/Library/LaunchAgents/dev.corefarm.corefarmd.plist``:
 
 .. code-block:: xml
