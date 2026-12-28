@@ -112,6 +112,7 @@ optional; a real file usually needs a handful.
    straggler_secs = 30                         # late after max(this, 4 x median)
    retry_failed_locally = true                 # rerun remote failures locally
    toolchain_match = "version"                 # or "exact"
+   autostart = true                            # start corefarmd on demand
 
    [helper]
    listen = "0.0.0.0:7700"                     # default: 127.0.0.1:7700
@@ -223,6 +224,11 @@ Reference
      - string
      - :option:`corefarmd --toolchain-match`: ``"version"`` (default) or
        ``"exact"``
+   * - ``autostart``
+     - boolean
+     - Read by ``corefarm``. Start ``corefarmd`` in the background when a
+       build needs it and it isn't running (default: ``true``). See
+       :doc:`doctor`; :envvar:`COREFARM_AUTOSTART` overrides it.
 
 ``[helper]``
 ~~~~~~~~~~~~

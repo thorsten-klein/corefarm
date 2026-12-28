@@ -2,10 +2,11 @@ corefarm
 ========
 
 The client. It has two forms: a **wrapper** around one program, and ``run``,
-which intercepts programs in a whole build. ``corefarm tasks`` runs the
-commands of a task file, ``corefarm cache`` inspects the result cache,
-``corefarm cache serve`` runs a shared cache server, and ``corefarm certs``
-manages the farm's certificates.
+which intercepts programs in a whole build. ``corefarm init`` and ``corefarm
+doctor`` set up and check the configuration (see :doc:`doctor`).
+``corefarm tasks`` runs the commands of a task file, ``corefarm cache``
+inspects the result cache, ``corefarm cache serve`` runs a shared cache
+server, and ``corefarm certs`` manages the farm's certificates.
 
 Wrapper
 -------
@@ -35,7 +36,8 @@ What can be distributed:
   no stdin, so such invocations run locally.
 
 Everything else, such as linking, runs locally without asking the daemon.
-If ``corefarmd`` isn't running, everything runs locally.
+If ``corefarmd`` isn't running, the wrapper starts it in the background
+(see :doc:`doctor`); if that is turned off or fails, everything runs locally.
 
 With the :doc:`result cache <../cache>` enabled, compiles are looked up in
 the cache first; a hit writes the stored object file and doesn't ask the

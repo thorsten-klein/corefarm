@@ -130,10 +130,10 @@
   </section>
 
   <section>
-    <h2>Builds <small>jobs of one initiator, split by pauses over 30 s; select one to see its timeline</small>
+    <h2>Builds <small>one per <code>corefarm run</code>; other jobs of an initiator split by pauses over 30 s; select one to see its timeline</small>
       <span class="right"><a href="/api/builds.csv">builds.csv</a><a href="/api/jobs.csv">jobs.csv</a></span></h2>
     <div class="scroll"><table>
-      <thead><tr><th>#</th><th>Initiator</th><th>Started</th><th class="num">Wall</th>
+      <thead><tr><th>#</th><th>Build</th><th>Initiator</th><th>Started</th><th class="num">Wall</th>
     <th class="num">Remote</th><th class="num">Local</th><th class="num">Cached</th><th class="num">Fallback</th>
     <th class="num">Failed</th><th class="num">Job time</th><th class="num">Saved</th><th class="num">Served</th></tr></thead>
       <tbody id="builds"></tbody>
@@ -296,13 +296,18 @@ function renderInitiators(list) {
   t.innerHTML = list.map((i) => initiatorRow(i, tallies.get(i.name))).join("");
 }
 
+function buildLabel(b) {
+  if (!b.label) return '<span class="muted">-</span>';
+  return `<span title="${esc(b.cwd)}">${esc(b.label)}</span>`;
+}
+
 function buildRow(b) {
   const sel = b.id === selectedBuild ? ' class="selected"' : "";
   const wall = b.wall_ms >= 1000 ? fmtDur(b.wall_ms) : "&lt; 1 s";
   const fallback = b.fallback ? `<span class="pill warn">${b.fallback}</span>` : 0;
   const failed = b.failed ? `<span class="pill bad">${b.failed}</span>` : 0;
   return `<tr data-id="${b.id}"${sel}>
-      <td class="muted">${b.id}</td><td>${esc(b.initiator)}</td><td>${fmtTime(b.started)}</td>
+      <td class="muted">${b.id}</td><td>${buildLabel(b)}</td><td>${esc(b.initiator)}</td><td>${fmtTime(b.started)}</td>
       <td class="num">${wall}</td>
       <td class="num">${b.remote}</td><td class="num">${b.local}</td><td class="num">${b.cached}</td>
       <td class="num">${fallback}</td><td class="num">${failed}</td>
@@ -312,7 +317,7 @@ function buildRow(b) {
 
 function renderBuilds(builds) {
   const t = $("builds");
-  if (!builds.length) { t.innerHTML = '<tr><td class="empty" colspan="12">No builds reported yet.</td></tr>'; return; }
+  if (!builds.length) { t.innerHTML = '<tr><td class="empty" colspan="13">No builds reported yet.</td></tr>'; return; }
   t.innerHTML = builds.slice(0, 30).map(buildRow).join("");
 }
 
@@ -402,7 +407,7 @@ function axis(t0, span, x, height) {
 function renderTimeline(detail) {
   const { build, jobs } = detail;
   const live = build.ended_ms > Date.now() - 30000 ? " · live" : "";
-  $("tl-title").textContent = `build ${build.id} of ${build.initiator} · ${jobs.length} jobs · wall ${fmtDur(build.wall_ms)}${live}`;
+  $("tl-title").textContent = `build ${build.id}${build.label ? " (" + build.label + ")" : ""} of ${build.initiator} · ${jobs.length} jobs · wall ${fmtDur(build.wall_ms)}${live}`;
   if (!jobs.length) { $("timeline").innerHTML = '<p class="empty">The jobs of this build are no longer in the history.</p>'; return; }
   const keys = new Map();
   for (const j of jobs) { const l = laneOf(j); keys.set(l.join("\u0000"), l); }

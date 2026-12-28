@@ -278,6 +278,26 @@ impl Scheduler {
         !self.state.lock().unwrap().helpers[i].from_coordinator
     }
 
+    /// Every helper's current state, for `corefarm doctor`. `error` is left
+    /// for the caller to fill in.
+    pub fn snapshot(&self) -> Vec<corefarm_proto::status::HelperState> {
+        let st = self.state.lock().unwrap();
+        let now = Instant::now();
+        st.helpers
+            .iter()
+            .map(|h| corefarm_proto::status::HelperState {
+                addr: h.addr.clone(),
+                slots: h.slots as u32,
+                running: h.running as u32,
+                info: h.info.clone(),
+                down: h.down_until.is_some_and(|t| t > now),
+                from_coordinator: h.from_coordinator,
+                retired: h.retired,
+                error: None,
+            })
+            .collect()
+    }
+
     /// Applies the coordinator's helper list. Returns log lines for changes.
     pub fn sync_coordinator(&self, entries: &[HelperEntry], max_remote: Option<u32>) -> Vec<String> {
         let mut log = Vec::new();

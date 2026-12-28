@@ -19,6 +19,10 @@ import time
 
 import pytest
 
+# Tests start their own daemons; the wrapper must not start one in the
+# background (test_doctor.py turns it on where it tests exactly that).
+os.environ["COREFARM_AUTOSTART"] = "0"
+
 ROOT = pathlib.Path(__file__).resolve().parents[2]
 SAMPLE = ROOT / "tests" / "e2e" / "sample"
 EXE = ".exe" if os.name == "nt" else ""

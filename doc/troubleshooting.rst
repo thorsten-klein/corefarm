@@ -1,9 +1,12 @@
 Troubleshooting
 ===============
 
-Start with the logs: ``corefarmd`` explains every job that didn't run remotely,
-and ``COREFARM_VERBOSE=1`` makes the wrapper print the same reasons into your
-build output.
+Start with ``corefarm doctor``: it checks the daemon, helpers, TLS and cache
+and prints the fix for each problem, and ``corefarm doctor -- <build command>``
+shows where the first jobs of your build would go and which files aren't
+exported (see :doc:`configuration/doctor`). Then the logs: ``corefarmd``
+explains every job that didn't run remotely, and ``COREFARM_VERBOSE=1`` makes
+the wrapper print the same reasons into your build output.
 
 Nothing runs remotely
 ---------------------
@@ -15,7 +18,7 @@ Nothing runs remotely
    .. code-block:: console
 
       $ COREFARM_VERBOSE=1 corefarm cc -c x.c -o x.o
-      corefarm: no corefarmd at /run/user/1000/corefarm.sock (...); running locally
+      corefarm: corefarmd not reachable at /run/user/1000/corefarm.sock (...); running locally
 
    Start ``corefarmd``, or set :envvar:`COREFARM_SOCKET` to the same value for
    both.

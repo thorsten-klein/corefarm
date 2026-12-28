@@ -30,8 +30,10 @@ corefarm run -- make -j64                        # Linux: intercepts every compi
 make -j64 CC="corefarm gcc" CXX="corefarm g++"   # any OS: explicit wrapper
 ```
 
-- **No configuration needed.** Nothing to declare, nothing to keep in sync with
-  your build. An optional [config file](#configuration-file) is there if you want one.
+- **Little to configure.** Tell it once where the helpers (or the coordinator)
+  are with `corefarm init`; nothing to declare per project, nothing to keep in
+  sync with your build. `corefarm doctor` checks the setup and prints the fix
+  for anything that keeps jobs local.
 - **Local first.** Your own cores fill up first; helpers take the overflow.
 - **Never breaks your build.** Any failure (helper down, network gone, daemon not
   running) falls back to compiling that one job locally.
@@ -59,11 +61,31 @@ make -j64 CC="corefarm gcc" CXX="corefarm g++"   # any OS: explicit wrapper
 [getting started guide](https://thorsten-klein.github.io/corefarm/getting-started.html),
 configuration reference and examples.
 
+## Quick start
+
+On each machine that donates cores: `corefarm-helper --listen 0.0.0.0:7700`. On your machine:
+
+```sh
+curl -fsSL https://github.com/thorsten-klein/corefarm/releases/latest/download/install.sh | sh
+corefarm init --helper buildbox1:7700 --helper buildbox2:7700   # or --coordinator HOST:7690, or --join BUNDLE
+corefarm doctor                      # ✓/✗ for daemon, helpers, TLS, cache, each with its fix
+corefarm doctor -- make -j32         # where would the first jobs go, which files aren't exported?
+corefarm run -- make -j32            # Linux; any OS: make -j32 CC="corefarm gcc" CXX="corefarm g++"
+```
+
+`corefarmd` starts in the background when a build needs it (`corefarm init
+--service` makes it a systemd user service instead). The build ends with a
+summary: `[corefarm] build finished in 41.2 s: 412 jobs (380 remote, 32 local, ...)`
+and, if jobs stayed local, the top reasons why. The
+[getting started guide](https://thorsten-klein.github.io/corefarm/getting-started.html)
+walks through it, including a coordinator and TLS.
+
 ## Contents
 
+- [Quick start](#quick-start)
 - [How it works](#how-it-works)
 - [Install](#install)
-- [Quick start](#quick-start)
+- [Manual setup](#manual-setup)
 - [Usage](#usage)
 - [Result cache](#result-cache)
 - [Task files](#task-files)
@@ -157,7 +179,10 @@ cargo build --release      # Rust 1.85+
 # binaries in target/release/
 ```
 
-## Quick start
+## Manual setup
+
+`corefarm init` writes the config file for you; this is the same setup with
+command line options only.
 
 **1. Start a helper** on each machine that should donate cores:
 
@@ -201,6 +226,10 @@ For anything beyond a trusted lab network, turn on [mutual TLS](#security).
 ## Usage
 
 ### Build systems
+
+Check a build before the first real run: `corefarm doctor -- <build command>`
+shows for its first compile jobs whether the compiler was recognized, which mode
+they would run in and which files a sandboxed job could not read.
 
 | Build system | How |
 |---|---|
@@ -323,6 +352,7 @@ sudo sysctl -w kernel.apparmor_restrict_unprivileged_userns=0
 |---|---|---|
 | `COREFARM_SOCKET` | `corefarm`, `corefarmd` | Daemon endpoint. Unix: socket path, default `$XDG_RUNTIME_DIR/corefarm.sock` or `/tmp/corefarm-<uid>.sock`. Windows: loopback `host:port`, default `127.0.0.1:7799`. |
 | `COREFARM_VERBOSE` | `corefarm` | Print why a job fell back to local |
+| `COREFARM_AUTOSTART` | `corefarm` | `0`: don't start `corefarmd` in the background when it isn't running (also `[daemon] autostart = false`) |
 | `COREFARM_EXEC` | `corefarm` | Extra programs (`:` or `,` separated) that may run in the sandbox; set by `corefarm run --exec` |
 | `COREFARM_NO_EXEC` | `corefarm` | Never use exec mode, only compile mode |
 | `COREFARM_CACHE` | `corefarm` | `1`: use the [result cache](#result-cache); `0`: don't, even if the config file enables it |
@@ -409,7 +439,8 @@ corefarmd --tls DIR --coordinator coord:7690
 
 Helpers register themselves; initiators get the usable helpers of their pool
 every two seconds, share them fairly by priority with other initiators that
-build at the same time, and report finished jobs. The web UI
+build at the same time, and report finished jobs. Builds started with
+`corefarm run` are labeled with their project, directory and command. The web UI
 (`http://127.0.0.1:7680/`, loopback only by default; use an SSH tunnel, or
 `--users FILE` for a login with admin and viewer roles) shows helpers,
 initiators, builds with a live per-slot timeline, farm utilization, time
@@ -479,7 +510,9 @@ already preprocessed. So a Linux box running clang can build objects for
 macOS (Mach-O) and Windows (COFF) initiators. CI checks this on every
 platform.
 
-On Windows, clang and MinGW gcc are supported. MSVC `cl.exe` is not supported yet.
+On Windows, clang, MinGW gcc and MSVC (`cl.exe` and `clang-cl`, compiled by
+helpers with `clang-cl` or the same `cl.exe`) are supported; see the
+[Visual Studio guide](https://thorsten-klein.github.io/corefarm/examples/visual-studio.html).
 
 ## Security
 
@@ -626,7 +659,7 @@ See the [roadmap](https://thorsten-klein.github.io/corefarm/roadmap.html) for th
 | No build changes (interception) | ✅ (Linux) | ❌ | ❌ | ❌ |
 | Any process, not just compiles | ✅ (`--exec`) | ❌ | ❌ | ❌ |
 | Mutual TLS | ✅ | ❌ (SSH mode) | ❌ | ✅ |
-| Result caching | ✅ (local) | ❌ | ❌ | ✅ |
+| Result caching | ✅ (local and shared server) | ❌ | ❌ | ✅ |
 
 ## License
 

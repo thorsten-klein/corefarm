@@ -16,10 +16,11 @@ friends still decide *what* to build and in which order. corefarm only changes
 Highlights
 ----------
 
-No configuration needed
-   Start a helper, start the daemon, build. Nothing to declare and nothing to
-   keep in sync with your build. A :doc:`configuration file
-   <configuration/config-file>` is there if you want one.
+Little to configure
+   Start helpers, run ``corefarm init`` once, build. ``corefarm doctor``
+   checks the setup and prints the fix for anything that keeps jobs local
+   (:doc:`configuration/doctor`). Nothing to declare per project and nothing
+   to keep in sync with your build.
 
 Local first
    Your own cores fill up first; helpers take the overflow.
@@ -74,6 +75,7 @@ More than compiles
    :maxdepth: 2
    :caption: Configuration
 
+   configuration/doctor
    configuration/corefarm
    configuration/corefarmd
    configuration/corefarm-helper
