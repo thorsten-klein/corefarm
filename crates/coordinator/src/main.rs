@@ -16,6 +16,7 @@ mod download;
 mod fairshare;
 mod history;
 mod http;
+mod reach;
 mod state;
 mod update;
 
@@ -473,6 +474,10 @@ fn serve_forever(coord: &Arc<Coordinator>, listener: TcpListener, ui: TcpListene
     {
         let coord = Arc::clone(coord);
         thread::spawn(move || coord.housekeeping());
+    }
+    {
+        let coord = Arc::clone(coord);
+        thread::spawn(move || coord.check_helpers());
     }
     {
         let coord = Arc::clone(coord);

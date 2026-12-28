@@ -220,7 +220,15 @@ Tiles
 
 Helpers
    Every helper with its address, platform, sandbox support, status, busy
-   slots, load per CPU, free memory and jobs done. Three controls per helper:
+   slots, load per CPU, free memory and jobs done.
+
+   The coordinator also tries to connect to each helper's port. If it can't,
+   the helper shows **not reachable: fix**. Click it for the commands that open
+   the port on Linux, in WSL or on Windows. It is only a warning: the helper is
+   still offered, as initiators in another network may reach it. The check
+   can't see a firewall on the coordinator's own machine.
+
+   Three controls per helper:
 
    * **Donated slots** overrides the helper's own ``--slots``. Leave it empty
      to use the helper's own setting. The helper applies a new value within
@@ -656,10 +664,12 @@ this:
      "settings": { "enabled": true, "slots": null, "pool": null },
      "jobs_done": 1730,
      "pool": "default",
-     "own_pool": "default"
+     "own_pool": "default",
+     "unreachable": null
    }
 
-``own_slots`` is the helper's ``--slots``, ``slots`` what it currently
+``unreachable`` says why the coordinator can't connect to the helper's port
+(``null``: it can, or it isn't checked yet). ``own_slots`` is the helper's ``--slots``, ``slots`` what it currently
 donates; ``own_pool`` is its ``--pool``, ``pool`` the effective one. Each
 initiator has ``name``, ``online``, ``jobs``, ``pool``, ``own_pool``,
 ``priority``, ``own_priority``, ``local_slots``, ``demand`` (``remote`` and

@@ -483,9 +483,15 @@ fn tls_files(dir: &Path, cfg: &Config) -> corefarm_proto::tls::TlsFiles {
 fn handle_conn(sh: &Shared, s: TcpStream) -> Result<()> {
     s.set_nodelay(true)?;
     let mut peer = s.peer_addr()?.to_string();
+    if sh.tls.is_some() {
+        s.set_read_timeout(Some(Duration::from_secs(10)))?;
+    }
+    // Closed without a word: the coordinator checks that way if this port is reachable.
+    if matches!(s.peek(&mut [0]), Ok(0)) {
+        return Ok(());
+    }
     let mut conn: Box<dyn Conn> = match &sh.tls {
         Some(cfg) => {
-            s.set_read_timeout(Some(Duration::from_secs(10)))?;
             let tls = corefarm_proto::tls::accept(cfg, s).with_context(|| format!("TLS from {peer}"))?;
             tls.sock.set_read_timeout(None)?;
             // Logs and `status` show who sent a job, not just from where.

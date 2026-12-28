@@ -8,7 +8,7 @@ import subprocess
 
 import pytest
 
-from conftest import IS_LINUX, NSRC, Coordinator, Daemon, app_output, binary, wait_for
+from conftest import IS_LINUX, NSRC, Coordinator, Daemon, app_output, binary, free_port, wait_for
 
 
 @pytest.fixture
@@ -316,3 +316,20 @@ def test_join_codes(farm, bin_dir, tmp_path):
         assert any(e["action"] == "join" for e in c.api("/api/audit")[1])
     finally:
         c.stop()
+
+
+def test_helpers_that_cannot_be_reached_get_a_warning(farm):
+    c = farm.coord()
+    blocked = f"127.0.0.1:{free_port()}"
+    farm.helper(sandbox=False, extra=["--coordinator", c.addr, "--name", "good"])
+    farm.helper(sandbox=False, extra=["--coordinator", c.addr, "--name", "blocked", "--advertise", blocked])
+
+    def helpers():
+        return {h["name"]: h for h in c.state()["helpers"]}
+
+    wait_for(lambda: helpers().get("blocked", {}).get("unreachable"), "the warning")
+    assert helpers()["blocked"]["online"]
+    assert helpers()["good"]["unreachable"] is None
+    assert f"helper blocked is not reachable at {blocked}" in c.text()
+    # A check is only a connection that is closed again; helpers don't log it.
+    assert "connection:" not in farm.helpers[0].text()

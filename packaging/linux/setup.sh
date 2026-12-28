@@ -564,6 +564,26 @@ fi
 systemctl daemon-reload
 echo "installed corefarm to $prefix"
 
+# Waits until the log of the helper ($pid) has the text $1, for up to $2 seconds. Else it stops with the error $3.
+wait_for_helper() {
+    text=$1
+    seconds=$2
+    problem=$3
+    tries=0
+    until journalctl "_PID=$pid" --no-pager -o cat 2>/dev/null | grep -q "$text"; do
+        tries=$((tries + 1))
+        if [ "$(systemctl show -p MainPID --value corefarm-helper.service)" != "$pid" ]; then
+            journalctl "_PID=$pid" -n 15 --no-pager -o cat >&2 || true
+            die "corefarm-helper stopped, see the log above"
+        fi
+        if [ "$tries" -gt "$seconds" ]; then
+            journalctl "_PID=$pid" -n 15 --no-pager -o cat >&2 || true
+            die "$problem"
+        fi
+        sleep 1
+    done
+}
+
 # 3. Start, and check that it works.
 if [ "$start" = no ]; then
     for name in $services; do
@@ -584,15 +604,10 @@ else
     done
     if [ "$helper" = yes ]; then
         pid=$(systemctl show -p MainPID --value corefarm-helper.service)
-        tries=0
-        until journalctl "_PID=$pid" --no-pager -o cat 2>/dev/null | grep -q "registered with coordinator"; do
-            tries=$((tries + 1))
-            if [ "$tries" -gt 15 ]; then
-                journalctl "_PID=$pid" -n 15 --no-pager -o cat >&2 || true
-                die "the helper can't reach its coordinator, see the log above; check [helper] in $config and the firewall"
-            fi
-            sleep 1
-        done
+        # It first looks at all compilers. That can take a while on a slow disk.
+        wait_for_helper "listening on" 90 "the helper did not start in time"
+        wait_for_helper "registered with coordinator" 15 \
+            "the helper can't reach its coordinator, see the log above; check [helper] in $config and the firewall"
         echo "the helper is registered with its coordinator"
     fi
 fi

@@ -64,6 +64,7 @@
   button:hover { border-color: var(--accent); }
   button:disabled, input:disabled { opacity: .5; cursor: not-allowed; }
   button.primary { background: var(--accent); border-color: var(--accent); color: #fff; }
+  button.fix { border-color: currentcolor; }
   .switch { display: inline-flex; align-items: center; gap: 6px; cursor: pointer; }
   form.settings { display: flex; flex-wrap: wrap; gap: 16px 24px; padding: 14px 16px; align-items: end; }
   form.settings label { display: grid; gap: 4px; color: var(--muted); font-size: 12px; }
@@ -237,6 +238,25 @@
     </div>
   </div>
 </dialog>
+<dialog id="fix-dialog" aria-labelledby="fix-title">
+  <h2><span id="fix-title"></span><button id="fix-close">Close</button></h2>
+  <div>
+    <p id="fix-why"></p>
+    <p>So other machines can't send it jobs. Which system is it?</p>
+    <div class="tabs" role="tablist" id="fix-tabs"></div>
+    <div role="tabpanel" id="fix-panel">
+      <p id="fix-run"></p>
+      <div class="copy"><pre id="fix-commands"></pre><button data-copy="fix-commands">Copy</button></div>
+      <p class="muted" id="fix-note"></p>
+    </div>
+    <p><output id="fix-status"></output></p>
+    <details>
+      <summary>This machine should only send jobs</summary>
+      <p>Then it needs no helper. Turn it off, <span id="fix-off-shell"></span>:</p>
+      <div class="copy"><pre id="fix-off"></pre><button data-copy="fix-off">Copy</button></div>
+    </details>
+  </div>
+</dialog>
 <dialog id="password-dialog" aria-labelledby="password-title">
   <h2><span id="password-title">Change password</span><button id="password-close">Close</button></h2>
   <form id="password-form">
@@ -292,6 +312,9 @@ async function getJson(path) {
 
 const disabled = () => canEdit ? "" : " disabled";
 
+const warningButton = (h) => h.online && h.unreachable
+  ? ' <button class="pill bad fix" title="Other machines can\'t connect to it">⚠ not reachable: fix</button>' : "";
+
 function statusPill(h) {
   if (!h.online) return '<span class="pill off">offline</span>';
   if (h.offered) return '<span class="pill ok">available</span>';
@@ -322,7 +345,7 @@ function helperRow(h) {
     <td><b>${esc(h.name)}</b></td>
     <td class="muted">${esc(h.addr)}</td>
     <td>${esc(h.platform)}${h.sandbox ? ' <span class="pill ok" title="exec mode">sandbox</span>' : ""}${versionCell(h)}</td>
-    <td>${statusPill(h)}</td>
+    <td>${statusPill(h)}${warningButton(h)}</td>
     <td><span class="bar"><i style="width:${pct}%"></i></span>${h.running}/${h.slots}</td>
     <td class="num">${h.online ? h.load.toFixed(2) : ""}</td>
     <td class="num">${mem}</td>
@@ -464,13 +487,18 @@ function webAddress() {
   return local ? addGuide.ui : location.origin;
 }
 
-function selectSystem(index) {
-  const s = SYSTEMS[index];
-  [...$("add-tabs").children].forEach((tab, i) => {
+/** Marks a tab of the dialog `id` as selected. */
+function markTab(id, index) {
+  [...$(`${id}-tabs`).children].forEach((tab, i) => {
     tab.setAttribute("aria-selected", String(i === index));
     tab.tabIndex = i === index ? 0 : -1;
   });
-  $("add-panel").setAttribute("aria-labelledby", `add-tab-${index}`);
+  $(`${id}-panel`).setAttribute("aria-labelledby", `${id}-tab-${index}`);
+}
+
+function selectSystem(index) {
+  const s = SYSTEMS[index];
+  markTab("add", index);
   const archive = addGuide.downloads[s.target];
   const url = archive && webAddress() ? `${webAddress()}/download/${archive.file}` : null;
   const file = archive?.file ?? `corefarm-VERSION-${s.target}.${s.ext}`;
@@ -526,6 +554,68 @@ async function openAddDialog() {
   $("add-body").hidden = false;
 }
 
+// --- "not reachable" dialog ------------------------------------------------
+
+const firewallRule = (port) =>
+  `New-NetFirewallRule -DisplayName "corefarm helper" -Direction Inbound -Protocol TCP -LocalPort ${port} -Action Allow`;
+const POWERSHELL = "in PowerShell as administrator";
+const stopOnLinux = "sudo systemctl disable --now corefarm-helper";
+const FIXES = [
+  { name: "Linux", shell: "in a terminal", off: stopOnLinux,
+    commands: (host, port) => [
+      `if command -v firewall-cmd >/dev/null; then`,
+      `  sudo firewall-cmd --permanent --add-port=${port}/tcp && sudo firewall-cmd --reload`,
+      `else`, `  sudo ufw allow ${port}/tcp`, `fi`],
+    note: (host, port) => `This opens the port in the firewall. If it doesn't help, check /opt/corefarm/config.toml:` +
+      ` [helper] needs listen = "0.0.0.0:${port}".` },
+  { name: "Linux in WSL", shell: `on its Windows, ${POWERSHELL}`, off: stopOnLinux, offShell: "in WSL",
+    commands: (host, port) => [
+      `netsh interface portproxy add v4tov4 listenaddress=${host} listenport=${port} connectaddress=127.0.0.1 connectport=${port}`,
+      firewallRule(port)],
+    note: (host) => `Windows then passes the port on to WSL. Run it again if Windows gets another address than ${host}.` +
+      ` The helper only runs while WSL runs.` },
+  { name: "Windows", shell: POWERSHELL, off: "Stop-Service corefarm-helper; Set-Service corefarm-helper -StartupType Disabled",
+    commands: (host, port) => [firewallRule(port)],
+    note: () => "This opens the port in Windows Firewall." },
+];
+let fixHelper = null; // the helper the dialog is about
+
+/** Host and port of a helper. It chose them itself, so nothing else may get into the commands. */
+function hostAndPort(addr) {
+  const m = /^([A-Za-z0-9][A-Za-z0-9.-]*):(\d{1,5})$/.exec(addr);
+  return m ? [m[1], m[2]] : ["ADDRESS", /:(\d{1,5})$/.exec(addr)?.[1] ?? "7700"];
+}
+
+function selectFix(index) {
+  const f = FIXES[index], [host, port] = hostAndPort(fixHelper.addr);
+  markTab("fix", index);
+  $("fix-run").textContent = `Run this on ${fixHelper.name}, ${f.shell}:`;
+  $("fix-commands").textContent = f.commands(host, port).join("\n");
+  $("fix-note").textContent = f.note(host, port);
+  $("fix-off-shell").textContent = f.offShell ?? f.shell;
+  $("fix-off").textContent = f.off;
+}
+
+function renderFixStatus() {
+  const h = fixHelper && lastState.helpers.find((x) => x.name === fixHelper.name);
+  if (!h) return;
+  const fixed = h.online && !h.unreachable;
+  let text = "Not reachable yet. The coordinator checks it every few seconds.";
+  if (fixed) text = `${h.name} is reachable now.`;
+  else if (!h.online) text = `${h.name} is offline.`;
+  $("fix-status").className = fixed ? "ok-text" : "muted";
+  $("fix-status").textContent = text;
+}
+
+function openFixDialog(helper) {
+  fixHelper = helper;
+  $("fix-title").textContent = `${helper.name} is not reachable`;
+  $("fix-why").textContent = `The helper runs, but the coordinator can't connect to ${helper.addr} (${helper.unreachable}).`;
+  selectFix(helper.platform.startsWith("windows") ? 2 : 0);
+  renderFixStatus();
+  $("fix-dialog").showModal();
+}
+
 async function copyText(button) {
   const source = $(button.dataset.copy);
   try {
@@ -542,6 +632,7 @@ async function copyText(button) {
 function render(st) {
   lastState = st;
   renderAddStatus();
+  renderFixStatus();
   renderTiles(st);
   renderHelpers(st.helpers);
   renderInitiators(st.initiators);
@@ -719,6 +810,8 @@ $("helpers").addEventListener("click", (e) => {
     apply(path, { slots: v === null ? null : Number(v) });
   } else if (e.target.matches("button.set-pool")) {
     apply(path, { pool: valueOrNull(row.querySelector("input.pool").value) });
+  } else if (e.target.matches("button.fix")) {
+    openFixDialog(lastState.helpers.find((h) => h.name === row.dataset.name));
   }
 });
 $("helpers").addEventListener("change", (e) => {
@@ -757,26 +850,32 @@ $("settings").addEventListener("submit", async (e) => {
     refreshStats();
   } catch (err) { $("settings-msg").textContent = err.message; }
 });
-$("add-tabs").innerHTML = SYSTEMS.map((s, i) =>
-  `<button role="tab" id="add-tab-${i}" aria-controls="add-panel">${esc(s.name)}</button>`).join("");
-$("add-tabs").addEventListener("click", (e) => {
-  const index = [...$("add-tabs").children].indexOf(e.target);
-  if (index >= 0) selectSystem(index);
-});
-$("add-tabs").addEventListener("keydown", (e) => {
-  const step = { ArrowRight: 1, ArrowLeft: -1 }[e.key];
-  if (!step) return;
-  const tabs = [...$("add-tabs").children];
-  const index = (tabs.indexOf(document.activeElement) + step + tabs.length) % tabs.length;
-  selectSystem(index);
-  tabs[index].focus();
-});
+/** Tabs, close button and copy buttons of the dialog `id`. */
+function setUpDialog(id, entries, select) {
+  const dialog = $(`${id}-dialog`), list = $(`${id}-tabs`);
+  list.innerHTML = entries.map((s, i) =>
+    `<button role="tab" id="${id}-tab-${i}" aria-controls="${id}-panel">${esc(s.name)}</button>`).join("");
+  list.addEventListener("click", (e) => {
+    const index = [...list.children].indexOf(e.target);
+    if (index >= 0) select(index);
+  });
+  list.addEventListener("keydown", (e) => {
+    const step = { ArrowRight: 1, ArrowLeft: -1 }[e.key];
+    if (!step) return;
+    const tabs = [...list.children];
+    const index = (tabs.indexOf(document.activeElement) + step + tabs.length) % tabs.length;
+    select(index);
+    tabs[index].focus();
+  });
+  $(`${id}-close`).addEventListener("click", () => dialog.close());
+  dialog.addEventListener("click", (e) => {
+    if (e.target === dialog) dialog.close(); // the backdrop
+    if (e.target.matches("[data-copy]")) copyText(e.target);
+  });
+}
+setUpDialog("add", SYSTEMS, selectSystem);
+setUpDialog("fix", FIXES, selectFix);
 $("add").addEventListener("click", openAddDialog);
-$("add-close").addEventListener("click", () => $("add-dialog").close());
-$("add-dialog").addEventListener("click", (e) => {
-  if (e.target === $("add-dialog")) $("add-dialog").close(); // the backdrop
-  if (e.target.matches("[data-copy]")) copyText(e.target);
-});
 $("password").addEventListener("click", () => {
   $("password-form").reset();
   $("password-msg").textContent = "";

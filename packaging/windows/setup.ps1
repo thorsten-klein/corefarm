@@ -492,13 +492,23 @@ if ($NoStart) {
         Write-Host "$s is running"
     }
     if ($isHelper) {
-        $tries = 0
-        while ((Read-Log 'corefarm-helper' $from['corefarm-helper']) -notmatch 'registered with coordinator') {
-            if (++$tries -gt 15) {
-                Write-Host (Read-Log 'corefarm-helper' $from['corefarm-helper'])
-                throw "the helper can't reach its coordinator, see the log above; check [helper] in $config and the firewall"
+        # It first looks at all compilers. That can take a while on a slow disk.
+        $steps = @(
+            @{ Text = 'listening on'; Seconds = 90; Problem = 'the helper did not start in time' },
+            @{ Text = 'registered with coordinator'; Seconds = 15
+               Problem = "the helper can't reach its coordinator, see the log above; check [helper] in $config and the firewall" }
+        )
+        foreach ($step in $steps) {
+            $tries = 0
+            while ((Read-Log 'corefarm-helper' $from['corefarm-helper']) -notmatch $step.Text) {
+                $stopped = (Get-Service -Name 'corefarm-helper').Status -ne 'Running'
+                if ($stopped -or ++$tries -gt $step.Seconds) {
+                    Write-Host (Read-Log 'corefarm-helper' $from['corefarm-helper'])
+                    if ($stopped) { throw 'corefarm-helper stopped, see the log above' }
+                    throw $step.Problem
+                }
+                Start-Sleep -Seconds 1
             }
-            Start-Sleep -Seconds 1
         }
         Write-Host 'The helper is registered with its coordinator'
     }

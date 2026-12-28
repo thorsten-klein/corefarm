@@ -15,6 +15,11 @@ use crate::history::{self, Jsonl};
 
 /// A helper that hasn't reported for this long counts as offline.
 pub const OFFLINE_AFTER: Duration = Duration::from_secs(15);
+/// Checks of a helper's port: how often, how often after a failure, and how
+/// many failures in a row count as "not reachable".
+const REACH_RECHECK: Duration = Duration::from_secs(300);
+const REACH_RETRY: Duration = Duration::from_secs(5);
+const REACH_FAILURES: u32 = 2;
 /// Jobs of one initiator more than this far apart belong to different builds.
 pub const BUILD_GAP_MS: u64 = 30_000;
 pub const DEFAULT_POOL: &str = "default";
@@ -91,6 +96,15 @@ struct Helper {
     /// The helper's own `--pool`.
     pool: String,
     idle_since: Option<Instant>,
+    reach: Reach,
+}
+
+/// Whether the coordinator can connect to a helper's port (see `reach.rs`).
+struct Reach {
+    next_check: Instant,
+    /// Failed checks in a row, and the last error.
+    failures: u32,
+    error: String,
 }
 
 struct Initiator {
@@ -256,6 +270,9 @@ pub struct AuditEntry {
 
 #[derive(Serialize, Debug)]
 pub struct HelperView {
+    /// Why the coordinator can't connect to the helper's port; `None`: it can,
+    /// or it isn't known yet.
+    pub unreachable: Option<String>,
     pub name: String,
     pub addr: String,
     pub online: bool,
@@ -491,9 +508,26 @@ impl State {
             jobs_done,
             pool,
             idle_since: Some(now),
+            reach: Reach { next_check: now, failures: 0, error: String::new() },
         };
         self.helpers.insert(name.to_owned(), h);
         conn
+    }
+
+    /// Online helpers whose port should be checked now: name, connection, address.
+    pub fn reach_due(&self) -> Vec<(String, u64, String)> {
+        let now = Instant::now();
+        let due = self.helpers.iter().filter(|(_, h)| Self::online(h, now) && h.reach.next_check <= now);
+        due.map(|(n, h)| (n.clone(), h.conn, h.addr.clone())).collect()
+    }
+
+    /// Records a check of a helper's port. Returns the error when it is new.
+    pub fn reach_checked(&mut self, name: &str, conn: u64, error: Option<String>) -> Option<String> {
+        let r = &mut self.helpers.get_mut(name).filter(|h| h.conn == conn)?.reach;
+        r.next_check = Instant::now() + if error.is_some() { REACH_RETRY } else { REACH_RECHECK };
+        r.failures = if error.is_some() { r.failures.saturating_add(1) } else { 0 };
+        r.error = error.unwrap_or_default();
+        (r.failures == REACH_FAILURES).then(|| r.error.clone())
     }
 
     /// The address of another online helper already registered as `name`.
@@ -963,6 +997,7 @@ impl State {
         let excl = self.exclusion(name, h, now);
         let st = h.status.as_ref();
         HelperView {
+            unreachable: (Self::online(h, now) && h.reach.failures >= REACH_FAILURES).then(|| h.reach.error.clone()),
             name: name.to_owned(),
             addr: h.addr.clone(),
             online: Self::online(h, now),
@@ -998,6 +1033,7 @@ impl State {
     /// Settings stored for a helper that hasn't connected since the start.
     fn absent_helper_view(name: &str, s: &HelperSettings) -> HelperView {
         HelperView {
+            unreachable: None,
             name: name.to_owned(),
             addr: String::new(),
             online: false,
@@ -1124,6 +1160,26 @@ mod tests {
 
     fn hello(pool: Option<&str>, priority: Option<u32>) -> InitiatorHello {
         InitiatorHello { pool: pool.map(String::from), priority, local_slots: 2 }
+    }
+
+    #[test]
+    fn unreachable_helpers_get_a_warning() {
+        let mut s = State::new(Persisted::default());
+        let conn = s.helper_connected("a", "10.0.0.1:7700".into(), info(), None);
+        s.helper_status("a", status(8, 0.1));
+        assert_eq!(s.reach_due(), [("a".to_owned(), conn, "10.0.0.1:7700".to_owned())]);
+        assert_eq!(s.reach_checked("a", conn, Some("timeout".into())), None, "one failure may be bad luck");
+        assert!(s.reach_due().is_empty());
+        assert_eq!(s.snapshot().helpers[0].unreachable, None);
+        assert_eq!(s.reach_checked("a", conn, Some("timeout".into())).as_deref(), Some("timeout"));
+        assert_eq!(s.reach_checked("a", conn, Some("timeout".into())), None, "only logged once");
+        assert_eq!(s.snapshot().helpers[0].unreachable.as_deref(), Some("timeout"));
+        // Only a warning: initiators in another network may still reach it.
+        assert_eq!(s.offered(None).len(), 1);
+        s.reach_checked("a", conn + 1, None);
+        assert!(s.snapshot().helpers[0].unreachable.is_some(), "result of another connection");
+        s.reach_checked("a", conn, None);
+        assert_eq!(s.snapshot().helpers[0].unreachable, None);
     }
 
     #[test]
