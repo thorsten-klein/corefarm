@@ -141,25 +141,28 @@ $checkTls = { param($v)
     } else { "'$v' is not a directory or tar file" } }
 $checkTlsOrNew = { param($v) if ($v -ne 'new') { & $checkTls $v } }
 
+# Asks once; an empty answer means the default.
+function Read-Answer([string]$question, [string]$default) {
+    $prompt = $question
+    if ($default) { $prompt += " [$default]" }
+    $answer = "$(Read-Host $prompt)".Trim()
+    if ($answer) { return $answer }
+    return $default
+}
 # Returns $value if given, else asks; without questions, the default.
 function Get-Answer([string]$value, [string]$question, [string]$default, [scriptblock]$check) {
-    if ($value) {
+    if ($value -or $Yes) {
+        $name = $question
+        if ($value) { $name = $value } else { $value = $default }
         $why = & $check $value
-        if ($why) { throw "${value}: $why" }
+        if ($why) { throw "${name}: $why" }
         return $value
     }
     for ($i = 0; $i -lt 10; $i++) {
-        $answer = $default
-        if (-not $Yes) {
-            $prompt = $question
-            if ($default) { $prompt += " [$default]" }
-            $answer = "$(Read-Host $prompt)".Trim()
-            if (-not $answer) { $answer = $default }
-        }
+        $answer = Read-Answer $question $default
         $why = & $check $answer
         if (-not $why) { return $answer }
-        if ($Yes) { throw "${question}: $why" }
-        Write-Host "  $why"
+        Write-Warning "$why"
     }
     throw 'too many wrong answers'
 }

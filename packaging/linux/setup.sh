@@ -46,10 +46,12 @@ die() {
 
 src=$(cd "$(dirname "$0")" && pwd)
 for arg in "$@"; do
-    case $arg in -h | --help)
-        usage
-        exit 0
-        ;;
+    case $arg in
+        -h | --help)
+            usage
+            exit 0
+            ;;
+        *) ;;
     esac
 done
 if [ "$(id -u)" -ne 0 ]; then
@@ -85,6 +87,7 @@ while [ $# -gt 0 ]; do
                 --slots) slots=$2 ;;
                 --tls) tls=$2 certs=path ;;
                 --user) user=$2 want_user=yes ;;
+                *) die "unknown option: $1" ;;
             esac
             shift
             ;;
@@ -124,9 +127,9 @@ ok_host() {
 }
 ok_join() {
     case $1 in
-        *[!A-Za-z0-9.:_-]* | :* | *:) ;;
-        *:*[!0-9]*) ;;
+        *[!A-Za-z0-9.:_-]* | :* | *: | *:*[!0-9]*) ;;
         *:*) return 0 ;;
+        *) ;;
     esac
     echo "must be HOST:PORT, like buildbox1:7690"
     return 1
@@ -139,10 +142,13 @@ ok_slots() {
     return 1
 }
 ok_user() {
+    join_file=$1.tar
     case $1 in
         '' | [.-]* | *[!A-Za-z0-9._-]* | helper-certs) echo "only letters, digits and . _ - are allowed" ;;
-        *) [ -e "$1.tar" ] || return 0
-            echo "$PWD/$1.tar exists already" ;;
+        *)
+            [ -e "$join_file" ] || return 0
+            echo "$PWD/$join_file exists already"
+            ;;
     esac
     return 1
 }
@@ -150,12 +156,13 @@ ok_user_or_none() {
     [ "$1" = - ] || ok_user "$1"
 }
 ok_tls() {
-    if [ -d "$1" ]; then
+    path=$1
+    if [ -d "$path" ]; then
         for f in ca.pem helper.pem helper.key; do
-            [ -f "$1/$f" ] || { echo "$1/$f is missing"; return 1; }
+            [ -f "$path/$f" ] || { echo "$path/$f is missing"; return 1; }
         done
-    elif [ ! -f "$1" ] || ! tar tf "$1" ca.pem helper.pem helper.key >/dev/null 2>&1; then
-        echo "$1 is not a directory or tar file with ca.pem, helper.pem and helper.key"
+    elif [ ! -f "$path" ] || ! tar tf "$path" ca.pem helper.pem helper.key >/dev/null 2>&1; then
+        echo "$path is not a directory or tar file with ca.pem, helper.pem and helper.key"
         return 1
     fi
 }
@@ -164,7 +171,10 @@ ok_tls_or_new() {
 }
 # check OPTION VALUE CHECK: for values given as options.
 check() {
-    [ -z "$2" ] || why=$("$3" "$2") || die "$1 $2: $why"
+    option=$1
+    value=$2
+    checker=$3
+    [ -z "$value" ] || why=$("$checker" "$value") || die "$option $value: $why"
 }
 
 # ask VAR QUESTION DEFAULT CHECK: only when VAR is empty.
@@ -187,8 +197,8 @@ ask() {
 ok_yes_no() {
     case $1 in
         yes | no | y | n | Y | N) return 0 ;;
+        *) echo "please answer yes or no" ;;
     esac
-    echo "please answer yes or no"
     return 1
 }
 ask_yes_no() {

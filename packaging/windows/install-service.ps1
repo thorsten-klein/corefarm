@@ -88,7 +88,11 @@ if (($machinePath -split ';') -notcontains $InstallDir) {
 foreach ($d in @($data, (Join-Path $data 'helper'), (Join-Path $data 'log'))) {
     New-Item -ItemType Directory -Force -Path $d | Out-Null
 }
-& icacls.exe $data /inheritance:r /grant:r '*S-1-5-32-544:(OI)(CI)F' '*S-1-5-18:(OI)(CI)F' '*S-1-5-19:(OI)(CI)M' /T /Q | Out-Null
+& icacls.exe $data /inheritance:r /grant:r '*S-1-5-32-544:(OI)(CI)F' '*S-1-5-18:(OI)(CI)F' '*S-1-5-19:(OI)(CI)M' /Q | Out-Null
+if ($LASTEXITCODE -ne 0) { throw "icacls failed with exit code $LASTEXITCODE" }
+# Everything inside inherits this. (OI)(CI) is for directories only: set on
+# existing files, it would lock everybody out.
+& icacls.exe (Join-Path $data '*') /reset /T /Q | Out-Null
 if ($LASTEXITCODE -ne 0) { throw "icacls failed with exit code $LASTEXITCODE" }
 
 if (-not (Test-Path $config)) {

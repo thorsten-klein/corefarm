@@ -103,7 +103,8 @@ def main():
     if WINDOWS:
         acl = subprocess.run(["icacls", str(installed / "ca")], capture_output=True, text=True).stdout
         print(acl)
-        assert "LOCAL SERVICE" not in acl and "Users" not in acl
+        assert "LOCAL SERVICE" not in acl
+        assert "Users" not in acl
     else:
         assert not os.access(installed / "ca" / "ca.key", os.R_OK)
         assert not os.access(data / "tls" / "helper.key", os.R_OK)
