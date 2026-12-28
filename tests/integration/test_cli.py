@@ -1,6 +1,9 @@
 """Command line behaviour of the three binaries, without a farm."""
 
 import subprocess
+import sys
+
+import pytest
 
 from conftest import binary
 
@@ -60,3 +63,16 @@ def test_gen_certs_refuses_to_overwrite(bin_dir, tmp_path):
     r = run([binary(bin_dir, "corefarmd"), "gen-certs", str(d)])
     assert r.returncode != 0
     assert (d / "ca.pem").read_bytes() == before
+
+
+@pytest.mark.skipif(sys.platform != "linux", reason="the interception library is Linux only")
+def test_shim_needs_no_glibc_version(bin_dir, tmp_path):
+    """The library loads into build tools of any glibc or musl."""
+    env = {"PATH": "/usr/bin:/bin", "HOME": str(tmp_path), "XDG_CACHE_HOME": str(tmp_path / "cache"),
+           "COREFARM_SOCKET": str(tmp_path / "missing.sock"), "COREFARM_AUTOSTART": "0"}
+    r = run([binary(bin_dir, "corefarm"), "run", "--", "true"], cwd=tmp_path, env=env)
+    assert r.returncode == 0, r.stderr
+    (shim,) = (tmp_path / "cache" / "corefarm").glob("libcorefarm_shim-*.so")
+    data = shim.read_bytes()
+    assert b"GLIBC_" not in data
+    assert b"_chk" not in data
