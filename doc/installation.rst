@@ -138,7 +138,10 @@ example config file (``config.toml.example``).
 Setup script (Linux, Windows)
 ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
 
-The Linux and Windows archives have a setup script. Unpack the archive anywhere and run it:
+Download ``corefarm-<version>.tar.gz``. It has the packages for all systems
+and this documentation.
+Unpack it anywhere (Windows: ``tar xf corefarm-<version>.tar.gz``) and run the
+setup script in it:
 
 .. code-block:: console
 
@@ -183,7 +186,18 @@ On the coordinator it also prints :ref:`join codes <join-codes>`:
 * one for a developer: ``corefarm init --join CODE``.
 
 The coordinator's web UI does the same: *Add cores* creates a join code and
-shows the commands for each system, ready to copy.
+shows the commands for each system, ready to copy. They download the archive
+from the coordinator, check it, and join.
+
+The web UI also has this documentation, under ``/docs/`` and without a login.
+
+So you only download corefarm once, for the coordinator. Its setup stores the
+packages in ``state/downloads`` (Windows: ``C:\ProgramData\corefarm\downloads``).
+Without a password for the web UI, other machines can't download from it. Then
+copy the package yourself; the dialog has a link to it.
+
+The archives for a single system (``corefarm-<version>-<target>``) have the same
+setup script. A coordinator set up from one only offers that system.
 
 The key of the farm CA stays in the ``ca`` directory, readable by
 administrators only. Make a backup of it.

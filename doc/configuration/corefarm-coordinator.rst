@@ -604,6 +604,12 @@ path, helper, initiator or build) or ``405`` (wrong method).
    * - ``POST /api/join-code``
      - Create a :ref:`join code <join-codes>` for helpers. Without a login,
        only over ``127.0.0.1``
+   * - ``GET /download/{file}``
+     - A release archive for new machines, from ``downloads`` next to the state
+       file or from the update directory. Needs no login
+   * - ``GET /docs/``
+     - The documentation, from ``docs`` next to the program; without it, a
+       redirect to the public one. Needs no login
    * - ``POST /api/password``
      - Change your own password (``{"old": ..., "new": ...}``)
    * - ``POST /api/login``, ``POST /api/logout``

@@ -117,7 +117,8 @@ Releases
 --------
 
 Pushing a ``v*`` tag, or publishing a release in the GitHub web UI, runs the
-*Build* workflow, which attaches the archives, the ``.deb``/``.rpm`` packages,
+*Build* workflow, which attaches the archive for all systems
+(``packaging/bundle.sh``), the archives for each system, the ``.deb``/``.rpm`` packages,
 ``install.sh``, the documentation PDF and ``SHA256SUMS`` to the release.
 
 To build the assets again for an existing tag (for example after a failed

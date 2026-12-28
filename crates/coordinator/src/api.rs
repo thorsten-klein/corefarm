@@ -95,6 +95,12 @@ impl Coordinator {
             ("POST", "/api/logout") => return self.logout(req),
             _ => {}
         }
+        if let ("GET", Some(name)) = (req.method.as_str(), path.strip_prefix(crate::download::PATH)) {
+            return self.download(name);
+        }
+        if let ("GET", Some(page)) = (req.method.as_str(), path.strip_prefix(crate::download::DOCS_PATH)) {
+            return crate::download::docs(page);
+        }
         let who = self.identify(req);
         if req.method == "GET" && (path == "/" || path == "/index.html") {
             return if who.is_some() { Response::html(UI_HTML) } else { Response::redirect("/login") };
@@ -138,6 +144,7 @@ impl Coordinator {
         let mut answer = serde_json::json!({
             "address": self.address, "code": null, "hours": JOIN_CODE_HOURS,
             "corefarm": program, "windows": cfg!(windows),
+            "ui": self.ui_url, "downloads": self.downloads_json(), "download_dir": self.download_dir(),
         });
         if let Some(tls) = &self.tls {
             let dir = self.state_file.with_file_name(join::JOIN_DIR);

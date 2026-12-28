@@ -255,6 +255,19 @@ if [ "$uninstall" = yes ]; then
     exit 0
 fi
 
+# The archive for all systems has one package for each.
+packages=
+docs=$src/docs
+temp_dirs=
+trap 'rm -rf $temp_dirs' EXIT # no spaces in names of mktemp
+if [ -d "$src/packages" ]; then
+    packages=$src/packages
+    package=corefarm-$(uname -m)-unknown-linux-musl
+    [ -f "$packages/$package.tar.gz" ] || die "there is no package for this machine ($(uname -m))"
+    temp_dirs=$(mktemp -d)
+    tar xzf "$packages/$package.tar.gz" -C "$temp_dirs"
+    src=$temp_dirs/$package
+fi
 binaries="corefarm corefarmd corefarm-helper corefarm-coordinator"
 for f in $binaries systemd/corefarm-helper.service systemd/corefarm-coordinator.service; do
     [ -f "$src/$f" ] || die "$src/$f is missing; run setup.sh from the unpacked archive"
@@ -434,7 +447,7 @@ if [ "$certs" = new ]; then
 fi
 if [ "$certs" = code ] || [ "$certs" = password ]; then
     tls=$(mktemp -d)
-    trap 'rm -rf "$tls"' EXIT
+    temp_dirs="$temp_dirs $tls"
 fi
 if [ "$certs" = password ]; then
     printf '%s\n' "$password" | "$prefix/corefarm" certs join "$join" --password-file - --out "$tls" >/dev/null ||
@@ -463,6 +476,36 @@ helper_code=
 user_code=
 if [ "$certs" = new ]; then helper_code=$(invite --helper-machine); fi
 if [ -n "$user" ]; then user_code=$(invite --name "$user"); fi
+
+if [ "$coordinator" = yes ] && [ -d "$docs" ]; then
+    # Served by the web UI.
+    rm -rf "$prefix/docs.new"
+    cp -R "$docs" "$prefix/docs.new"
+    chown -R root:root "$prefix/docs.new"
+    chmod -R u=rwX,go=rX "$prefix/docs.new"
+    rm -rf "$prefix/docs"
+    mv "$prefix/docs.new" "$prefix/docs"
+fi
+
+# Packages for the "Add cores" dialog of the web UI: all, or this one again.
+if [ "$coordinator" = yes ] && [ -n "$packages" ]; then
+    install -d -o root -g root -m 0755 "$prefix/state/downloads"
+    for f in "$packages"/corefarm-*; do
+        put 0644 root "$f" "$prefix/state/downloads/${f##*/}"
+    done
+elif [ "$coordinator" = yes ]; then
+    name=corefarm-$(uname -m)-unknown-linux-musl
+    install -d -o root -g root -m 0755 "$prefix/state/downloads" "$prefix/state/downloads/.new/$name/systemd"
+    pack=$prefix/state/downloads/.new
+    for f in $binaries setup.sh README.md config.toml.example systemd/corefarmd.service \
+        systemd/corefarm-helper.service systemd/corefarm-coordinator.service; do
+        [ ! -f "$src/$f" ] || cp "$src/$f" "$pack/$name/$f"
+    done
+    tar czf "$pack/$name.tar.gz" -C "$pack" "$name"
+    chmod 0644 "$pack/$name.tar.gz"
+    mv -f "$pack/$name.tar.gz" "$prefix/state/downloads/"
+    rm -rf "$pack"
+fi
 
 for name in $services; do
     unit=$prefix/systemd/$name.service

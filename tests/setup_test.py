@@ -6,9 +6,11 @@ For throwaway machines (CI): it installs system services, checks them, runs
 the setup again as an upgrade and uninstalls. Linux and Windows.
 """
 
+import hashlib
 import json
 import os
 import pathlib
+import platform
 import re
 import shutil
 import subprocess
@@ -136,9 +138,29 @@ def main():
     expect(run(redeem + [code, "--role", "helper", "--out", "later"], out))
 
     cookie = login()
-    code = api("/api/join-code", {}, cookie)[0]["code"]
+    guide = api("/api/join-code", {}, cookie)[0]
+    code = guide["code"]
     assert code.split("/")[0] == helper_code.split("/")[0], "the web UI must use the same address"
     expect(run(redeem + [code, "--role", "helper", "--out", "from-ui"], out))
+
+    print("=== the archive for other machines")
+    machine = {"AMD64": "x86_64-pc-windows", "x86_64": "x86_64-unknown-linux"}.get(platform.machine(), "aarch64")
+    (download,) = [d for target, d in guide["downloads"].items() if target.startswith(machine)]
+    bundle = (archive / "packages").is_dir()
+    assert len(guide["downloads"]) == (3 if bundle else 1)
+    with urllib.request.urlopen(f"{guide['ui']}/download/{download['file']}", timeout=20) as r:  # no login
+        content = r.read()
+    assert hashlib.sha256(content).hexdigest() == download["sha256"]
+    (out / download["file"]).write_bytes(content)
+    shutil.unpack_archive(out / download["file"], out)
+    unpacked = out / re.sub(r"\.(zip|tar\.gz)$", "", download["file"])
+    if bundle:
+        with urllib.request.urlopen("http://127.0.0.1:7680/docs/", timeout=10) as r:  # no login
+            assert r.url.startswith("http://127.0.0.1"), "not the public documentation"
+            assert b"corefarm" in r.read()
+    names = {p.name for p in unpacked.iterdir()}
+    assert script[-1].endswith(tuple(names)), "the setup script is in it"
+    assert bundle or names == {p.name for p in archive.iterdir()}
 
     print("=== password")
     address = helper_code.split("/")[0]
