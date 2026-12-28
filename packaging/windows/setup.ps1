@@ -470,6 +470,19 @@ function Read-Log([string]$name, [long]$from) {
         return (New-Object IO.StreamReader($stream)).ReadToEnd()
     } finally { $stream.Dispose() }
 }
+# Waits until the log of the helper has $text, for up to $seconds. Else it stops with $problem.
+function Wait-Helper([string]$text, [int]$seconds, [string]$problem) {
+    $tries = 0
+    while ((Read-Log 'corefarm-helper' $from['corefarm-helper']) -notmatch $text) {
+        $stopped = (Get-Service -Name 'corefarm-helper').Status -ne 'Running'
+        if ($stopped -or ++$tries -gt $seconds) {
+            Write-Host (Read-Log 'corefarm-helper' $from['corefarm-helper'])
+            if ($stopped) { throw 'corefarm-helper stopped, see the log above' }
+            throw $problem
+        }
+        Start-Sleep -Seconds 1
+    }
+}
 if ($NoStart) {
     Write-Host 'The services are not started; they start with Windows.'
 } else {
@@ -492,14 +505,10 @@ if ($NoStart) {
         Write-Host "$s is running"
     }
     if ($isHelper) {
-        $tries = 0
-        while ((Read-Log 'corefarm-helper' $from['corefarm-helper']) -notmatch 'registered with coordinator') {
-            if (++$tries -gt 15) {
-                Write-Host (Read-Log 'corefarm-helper' $from['corefarm-helper'])
-                throw "the helper can't reach its coordinator, see the log above; check [helper] in $config and the firewall"
-            }
-            Start-Sleep -Seconds 1
-        }
+        # It first looks at all compilers. That can take a while on a slow disk.
+        Wait-Helper 'listening on' 90 'the helper did not start in time'
+        Wait-Helper 'registered with coordinator' 15 `
+            "the helper can't reach its coordinator, see the log above; check [helper] in $config and the firewall"
         Write-Host 'The helper is registered with its coordinator'
     }
 }
