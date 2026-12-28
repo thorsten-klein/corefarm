@@ -150,3 +150,17 @@ def test_config_file(farm, project, tmp_path, reference_output, needs_make):
                        timeout=10)
     assert r.returncode != 0
     assert "local_slot" in r.stderr
+
+
+def test_own_helper_is_only_used_without_local_slots(farm):
+    c = farm.coord()
+    farm.helper(sandbox=False, extra=["--coordinator", c.addr, "--name", "own"])
+    farm.start(static_helpers=False, coordinator=c.addr, local_slots=1)
+    wait_for(lambda: "helper own " in farm.daemon.text(), "daemon to get the helper")
+    assert "runs on this machine: not used" in farm.daemon.text()
+    assert "(from coordinator)" not in farm.daemon.text()
+    farm.daemon.stop()
+
+    farm.start(static_helpers=False, coordinator=c.addr, local_slots=0)
+    wait_for(lambda: "(from coordinator)" in farm.daemon.text(), "daemon to use the helper")
+    assert "not used" not in farm.daemon.text()

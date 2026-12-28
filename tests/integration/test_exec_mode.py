@@ -154,3 +154,13 @@ def test_helper_without_sandbox_gets_compile_jobs(farm, home_project, needs_make
     assert len(farm.daemon.jobs("compile")) == NSRC
     assert not farm.daemon.jobs("exec")
     assert shutil.which("make")
+
+
+@pytest.mark.skipif(not os.path.exists("/etc/locale.alias"), reason="no /etc/locale.alias here")
+def test_locale_alias_is_readable(exec_farm, home_project):
+    """Compilers read it with most locales, so without it no job stays remote."""
+    exec_farm.run([exec_farm.wrapper(), "sh", "-c", "cat /etc/locale.alias > out.txt"], cwd=home_project,
+                  COREFARM_EXEC="sh", PATH=SYSTEM_PATH)
+    assert (home_project / "out.txt").read_bytes() == open("/etc/locale.alias", "rb").read()
+    assert not exec_farm.daemon.lines("fallback"), exec_farm.daemon.text()
+    assert exec_farm.daemon.jobs("exec")

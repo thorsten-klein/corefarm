@@ -191,6 +191,10 @@ Behaviour
 
   Jobs already running on a helper that is no longer offered finish
   normally.
+* A helper from the coordinator that runs on the same machine is not used:
+  the local slots already use its cores. ``corefarmd`` knows it by the host
+  name or by its address. With ``--local-slots 0`` it is used, and so is a
+  helper given with :option:`--helper`.
 * A helper that fails during a job is skipped for 30 seconds. So is a helper
   that rejects a job because it has paused itself (schedule, load, disabled
   in the coordinator).

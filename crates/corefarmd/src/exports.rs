@@ -43,6 +43,8 @@ pub const SYSTEM_ROOTS: &[&str] = &[
     "/etc/ld.so.cache",
     "/etc/ld.so.conf",
     "/etc/ld.so.conf.d",
+    // Programs read it with most locales: /usr/share/locale/locale.alias is a link to it on Debian.
+    "/etc/locale.alias",
 ];
 
 #[derive(Debug, PartialEq, Eq)]
