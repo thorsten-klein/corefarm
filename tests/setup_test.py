@@ -3,7 +3,7 @@
     python tests/setup_test.py ARCHIVE_DIR
 
 For throwaway machines (CI): it installs system services, checks them, runs
-the setup again as an upgrade and uninstalls. Linux, macOS and Windows.
+the setup again as an upgrade and uninstalls. Linux and Windows.
 """
 
 import json

@@ -41,17 +41,14 @@ contains:
        ``corefarm_<version>-1_arm64.deb``, ``corefarm-<version>-1.aarch64.rpm``
    * - Windows x86_64
      - ``corefarm-<version>-x86_64-pc-windows-msvc.zip``
-   * - macOS (Apple silicon, Intel)
-     - ``corefarm-<version>-aarch64-apple-darwin.tar.gz``,
-       ``corefarm-<version>-x86_64-apple-darwin.tar.gz``
    * - all
      - ``SHA256SUMS`` (checksums of all files), ``install.sh``,
        ``corefarm-<version>-docs.pdf`` (this documentation as PDF)
 
 Each archive and package contains all four binaries. The Linux binaries are
 static, so the same files work on every distribution, with glibc (tested from
-2.27) or musl. The macOS programs are not signed by Apple. ``setup.sh`` lets
-them run; otherwise use ``xattr -d com.apple.quarantine FILE``.
+2.27) or musl. There are no macOS builds for now; on macOS, build
+:ref:`from source <from-source>`.
 
 Builds of the ``develop`` branch, including the packages, are attached to
 each run of the *Build* workflow on GitHub Actions.
@@ -138,14 +135,14 @@ example config file (``config.toml.example``).
 
 .. _setup-script:
 
-Setup script (Linux, macOS, Windows)
-^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
+Setup script (Linux, Windows)
+^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
 
-Every archive has a setup script. Unpack the archive anywhere and run it:
+The Linux and Windows archives have a setup script. Unpack the archive anywhere and run it:
 
 .. code-block:: console
 
-   $ ./setup.sh          # Linux, macOS
+   $ ./setup.sh          # Linux
 
 .. code-block:: doscon
 
@@ -163,9 +160,6 @@ checks that they work.
    * - Linux
      - ``/opt/corefarm``
      - systemd
-   * - macOS
-     - ``/opt/corefarm``
-     - launchd daemons, running as ``_corefarm``
    * - Windows
      - ``C:\Program Files\corefarm`` (programs, CA),
        ``C:\ProgramData\corefarm`` (settings, state, logs)
@@ -173,8 +167,8 @@ checks that they work.
 
 On the coordinator it also writes two files to the current directory:
 
-* ``helper-certs.tar`` for further helper machines, on any system. Run the
-  setup script there and give it this file.
+* ``helper-certs.tar`` for further helper machines, Linux or Windows. Run
+  the setup script there and give it this file.
 * ``NAME.tar`` for a developer: ``corefarm init --join NAME.tar`` (see
   :ref:`join-bundle`).
 

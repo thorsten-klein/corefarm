@@ -1,13 +1,12 @@
 #!/bin/sh
-# Sets up corefarm services from the unpacked Linux or macOS archive, all in one
+# Sets up corefarm services from the unpacked Linux archive, all in one
 # directory (default: /opt/corefarm). Asks for what it needs; every answer can
 # also be given as an option. Run it again to upgrade.
 #
 #   ./setup.sh
 #
-# Outside that directory it only adds a service user, the systemd links or
-# launchd files and, if wanted, firewall rules. Join files go to the current
-# directory. On Windows, use setup.cmd.
+# Outside that directory it only adds the `corefarm` user, the systemd links
+# and, if wanted, ufw rules. Join files go to the current directory.
 set -eu
 
 usage() {
@@ -30,10 +29,10 @@ Asks for every value that is not given as an option.
   --no-tls           no certificates: anyone on the network can run jobs here
   --user NAME        create the join file NAME.tar for a developer machine
   --no-user          don't create one
-  --firewall, --no-firewall         open the firewall (ufw, macOS)?
+  --firewall, --no-firewall         open the ports in ufw?
   --no-start         install only, don't enable or start the services
   -y, --yes          don't ask, use the defaults
-  --uninstall        stop the services and remove them from the system
+  --uninstall        stop the services and remove their systemd links
   -h, --help         show this help
 
 An existing config.toml and existing certificates are kept.
@@ -45,12 +44,6 @@ die() {
     exit 1
 }
 
-os=$(uname -s)
-case $os in
-    Linux) svc_user=corefarm ;;
-    Darwin) svc_user=_corefarm ;;
-    *) die "$os is not supported (on Windows, run setup.cmd)" ;;
-esac
 src=$(cd "$(dirname "$0")" && pwd)
 for arg in "$@"; do
     case $arg in -h | --help)
@@ -116,7 +109,7 @@ done
 ok_prefix() {
     case $1 in
         *[!A-Za-z0-9/._-]*) echo "only letters, digits and / . _ - are allowed" ;;
-        /home/* | /root/* | /Users/* | /tmp/* | /private/* | /run/*) echo "the services can't run from there" ;;
+        /home/* | /root/* | /tmp/* | /run/*) echo "the services can't run from there" ;;
         /*/*) return 0 ;;
         *) echo "must be a directory of its own, like /opt/corefarm" ;;
     esac
@@ -209,168 +202,27 @@ check --join "$join" ok_join
 check --slots "$slots" ok_slots
 check --tls "$tls" ok_tls
 check --user "$user" ok_user
+command -v systemctl >/dev/null 2>&1 || die "needs systemd"
 
-# --- What differs between Linux (systemd) and macOS (launchd) ---
-# NAME is corefarm-helper or corefarm-coordinator.
-#   svc_file NAME      where the system looks for the service
-#   ours NAME          is it installed from $prefix?
-#   svc_write NAME     writes its definition
-#   svc_start NAME     enables and (re)starts it
-#   svc_running NAME   is it running?
-#   svc_log NAME       its log since svc_start
-#   svc_remove NAME    stops and removes it
-
-if [ "$os" = Linux ]; then
-    command -v systemctl >/dev/null 2>&1 || die "needs systemd"
-
-    svc_file() { echo "/etc/systemd/system/$1.service"; }
-    ours() { [ "$(readlink "$(svc_file "$1")")" = "$prefix/systemd/$1.service" ]; }
-    svc_write() {
-        install -d -o root -g root -m 0755 "$prefix/systemd"
-        unit=$prefix/systemd/$1.service
-        sed -e "s#/usr/bin/#$prefix/#g" -e "s#/etc/corefarm/#$prefix/#g" \
-            -e "s#/var/lib/corefarm#$prefix/state#g" -e '/^StateDirectory=/d' \
-            "$src/systemd/$1.service" >"$unit.new"
-        chmod 0644 "$unit.new"
-        mv -f "$unit.new" "$unit"
-        systemctl daemon-reload
-    }
-    svc_start() {
-        systemctl enable --quiet "$prefix/systemd/$1.service"
-        systemctl restart "$1.service"
-    }
-    svc_running() { systemctl is-active --quiet "$1.service"; }
-    svc_log() {
-        journalctl "_SYSTEMD_INVOCATION_ID=$(systemctl show -p InvocationID --value "$1.service")" \
-            --no-pager -o cat 2>/dev/null
-    }
-    svc_remove() { systemctl disable --now "$1.service"; }
-    main_ip() { ip -4 route get 192.0.2.1 2>/dev/null | sed -n 's/.* src \([0-9.]*\).*/\1/p'; }
-    create_user() {
-        ! getent passwd "$svc_user" >/dev/null 2>&1 || return 0
-        nologin=/usr/sbin/nologin
-        [ -x "$nologin" ] || nologin=/sbin/nologin
-        useradd --system --user-group --home-dir "$prefix/state" --shell "$nologin" \
-            --comment "corefarm services" "$svc_user"
-    }
-    delete_user_cmd="userdel $svc_user"
-    firewall_active() {
-        command -v ufw >/dev/null 2>&1 && LC_ALL=C ufw status 2>/dev/null | grep -q '^Status: active'
-    }
-    firewall_open() {
-        for port in $ports; do ufw allow "$port/tcp" >/dev/null; done
-    }
-else
-    svc_file() { echo "/Library/LaunchDaemons/dev.corefarm.$1.plist"; }
-    ours() { grep -qF "<string>$prefix/$1</string>" "$(svc_file "$1")" 2>/dev/null; }
-    svc_write() {
-        install -d -o "$svc_user" -g "$svc_user" -m 0750 "$prefix/state/log"
-        if [ "$1" = corefarm-helper ]; then
-            option=--workdir value=$prefix/state/helper
-        else
-            option=--state value=$prefix/state/coordinator.json
-        fi
-        file=$(svc_file "$1")
-        cat >"$file.new" <<EOT
-<?xml version="1.0" encoding="UTF-8"?>
-<!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
-<plist version="1.0">
-<dict>
-  <key>Label</key><string>dev.corefarm.$1</string>
-  <key>UserName</key><string>$svc_user</string>
-  <key>ProgramArguments</key>
-  <array>
-    <string>$prefix/$1</string>
-    <string>--config</string><string>$prefix/config.toml</string>
-    <string>$option</string><string>$value</string>
-  </array>
-  <key>EnvironmentVariables</key>
-  <dict>
-    <key>PATH</key><string>/usr/local/bin:/opt/homebrew/bin:/usr/bin:/bin:/usr/sbin:/sbin</string>
-    <key>HOME</key><string>$prefix/state</string>
-  </dict>
-  <key>RunAtLoad</key><true/>
-  <key>KeepAlive</key><true/>
-  <key>StandardErrorPath</key><string>$prefix/state/log/$1.log</string>
-</dict>
-</plist>
-EOT
-        chown root:wheel "$file.new"
-        chmod 0644 "$file.new"
-        mv -f "$file.new" "$file"
-    }
-    svc_stop() {
-        launchctl bootout "system/dev.corefarm.$1" 2>/dev/null || true
-        # bootout returns before the service is gone.
-        tries=0
-        while launchctl print "system/dev.corefarm.$1" >/dev/null 2>&1 && [ "$tries" -lt 20 ]; do
-            tries=$((tries + 1))
-            sleep 1
-        done
-    }
-    svc_start() {
-        svc_stop "$1"
-        # Keep one old log, so svc_log only shows this start.
-        log=$prefix/state/log/$1.log
-        [ ! -f "$log" ] || mv -f "$log" "$log.old"
-        launchctl enable "system/dev.corefarm.$1"
-        launchctl bootstrap system "$(svc_file "$1")"
-    }
-    svc_running() { launchctl print "system/dev.corefarm.$1" 2>/dev/null | grep -q 'state = running'; }
-    svc_log() { cat "$prefix/state/log/$1.log" 2>/dev/null; }
-    svc_remove() {
-        svc_stop "$1"
-        rm -f "$(svc_file "$1")"
-    }
-    main_ip() {
-        interface=$(route -n get default 2>/dev/null | sed -n 's/.*interface: //p')
-        [ -z "$interface" ] || ipconfig getifaddr "$interface"
-    }
-    create_user() {
-        ! dscl . -read "/Users/$svc_user" >/dev/null 2>&1 || return 0
-        # A free id in the range macOS keeps for services.
-        id=300
-        while dscl . -list /Users UniqueID | grep -q " $id\$" ||
-            dscl . -list /Groups PrimaryGroupID | grep -q " $id\$"; do
-            id=$((id + 1))
-        done
-        dscl . -create "/Groups/$svc_user"
-        dscl . -create "/Groups/$svc_user" PrimaryGroupID "$id"
-        dscl . -create "/Users/$svc_user"
-        dscl . -create "/Users/$svc_user" UniqueID "$id"
-        dscl . -create "/Users/$svc_user" PrimaryGroupID "$id"
-        dscl . -create "/Users/$svc_user" UserShell /usr/bin/false
-        dscl . -create "/Users/$svc_user" NFSHomeDirectory "$prefix/state"
-        dscl . -create "/Users/$svc_user" RealName "corefarm services"
-        dscl . -create "/Users/$svc_user" IsHidden 1
-    }
-    delete_user_cmd="dscl . -delete /Users/$svc_user && sudo dscl . -delete /Groups/$svc_user"
-    # The macOS firewall works per program, not per port.
-    fw=/usr/libexec/ApplicationFirewall/socketfilterfw
-    firewall_active() { "$fw" --getglobalstate 2>/dev/null | grep -q 'enabled'; }
-    firewall_open() {
-        for name in $services; do
-            "$fw" --add "$prefix/$name" >/dev/null
-            "$fw" --unblockapp "$prefix/$name" >/dev/null
-        done
-    }
-fi
+units_dir=/etc/systemd/system
+# ours NAME: is the service installed from $prefix?
+ours() {
+    [ "$(readlink "$units_dir/$1.service")" = "$prefix/systemd/$1.service" ]
+}
 
 if [ "$uninstall" = yes ]; then
     prefix=${prefix:-/opt/corefarm}
     for name in corefarm-helper corefarm-coordinator; do
         ours "$name" || continue
-        svc_remove "$name"
-        echo "removed $name"
+        systemctl disable --now "$name.service"
+        echo "removed $name.service"
     done
-    echo "Files are kept. To delete them: sudo rm -r $prefix && sudo $delete_user_cmd"
+    echo "Files are kept. To delete them: sudo rm -r $prefix && sudo userdel corefarm"
     exit 0
 fi
 
 binaries="corefarm corefarmd corefarm-helper corefarm-coordinator"
-needed=$binaries
-[ "$os" != Linux ] || needed="$needed systemd/corefarm-helper.service systemd/corefarm-coordinator.service"
-for f in $needed; do
+for f in $binaries systemd/corefarm-helper.service systemd/corefarm-coordinator.service; do
     [ -f "$src/$f" ] || die "$src/$f is missing; run setup.sh from the unpacked archive"
 done
 
@@ -395,13 +247,13 @@ services=
 [ "$helper" = no ] || services="$services corefarm-helper"
 [ -n "$services" ] || die "nothing to do: choose the coordinator, a helper or both (see --help)"
 for name in $services; do
-    if [ -e "$(svc_file "$name")" ] && ! ours "$name"; then
-        die "$(svc_file "$name") belongs to another installation; remove it first"
+    if [ -e "$units_dir/$name.service" ] && ! ours "$name"; then
+        die "$units_dir/$name.service belongs to another installation; remove it first"
     fi
 done
 
 if [ "$coordinator" = yes ]; then
-    ip=$(main_ip) || ip=
+    ip=$(ip -4 route get 192.0.2.1 2>/dev/null | sed -n 's/.* src \([0-9.]*\).*/\1/p') || ip=
     ask address "Name or IP under which other machines reach this one" "$ip" ok_host
 fi
 if [ "$helper" = yes ]; then
@@ -454,10 +306,10 @@ fi
 ports=
 [ "$coordinator" = no ] || ports="$ports 7690"
 [ "$helper" = no ] || ports="$ports 7700"
-if firewall_active; then
+if command -v ufw >/dev/null 2>&1 && LC_ALL=C ufw status 2>/dev/null | grep -q '^Status: active'; then
     default=no
     [ "$interactive" = no ] || default=yes
-    ask_yes_no firewall "Open TCP port(s)$ports in the firewall? (yes/no)" "$default"
+    ask_yes_no firewall "Open TCP port(s)$ports in ufw? (yes/no)" "$default"
 else
     firewall=none
 fi
@@ -476,18 +328,21 @@ give() {
 }
 
 echo
-create_user
-install -d -o root -g 0 -m 0755 "$prefix"
-install -d -o "$svc_user" -g "$svc_user" -m 0750 "$prefix/state" "$prefix/state/helper"
-install -d -o "$svc_user" -g "$svc_user" -m 0700 "$prefix/tls"
+if ! getent passwd corefarm >/dev/null 2>&1; then
+    nologin=/usr/sbin/nologin
+    [ -x "$nologin" ] || nologin=/sbin/nologin
+    useradd --system --user-group --home-dir "$prefix/state" --shell "$nologin" \
+        --comment "corefarm services" corefarm
+fi
+install -d -o root -g root -m 0755 "$prefix" "$prefix/systemd"
+install -d -o corefarm -g corefarm -m 0750 "$prefix/state" "$prefix/state/helper"
+install -d -o corefarm -g corefarm -m 0700 "$prefix/tls"
 for f in $binaries; do
     put 0755 root "$src/$f" "$prefix/$f"
-    # Downloaded files are quarantined on macOS; the services could not start.
-    [ "$os" != Darwin ] || xattr -d com.apple.quarantine "$prefix/$f" 2>/dev/null || true
 done
 
 if [ "$certs" = new ]; then
-    install -d -o root -g 0 -m 0700 "$prefix/ca"
+    install -d -o root -g root -m 0700 "$prefix/ca"
     "$prefix/corefarm" certs init "$prefix/ca" >/dev/null
     tls=$prefix/ca
     (umask 077 && tar cf helper-certs.tar -C "$prefix/ca" ca.pem helper.pem helper.key)
@@ -502,7 +357,7 @@ if [ "$certs" = new ] || [ "$certs" = path ]; then
         tls=$unpacked
     fi
     for f in ca.pem helper.pem helper.key revoked.txt; do
-        [ ! -f "$tls/$f" ] || put 0600 "$svc_user" "$tls/$f" "$prefix/tls/$f"
+        [ ! -f "$tls/$f" ] || put 0600 corefarm "$tls/$f" "$prefix/tls/$f"
     done
 fi
 if [ -n "$user" ]; then
@@ -510,6 +365,15 @@ if [ -n "$user" ]; then
         --coordinator "$address:7690" -o "$user.tar" >/dev/null)
     give "$user.tar"
 fi
+
+for name in $services; do
+    unit=$prefix/systemd/$name.service
+    sed -e "s#/usr/bin/#$prefix/#g" -e "s#/etc/corefarm/#$prefix/#g" \
+        -e "s#/var/lib/corefarm#$prefix/state#g" -e '/^StateDirectory=/d' \
+        "$src/systemd/$name.service" >"$unit.new"
+    chmod 0644 "$unit.new"
+    mv -f "$unit.new" "$unit"
+done
 
 tls_line() {
     [ "$certs" = none ] || echo "tls = \"$prefix/tls\""
@@ -539,30 +403,36 @@ if [ "$helper" = yes ] && ! has_section helper; then
     } >>"$config"
 fi
 if [ "$firewall" = yes ]; then
-    firewall_open
+    for port in $ports; do ufw allow "$port/tcp" >/dev/null; done
 fi
-for name in $services; do svc_write "$name"; done
+systemctl daemon-reload
 echo "installed corefarm to $prefix"
 
 # 3. Start, and check that it works.
 if [ "$start" = no ]; then
-    echo "the services are not started; run setup.sh without --no-start to start them"
+    for name in $services; do
+        echo "start it with: sudo systemctl enable --now $prefix/systemd/$name.service"
+    done
 else
-    for name in $services; do svc_start "$name"; done
+    for name in $services; do
+        systemctl enable --quiet "$prefix/systemd/$name.service"
+        systemctl restart "$name.service"
+    done
     sleep 2
     for name in $services; do
-        if ! svc_running "$name"; then
-            svc_log "$name" | tail -n 15 >&2
+        if ! systemctl is-active --quiet "$name.service"; then
+            journalctl -u "$name.service" -n 15 --no-pager -o cat >&2 || true
             die "$name does not run, see the log above"
         fi
         echo "$name is running"
     done
     if [ "$helper" = yes ]; then
+        pid=$(systemctl show -p MainPID --value corefarm-helper.service)
         tries=0
-        until svc_log corefarm-helper | grep -q "registered with coordinator"; do
+        until journalctl "_PID=$pid" --no-pager -o cat 2>/dev/null | grep -q "registered with coordinator"; do
             tries=$((tries + 1))
             if [ "$tries" -gt 15 ]; then
-                svc_log corefarm-helper | tail -n 15 >&2
+                journalctl "_PID=$pid" -n 15 --no-pager -o cat >&2 || true
                 die "the helper can't reach its coordinator, see the log above; check [helper] in $config and the firewall"
             fi
             sleep 1

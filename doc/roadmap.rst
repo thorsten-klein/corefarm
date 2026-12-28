@@ -79,5 +79,5 @@ Known limitations
   entry contents.
 * No tray icon and no MSI installer yet; helpers are controlled with
   ``corefarm-helper status|pause|resume``.
-* The macOS programs are not signed, and CI only tests the setup there.
+* No macOS release archives or CI jobs for now; build from source.
 * Helper schedules use UTC on Windows.

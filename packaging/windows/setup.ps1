@@ -383,7 +383,7 @@ if ($isCoordinator) { Write-Host 'Web UI, on this machine: http://127.0.0.1:7680
 if ($certs -eq 'new') {
     Write-Host "More helpers: copy $helperTar to the machine and run there:"
     Write-Host "  setup.cmd -NoCoordinator -Helper -Join ${Address}:7690 -Tls helper-certs.tar"
-    Write-Host "  (Linux, macOS: ./setup.sh --no-coordinator --helper --join ${Address}:7690 --tls helper-certs.tar)"
+    Write-Host "  (Linux: ./setup.sh --no-coordinator --helper --join ${Address}:7690 --tls helper-certs.tar)"
     Write-Host "$caDir\ca.key signs new certificates: make a backup and keep it secret."
 }
 if ($User) {

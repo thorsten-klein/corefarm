@@ -46,8 +46,6 @@ jobs:
           - { target: x86_64-unknown-linux-musl, os: ubuntu-latest }
           - { target: aarch64-unknown-linux-musl, os: ubuntu-24.04-arm }
           - { target: x86_64-pc-windows-msvc, os: windows-latest }
-          - { target: aarch64-apple-darwin, os: macos-latest }
-          - { target: x86_64-apple-darwin, os: macos-latest }
     runs-on: ${{ matrix.os }}
     steps:
       - uses: actions/checkout@v7
@@ -100,9 +98,7 @@ jobs:
           if [[ -n "$ext" ]]; then
             cp packaging/windows/install-service.ps1 packaging/windows/setup.ps1 packaging/windows/setup.cmd "dist/$name/"
           else
-            cp packaging/setup.sh "dist/$name/"
-          fi
-          if [[ "${{ matrix.target }}" == *linux* ]]; then
+            cp packaging/linux/setup.sh "dist/$name/"
             # For setup.sh and packaging/install.sh --helper / --coordinator.
             mkdir "dist/$name/systemd"
             cp packaging/linux/systemd/*.service "dist/$name/systemd/"
@@ -117,10 +113,8 @@ jobs:
           mv "$name" "$RUNNER_TEMP/unpacked"
           ls -l
 
-      # Really installs the services on this runner. Not for x86_64 macOS,
-      # which is cross-compiled.
+      # Really installs the services on this runner.
       - name: Setup script
-        if: matrix.target != 'x86_64-apple-darwin'
         shell: bash
         run: |
           python=python3
