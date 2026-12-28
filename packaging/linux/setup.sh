@@ -566,16 +566,19 @@ echo "installed corefarm to $prefix"
 
 # Waits until the log of the helper ($pid) has the text $1, for up to $2 seconds. Else it stops with the error $3.
 wait_for_helper() {
+    text=$1
+    seconds=$2
+    problem=$3
     tries=0
-    until journalctl "_PID=$pid" --no-pager -o cat 2>/dev/null | grep -q "$1"; do
+    until journalctl "_PID=$pid" --no-pager -o cat 2>/dev/null | grep -q "$text"; do
         tries=$((tries + 1))
         if [ "$(systemctl show -p MainPID --value corefarm-helper.service)" != "$pid" ]; then
             journalctl "_PID=$pid" -n 15 --no-pager -o cat >&2 || true
             die "corefarm-helper stopped, see the log above"
         fi
-        if [ "$tries" -gt "$2" ]; then
+        if [ "$tries" -gt "$seconds" ]; then
             journalctl "_PID=$pid" -n 15 --no-pager -o cat >&2 || true
-            die "$3"
+            die "$problem"
         fi
         sleep 1
     done
