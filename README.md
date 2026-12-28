@@ -369,7 +369,8 @@ sudo sysctl -w kernel.apparmor_restrict_unprivileged_userns=0
 | `COREFARM_CACHE_REMOTE_READ_ONLY` | `corefarm` | `1`: download from the shared cache, never upload |
 | `COREFARM_CACHE_REMOTE_CA` | `corefarm` | CA certificate of an `https` shared cache (default: `ca.pem` in `[daemon] tls`) |
 | `COREFARM_CACHE_BASEDIR` | `corefarm` | Checkout/SDK directories whose location doesn't matter for cache hits (`:`-separated), like ccache's `base_dir` |
-| `COREFARM_CONFIG` | all | Config file to read; no other file is considered |
+| `COREFARM_CONFIG` | all | Config file to read instead of the user's or the system's |
+| `COREFARM_CONFIGS` | all | Additional config files (`:`-separated), merged with that file: lists add up, for other settings the first file wins |
 | `COREFARM_FS_TRACE` | `corefarm-helper` | File to log every file request of sandboxed jobs to, for debugging |
 
 ## Result cache
@@ -470,7 +471,8 @@ Settings survive restarts (`--state`, default
 
 Optional. One TOML file with a section per program, read from
 `$COREFARM_CONFIG`, `~/.config/corefarm/config.toml` or
-`/etc/corefarm/config.toml` (first one found). Command line options override
+`/etc/corefarm/config.toml` (first one found). `$COREFARM_CONFIGS` adds more
+files, for example one in the repository of a project. Command line options override
 it; unknown keys are errors.
 
 ```toml

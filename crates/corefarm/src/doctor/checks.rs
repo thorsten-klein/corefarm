@@ -63,6 +63,27 @@ fn config_hint() -> String {
 }
 
 fn check_config(r: &mut Report) -> Config {
+    let main = check_main_config(r);
+    let more = Config::additional();
+    if more.is_empty() {
+        return main;
+    }
+    let mut ok = true;
+    for p in &more {
+        match Config::from_file(p) {
+            Ok(_) => r.add(CONFIG, Level::Ok, format!("additional config file {}", p.display())),
+            Err(e) => {
+                ok = false;
+                r.add(CONFIG, Level::Fail, format!("additional config file {} is missing or invalid", p.display()))
+                    .detail(format!("{e:#}"))
+                    .fix("correct the file, or remove it from COREFARM_CONFIGS")
+            }
+        };
+    }
+    if ok { Config::load_strict().unwrap_or(main) } else { main }
+}
+
+fn check_main_config(r: &mut Report) -> Config {
     let explicit = std::env::var_os("COREFARM_CONFIG").filter(|p| !p.is_empty());
     match Config::path() {
         Some(p) => match Config::from_file(&p) {

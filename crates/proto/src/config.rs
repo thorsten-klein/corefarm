@@ -6,6 +6,9 @@
 //!    (Windows: `%APPDATA%\corefarm\config.toml`)
 //! 3. `/etc/corefarm/config.toml` (Unix)
 //!
+//! `$COREFARM_CONFIGS` lists more files, separated like in `PATH`. They are
+//! merged with that file, see [`merge`].
+//!
 //! Every setting is optional, and command line options override it. Path
 //! settings may start with `~` and contain `$VAR` / `${VAR}`, which are
 //! expanded from the environment of the program reading the file, so one
@@ -268,23 +271,40 @@ impl Config {
         out
     }
 
-    /// The config file in use, if any.
+    /// The files named by `$COREFARM_CONFIGS`, existing or not.
+    pub fn additional() -> Vec<PathBuf> {
+        let list = std::env::var_os("COREFARM_CONFIGS").unwrap_or_default();
+        std::env::split_paths(&list).filter(|p| !p.as_os_str().is_empty()).collect()
+    }
+
+    /// The system's or user's config file in use, if any.
     pub fn path() -> Option<PathBuf> {
         Self::candidates().into_iter().find(|p| p.is_file())
     }
 
-    /// Loads the config file, failing on unreadable or invalid files. Used by
-    /// the daemons, which should refuse to start with a broken config.
+    /// Loads and merges the config files, failing on missing, unreadable or
+    /// invalid ones. Used by the daemons, which should refuse to start with a
+    /// broken config.
     pub fn load_strict() -> anyhow::Result<Config> {
-        match Self::path() {
-            Some(p) => Self::from_file(&p),
-            None => {
-                if let Some(p) = std::env::var_os("COREFARM_CONFIG").filter(|p| !p.is_empty()) {
-                    anyhow::bail!("COREFARM_CONFIG={} does not exist", Path::new(&p).display());
-                }
-                Ok(Config::default())
-            }
+        let main = Self::path();
+        if let (None, Some(p)) = (&main, std::env::var_os("COREFARM_CONFIG").filter(|p| !p.is_empty())) {
+            anyhow::bail!("COREFARM_CONFIG={} does not exist", Path::new(&p).display());
         }
+        Self::from_files(main.into_iter().chain(Self::additional()))
+    }
+
+    /// Merges `files`. For single values, the first file that has one wins.
+    pub fn from_files(files: impl IntoIterator<Item = PathBuf>) -> anyhow::Result<Config> {
+        let mut all = toml::Table::new();
+        for path in files {
+            let text = read(&path)?;
+            // Alone first, so that an error names the file and the line.
+            Self::parse(&text).map_err(|e| anyhow::anyhow!("{}: {e}", path.display()))?;
+            merge(&mut all, toml::from_str(&text)?);
+        }
+        let mut c: Config = all.try_into()?;
+        c.expand_paths();
+        Ok(c)
     }
 
     /// Loads the config file, ignoring problems. Used by the wrapper, which
@@ -294,8 +314,7 @@ impl Config {
     }
 
     pub fn from_file(path: &Path) -> anyhow::Result<Config> {
-        let text = std::fs::read_to_string(path).map_err(|e| anyhow::anyhow!("read {}: {e}", path.display()))?;
-        Self::parse(&text).map_err(|e| anyhow::anyhow!("{}: {e}", path.display()))
+        Self::parse(&read(path)?).map_err(|e| anyhow::anyhow!("{}: {e}", path.display()))
     }
 
     pub fn parse(text: &str) -> anyhow::Result<Config> {
@@ -322,6 +341,38 @@ impl Config {
         expand_opt(&mut c.state);
         expand_opt(&mut c.users);
         expand_opt(&mut c.update_dir);
+    }
+}
+
+fn read(path: &Path) -> anyhow::Result<String> {
+    std::fs::read_to_string(path).map_err(|e| anyhow::anyhow!("read {}: {e}", path.display()))
+}
+
+/// Adds the settings of `more` to `all`. Lists add up. Other settings keep the
+/// value in `all`. So does `coordinator`: its list is one farm and its standbys,
+/// and the coordinator of another farm must not get in there.
+fn merge(all: &mut toml::Table, more: toml::Table) {
+    use toml::Value;
+    let list = |v: Value| if let Value::Array(a) = v { a } else { vec![v] };
+    for (key, new) in more {
+        match (all.remove(&key), new) {
+            (None, new) => all.insert(key, new),
+            (Some(Value::Table(mut old)), Value::Table(new)) => {
+                merge(&mut old, new);
+                all.insert(key, old.into())
+            }
+            // `base_dir` is one string or a list.
+            (Some(old), new) if key != "coordinator" && (old.is_array() || new.is_array() || key == "base_dir") => {
+                let mut old = list(old);
+                for v in list(new) {
+                    if !old.contains(&v) {
+                        old.push(v);
+                    }
+                }
+                all.insert(key, old.into())
+            }
+            (Some(old), _) => all.insert(key, old),
+        };
     }
 }
 
@@ -454,6 +505,46 @@ mod tests {
         // Typos are errors, not silently ignored settings.
         assert!(Config::parse("[daemon]\nlocal_slot = 3\n").is_err());
         assert!(Config::parse("[deamon]\n").is_err());
+    }
+
+    fn merged(files: &[&str]) -> anyhow::Result<Config> {
+        static COUNT: std::sync::atomic::AtomicU32 = std::sync::atomic::AtomicU32::new(0);
+        let n = COUNT.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+        let dir = std::env::temp_dir().join(format!("corefarm-configs-{}-{n}", std::process::id()));
+        std::fs::create_dir_all(&dir)?;
+        let paths: Vec<_> = (0..files.len()).map(|i| dir.join(format!("{i}.toml"))).collect();
+        for (path, text) in paths.iter().zip(files) {
+            std::fs::write(path, text)?;
+        }
+        let config = Config::from_files(paths);
+        std::fs::remove_dir_all(&dir)?;
+        config
+    }
+
+    #[test]
+    fn several_files_are_merged() {
+        let c = merged(&[
+            "[daemon]\ncoordinator = 'mine:7690'\nexports = ['/a']\nspeculate = false\n[cache]\nbase_dir = '/w1'",
+            "[daemon]\ncoordinator = ['other:7690']\nexports = ['/a', '/b']\nspeculate = true\ntimeout = 60\n\
+             [cache]\nbase_dir = '/w2'",
+            "[daemon]\ntimeout = 90\nremote_tools = ['protoc']\n[helper]\nslots = 3",
+        ])
+        .unwrap();
+        assert_eq!(c.daemon.coordinator, ["mine:7690"]);
+        assert_eq!(c.daemon.exports, [PathBuf::from("/a"), PathBuf::from("/b")]);
+        assert_eq!((c.daemon.speculate, c.daemon.timeout), (Some(false), Some(60)));
+        assert_eq!(c.daemon.remote_tools, ["protoc"]);
+        assert_eq!(c.cache.base_dir, ["/w1", "/w2"]);
+        assert_eq!(c.helper.slots, Some(3));
+        assert_eq!(merged(&[]).unwrap(), Config::default());
+    }
+
+    #[test]
+    fn errors_name_the_file() {
+        let e = merged(&["[daemon]\ntimeout = 1", "[daemon]\nbogus = 1"]).unwrap_err().to_string();
+        assert!(e.contains("1.toml") && e.contains("bogus"), "{e}");
+        let e = Config::from_files([PathBuf::from("/nonexistent/x.toml")]).unwrap_err().to_string();
+        assert!(e.contains("/nonexistent/x.toml"), "{e}");
     }
 
     #[test]

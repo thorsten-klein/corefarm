@@ -157,10 +157,16 @@ Environment variables
 
 .. envvar:: COREFARM_CONFIG
 
-   Used by all programs. The :doc:`configuration file <config-file>` to read.
-   When set, no other file is considered; ``corefarmd``,
+   Used by all programs. The :doc:`configuration file <config-file>` to read
+   instead of the user's or the system's; ``corefarmd``,
    ``corefarm-helper`` and ``corefarm-coordinator`` refuse to start if it
    doesn't exist.
+
+.. envvar:: COREFARM_CONFIGS
+
+   Used by all programs. :ref:`Additional configuration files
+   <additional-config-files>`, separated by ``:`` (Windows: ``;``). They are
+   merged with the user's or the system's file.
 
 .. envvar:: COREFARM_FS_TRACE
 
