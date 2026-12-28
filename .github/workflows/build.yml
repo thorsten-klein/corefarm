@@ -68,6 +68,20 @@ jobs:
       - name: Build
         run: cargo build --release --locked --target ${{ matrix.target }}
 
+      # The interception library must load into build tools of any libc.
+      - name: Check `corefarm run` on old and musl distributions
+        if: contains(matrix.target, 'musl')
+        run: |
+          for image in ubuntu:18.04 debian:11 alpine:3; do
+            echo "== $image"
+            docker run --rm -v "$PWD/target/${{ matrix.target }}/release:/c:ro" "$image" sh -euc '
+              printf "#!/bin/sh\necho fake compiler\n" >/usr/bin/gcc
+              chmod +x /usr/bin/gcc
+              /c/corefarm run -- sh -c "gcc -c a.c; true" 2>&1 | tee /tmp/log
+              grep -q "fake compiler" /tmp/log
+              grep -q "build finished.* 1 job" /tmp/log'
+          done
+
       - name: Package
         shell: bash
         run: |
@@ -84,7 +98,8 @@ jobs:
           if [[ -n "$ext" ]]; then
             cp packaging/windows/install-service.ps1 "dist/$name/"
           else
-            # For packaging/install.sh --helper / --coordinator.
+            cp packaging/linux/setup.sh "dist/$name/"
+            # For setup.sh and packaging/install.sh --helper / --coordinator.
             mkdir "dist/$name/systemd"
             cp packaging/linux/systemd/*.service "dist/$name/systemd/"
             cp packaging/linux/config.toml "dist/$name/config.toml.example"
