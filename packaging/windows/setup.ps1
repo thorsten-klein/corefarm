@@ -106,6 +106,12 @@ $installer = Join-Path $PSScriptRoot 'install-service.ps1'
 if (-not $InstallDir -and $Uninstall) { $InstallDir = Join-Path $env:ProgramFiles 'corefarm' }
 if ($Uninstall) {
     & $installer -Helper -Coordinator -Uninstall -InstallDir $InstallDir
+    # Windows removes a service, and unlocks its program, only once it has stopped.
+    for ($i = 0; $i -lt 30; $i++) {
+        $left = @(Get-Service -Name 'corefarm-*' -ErrorAction SilentlyContinue) + @(Get-Process -Name 'corefarm-*' -ErrorAction SilentlyContinue)
+        if (-not $left) { break }
+        Start-Sleep -Seconds 1
+    }
     Write-Host "Removed the services. $InstallDir and $env:ProgramData\corefarm are kept."
     if ($Elevated) { Read-Host 'Press Enter to close' | Out-Null }
     exit 0

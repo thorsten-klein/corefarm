@@ -325,8 +325,9 @@ mod imp {
             account_password: None,
         };
         let manager = manager(ServiceManagerAccess::CONNECT | ServiceManagerAccess::CREATE_SERVICE)?;
+        // The restart action below also needs the right to start the service.
         let service = manager
-            .create_service(&info, ServiceAccess::CHANGE_CONFIG)
+            .create_service(&info, ServiceAccess::CHANGE_CONFIG | ServiceAccess::START)
             .with_context(|| format!("cannot create service {}", svc.name))?;
         service.set_description(svc.description)?;
         // Like `Restart=on-failure`: restart after 10 s, also when the
