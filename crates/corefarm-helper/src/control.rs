@@ -256,6 +256,8 @@ pub struct Control {
     accepting: AtomicBool,
     reason: Mutex<Option<String>>,
     local_pause: Mutex<Option<LocalPause>>,
+    /// Set while an update waits for running jobs; wins over everything.
+    draining: Mutex<Option<String>>,
     jobs: Mutex<BTreeMap<u64, JobInfo>>,
     next_job: AtomicU64,
     link: Mutex<Option<LinkState>>,
@@ -287,6 +289,7 @@ impl Control {
             accepting: AtomicBool::new(true),
             reason: Mutex::new(None),
             local_pause: Mutex::new(None),
+            draining: Mutex::new(None),
             jobs: Mutex::new(BTreeMap::new()),
             next_job: AtomicU64::new(0),
             link: Mutex::new(None),
@@ -364,7 +367,8 @@ impl Control {
         }
         let load = load_per_cpu().map(|l| (l - self.own_load()).max(0.0));
         // A local pause wins: the person at this machine asked for it.
-        let verdict = match self.local_pause_reason(Instant::now()) {
+        let paused = self.draining.lock().unwrap().clone().or_else(|| self.local_pause_reason(Instant::now()));
+        let verdict = match paused {
             Some(why) => Err(why),
             None => decide(&self.policy, remote.enabled && slots > 0, local_minute(), load),
         };
@@ -398,6 +402,18 @@ impl Control {
             );
             *r = new;
         }
+    }
+}
+
+/// Updates stop new jobs and wait for running ones (see `corefarm_proto::updater`).
+impl corefarm_proto::updater::Drain for Control {
+    fn drain(&self, reason: Option<String>) {
+        *self.draining.lock().unwrap() = reason;
+        self.tick();
+    }
+
+    fn busy(&self) -> usize {
+        self.slots.running().max(self.jobs.lock().unwrap().len())
     }
 }
 
@@ -607,6 +623,22 @@ mod tests {
         c.pause(None);
         c.resume();
         assert!(c.check().unwrap_err().contains("disabled"));
+    }
+
+    #[test]
+    fn drains_for_updates() {
+        use corefarm_proto::updater::Drain;
+        let c = Control::new(Policy { slots: 2, ..Policy::default() });
+        let job = c.track("1.2.3.4:5", "compile a.c");
+        assert_eq!(c.busy(), 1);
+        c.drain(Some("updating to 9.9.9".into()));
+        assert_eq!(c.check().unwrap_err(), "updating to 9.9.9");
+        c.resume();
+        assert!(c.check().is_err(), "resume doesn't end a drain");
+        drop(job);
+        assert_eq!(c.busy(), 0);
+        c.drain(None);
+        assert!(c.check().is_ok());
     }
 
     #[test]

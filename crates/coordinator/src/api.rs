@@ -75,6 +75,9 @@ impl Coordinator {
         }
         let Some(who) = who else { return Response::error(401, "login required") };
         match req.method.as_str() {
+            "GET" if path.starts_with("/api/update") => {
+                self.update_http(path, req.path.split_once('?').map_or("", |(_, q)| q))
+            }
             "GET" => self.get(path, &who),
             "POST" => self.post(path, req, &who),
             _ => Response::error(405, "method not allowed"),
@@ -97,7 +100,11 @@ impl Coordinator {
     fn get(&self, path: &str, who: &Identity) -> Response {
         let st = self.state.lock().unwrap();
         match path {
-            "/api/state" => Response::json(&st.snapshot()),
+            "/api/state" => {
+                let mut v = serde_json::to_value(st.snapshot()).unwrap_or_default();
+                v["update"] = self.updates.summary();
+                Response::json(&v)
+            }
             "/api/me" => Response::json(&serde_json::json!({
                 "user": who.user, "role": who.role, "login": self.users.is_some(),
             })),

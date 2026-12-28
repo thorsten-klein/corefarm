@@ -213,6 +213,14 @@ Reference
    * - ``allow_network``
      - boolean
      - :option:`corefarmd --allow-network`
+   * - ``auto_update``
+     - boolean
+     - Install newer builds the coordinator offers and restart when idle.
+       Default: ``false``. See :doc:`../updates`.
+   * - ``update_version``
+     - string
+     - Only run this version, if the coordinator has it (pin or roll back).
+       See :ref:`pinning-updates`.
    * - ``remote_tools``
      - list of strings
      - Read by ``corefarm``, not ``corefarmd``. Programs besides compilers,
@@ -299,6 +307,14 @@ Reference
    * - ``toolchain_dirs``
      - list of strings
      - :option:`corefarm-helper --toolchain-dir`, one directory per entry
+   * - ``auto_update``
+     - boolean
+     - Install newer builds the coordinator offers and restart when idle.
+       Default: ``true``. See :doc:`../updates`.
+   * - ``update_version``
+     - string
+     - Only run this version, if the coordinator has it (pin or roll back).
+       See :ref:`pinning-updates`.
 
 ``[cache]``
 ~~~~~~~~~~~
@@ -390,6 +406,13 @@ Reference
    * - ``scale_interval_secs``
      - integer (seconds)
      - Least time between the starts of two scale commands. Default: 120.
+   * - ``update_dir``
+     - path
+     - :option:`corefarm-coordinator --update-dir`
+   * - ``update_pin``
+     - string
+     - Offer this version to all helpers and initiators, even when newer ones
+       are in ``update_dir`` (roll back). See :ref:`pinning-updates`.
 
 Examples
 --------

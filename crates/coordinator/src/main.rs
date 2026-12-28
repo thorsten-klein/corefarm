@@ -16,6 +16,7 @@ mod fairshare;
 mod history;
 mod http;
 mod state;
+mod update;
 
 use std::io::BufRead;
 use std::net::{SocketAddr, TcpListener, TcpStream};
@@ -36,6 +37,7 @@ const USAGE: &str = "\
 usage: corefarm-coordinator [OPTIONS]
        corefarm-coordinator hash-password      (reads the password from stdin)
        corefarm-coordinator gen-token NAME [admin|viewer]
+       corefarm-coordinator update add FILE | list    (builds offered to helpers; see update --help)
 
   --listen ADDR      address for helpers and initiators (default: 0.0.0.0:7690)
   --ui ADDR          web UI and JSON API (default: 127.0.0.1:7680); without --users it has no
@@ -48,6 +50,8 @@ usage: corefarm-coordinator [OPTIONS]
                      log are kept next to it (default: ~/.local/state/corefarm/coordinator.json)
   --scale-up CMD     run CMD when demand exceeds the offered slots (see [coordinator] scale_*)
   --scale-down CMD   run CMD for a helper that has been idle
+  --update-dir DIR   builds offered to helpers and initiators for automatic updates
+                     (default: `updates` next to the --state file)
   --config FILE      config file ([coordinator] section); options override it
   --service          run as a Windows service (set by `corefarm-coordinator service install`)
   -h, --help         show this help
@@ -66,6 +70,8 @@ struct Config {
     users: Option<PathBuf>,
     history_jobs: usize,
     scale: ScaleConfig,
+    update_dir: Option<PathBuf>,
+    update_pin: Option<String>,
 }
 
 fn default_state_file() -> PathBuf {
@@ -102,6 +108,8 @@ fn parse_args(args: Vec<String>) -> Result<Config> {
             idle_after: secs(file.scale_down_idle_mins.unwrap_or(15) * 60),
             interval: secs(file.scale_interval_secs.unwrap_or(120)),
         },
+        update_dir: file.update_dir,
+        update_pin: file.update_pin,
     };
     let mut it = args.into_iter();
     while let Some(a) = it.next() {
@@ -115,6 +123,7 @@ fn parse_args(args: Vec<String>) -> Result<Config> {
             "--users" => cfg.users = Some(value()?.into()),
             "--scale-up" => cfg.scale.up = Some(value()?),
             "--scale-down" => cfg.scale.down = Some(value()?),
+            "--update-dir" => cfg.update_dir = Some(value()?.into()),
             "--config" => {
                 value()?;
             }
@@ -140,6 +149,8 @@ pub struct Coordinator {
     users: Option<Users>,
     sessions: Sessions,
     autoscaler: Mutex<Autoscaler>,
+    /// Builds offered for automatic updates.
+    updates: update::Store,
 }
 
 /// A helper's registration, from either hello.
@@ -166,6 +177,7 @@ impl Coordinator {
             users,
             sessions: Sessions::default(),
             autoscaler: Mutex::new(Autoscaler::new(scale)),
+            updates: update::Store::new(None, None),
         }
     }
 
@@ -207,6 +219,11 @@ impl Coordinator {
             CoordRequest::DaemonRegister { version, name, pool, priority, local_slots } => {
                 let hello = InitiatorHello { pool, priority, local_slots };
                 self.serve_daemon(&mut *conn, peer, version, &name, hello)
+            }
+            // Whatever protocol version the agent speaks (see `corefarm_proto::update`).
+            CoordRequest::UpdateCheck { build, want } => self.update_check(&mut *conn, peer, build, want),
+            CoordRequest::UpdateFetch { program, version, target } => {
+                self.update_fetch(&mut *conn, &program, &version, &target)
             }
             other => bail!("expected a hello from {peer}, got {other:?}"),
         }
@@ -309,6 +326,7 @@ impl Coordinator {
                 self.state.lock().unwrap().sample_utilization();
             }
             self.autoscale();
+            self.updates.refresh();
         }
     }
 
@@ -422,6 +440,10 @@ fn run(args: Vec<String>) -> Result<()> {
             args.next();
             return gen_token_cmd(args.next(), args.next());
         }
+        Some("update") => {
+            args.next();
+            return update::cli(args.collect());
+        }
         _ => {}
     }
     let cfg = parse_args(args.collect())?;
@@ -429,6 +451,8 @@ fn run(args: Vec<String>) -> Result<()> {
     let persisted = state::load_persisted(&cfg.state)?;
     let state = State::with_history(persisted, &cfg.state, cfg.history_jobs);
     let mut coord = Coordinator::new(state, cfg.state.clone(), users, cfg.scale.clone());
+    let update_dir = update::expand_home(&cfg.update_dir.clone().unwrap_or_else(|| update::default_dir(&cfg.state)));
+    coord.updates = update::Store::new(Some(update_dir), cfg.update_pin.clone());
     if let Some(dir) = &cfg.tls {
         let files = corefarm_proto::tls::TlsFiles::in_dir(dir, "helper").with_revoked(cfg.revoked.clone());
         coord.tls = Some(corefarm_proto::tls::server_config(&files)?);
@@ -444,6 +468,9 @@ fn run(args: Vec<String>) -> Result<()> {
         cfg.state.display(),
         if coord.users.is_some() { "yes" } else { "no" },
     );
+    if let Some(dir) = coord.updates.dir() {
+        eprintln!("[coordinator] builds for automatic updates: {}", dir.display());
+    }
     warn_exposed(&coord, listen_addr, ui_addr);
     serve_forever(&coord, listener, ui);
     Ok(())

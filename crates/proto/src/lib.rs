@@ -56,6 +56,9 @@ pub mod service;
 pub mod status;
 #[cfg(feature = "tls")]
 pub mod tls;
+pub mod update;
+#[cfg(feature = "tls")]
+pub mod updater;
 
 /// Prefix of a helper's rejection while it doesn't take jobs (schedule, load,
 /// disabled), so initiators skip it for a while instead of retrying each job.
@@ -617,6 +620,21 @@ pub enum CoordRequest {
         reports: Vec<JobReport>,
         demand: Demand,
     },
+    // Updates (see `update`): answered whatever the protocol version, so
+    // these variants must keep their position and encoding.
+    /// A helper or initiator daemon asks for a build of itself. `want`: a
+    /// version pinned on the agent. Answered with `Update`.
+    UpdateCheck {
+        build: update::AgentBuild,
+        want: Option<String>,
+    },
+    /// Downloads an offered build: answered with `UpdateData` chunks, the
+    /// last one empty, or `Rejected`.
+    UpdateFetch {
+        program: String,
+        version: String,
+        target: String,
+    },
 }
 
 /// Replies from the coordinator.
@@ -634,6 +652,10 @@ pub enum CoordReply {
         helpers: Vec<HelperEntry>,
         max_remote: Option<u32>,
     },
+    /// Reply to `UpdateCheck`: the build the coordinator has for the agent.
+    Update(Option<update::UpdateOffer>),
+    /// Part of the file asked for with `UpdateFetch`; empty at the end.
+    UpdateData(Vec<u8>),
 }
 
 /// A byte stream to a helper or daemon: plain TCP or TLS.

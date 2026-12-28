@@ -101,7 +101,7 @@
   <section>
     <h2>Helpers <small>donated slots and pool can be changed at runtime; empty means the helper's own setting</small></h2>
     <div class="scroll"><table>
-      <thead><tr><th>Name</th><th>Address</th><th>Platform</th><th>Status</th><th>Busy</th>
+      <thead><tr><th>Name</th><th>Address</th><th>Platform, version</th><th>Status</th><th>Busy</th>
     <th class="num">Load/CPU</th><th class="num">Free mem</th><th class="num">Jobs</th>
     <th>Donated slots</th><th>Pool</th><th>Enabled</th></tr></thead>
       <tbody id="helpers"></tbody>
@@ -239,13 +239,27 @@ function statusPill(h) {
   return `<span class="pill ${cls}">${esc(h.status)}</span>`;
 }
 
+/** Version an agent reported in its last update check, and a pending update. */
+function versionCell(a) {
+  if (!a.version) return "";
+  const pending = a.update ? ` <span class="pill warn" title="will install once idle">→ ${esc(a.update)}</span>` : "";
+  return ` <span class="muted" title="${esc(a.target ?? "")}">v${esc(a.version)}</span>${pending}`;
+}
+
+/** Newest builds offered for automatic updates, for the header. */
+function offeredText(u) {
+  const versions = [...new Set((u?.offered ?? []).map((o) => o.version))];
+  if (u?.pin) return ` · updates pinned to ${u.pin}`;
+  return versions.length ? ` · offering ${versions.join(", ")}` : "";
+}
+
 function helperRow(h) {
   const pct = h.slots ? Math.min(100, (100 * h.running) / h.slots) : 0;
   const mem = h.free_mem_mb == null ? "" : (h.free_mem_mb / 1024).toFixed(1) + " GiB";
   return `<tr data-name="${esc(h.name)}">
     <td><b>${esc(h.name)}</b></td>
     <td class="muted">${esc(h.addr)}</td>
-    <td>${esc(h.platform)}${h.sandbox ? ' <span class="pill ok" title="exec mode">sandbox</span>' : ""}</td>
+    <td>${esc(h.platform)}${h.sandbox ? ' <span class="pill ok" title="exec mode">sandbox</span>' : ""}${versionCell(h)}</td>
     <td>${statusPill(h)}</td>
     <td><span class="bar"><i style="width:${pct}%"></i></span>${h.running}/${h.slots}</td>
     <td class="num">${h.online ? h.load.toFixed(2) : ""}</td>
@@ -274,7 +288,7 @@ function initiatorRow(i, tally) {
   const demand = i.online ? `${i.demand.remote} + ${i.demand.waiting}` : "";
   const limit = i.max_remote == null ? "none" : i.max_remote;
   return `<tr data-name="${esc(i.name)}">
-    <td>${esc(i.name)}</td><td>${online}</td><td class="num">${i.online ? i.local_slots : ""}</td>
+    <td>${esc(i.name)}${versionCell(i)}</td><td>${online}</td><td class="num">${i.online ? i.local_slots : ""}</td>
     <td class="num" title="running on helpers + waiting">${demand}</td>
     <td class="num">${i.online ? limit : ""}</td>
     <td><input type="text" class="pool" value="${esc(i.settings.pool ?? "")}" placeholder="${esc(i.own_pool || i.pool)}"${disabled()}>
@@ -362,7 +376,7 @@ function render(st) {
   renderSettings(st.settings);
   renderBuilds(st.builds);
   renderJobs(st.jobs);
-  $("meta").textContent = `version ${st.version} · updated ${new Date().toLocaleTimeString()}`;
+  $("meta").textContent = `version ${st.version}${offeredText(st.update)} · updated ${new Date().toLocaleTimeString()}`;
   $("meta").classList.remove("err");
 }
 

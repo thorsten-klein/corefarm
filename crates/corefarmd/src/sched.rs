@@ -191,6 +191,12 @@ impl Scheduler {
         Demand { remote: st.remote_running() as u32, waiting: (st.waiting + st.unmetered) as u32 }
     }
 
+    /// Jobs holding or waiting for a slot; an update waits for none.
+    pub fn busy(&self) -> usize {
+        let st = self.state.lock().unwrap();
+        (self.local_total - st.local_free) + st.remote_running() + st.waiting + st.unmetered
+    }
+
     pub fn release(&self, slot: Slot) {
         let mut st = self.state.lock().unwrap();
         match slot {
@@ -420,6 +426,19 @@ mod tests {
         let mut h = Helper::new("h:1".into(), slots);
         h.info = i;
         h
+    }
+
+    #[test]
+    fn busy_counts_held_slots() {
+        let s = Scheduler::new(1, vec![helper(1, Some(info(false, linux())))], linux());
+        assert_eq!(s.busy(), 0);
+        let compile = Modes { compile: true, exec: false };
+        let local = s.acquire(compile);
+        let remote = s.acquire(compile);
+        assert_eq!(s.busy(), 2);
+        s.release(local);
+        s.release(remote);
+        assert_eq!(s.busy(), 0);
     }
 
     const BOTH: Modes = Modes { compile: true, exec: true };

@@ -116,6 +116,7 @@ struct Config {
     toolchains: Vec<String>,
     toolchain_dirs: Vec<String>,
     list_toolchains: bool,
+    update: corefarm_proto::updater::Policy,
 }
 
 /// Defaults, overridden by the config file's `[helper]` section, overridden
@@ -145,6 +146,7 @@ fn parse_args(args: Vec<String>) -> Result<Config> {
         toolchains: file.toolchains,
         toolchain_dirs: file.toolchain_dirs,
         list_toolchains: false,
+        update: corefarm_proto::updater::Policy { enabled: file.auto_update.unwrap_or(true), pin: file.update_version },
     };
     let mut control = None;
     let (mut cli_schedule, mut cli_coords) = (Vec::new(), Vec::new());
@@ -676,9 +678,18 @@ fn run(args: Vec<String>) -> Result<()> {
                     toolchains: msvc.advertised(),
                     gcc_toolchains: gcc.advertised(),
                 },
-                tls,
+                tls: tls.clone(),
             },
         );
+        let agent = corefarm_proto::updater::Agent {
+            program: corefarm_proto::update::HELPER,
+            name: cfg.name.clone(),
+            coordinators: cfg.coordinators.clone(),
+            tls,
+            policy: cfg.update.clone(),
+            staging: cfg.workdir.join("update"),
+        };
+        corefarm_proto::updater::spawn(agent, Arc::clone(&control) as _);
     }
     // Not fatal: the helper is useful without local status and pause.
     let info = local::Info { name: cfg.name.clone(), listen: local.to_string(), sandbox };

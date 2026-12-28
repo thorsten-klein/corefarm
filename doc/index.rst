@@ -70,6 +70,7 @@ More than compiles
    cache
    tasks
    security
+   updates
 
 .. toctree::
    :maxdepth: 2

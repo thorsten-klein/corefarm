@@ -124,6 +124,10 @@ pub struct DaemonConfig {
     /// Start `corefarmd` in the background when a build needs it and it
     /// isn't running (default: on).
     pub autostart: Option<bool>,
+    /// Install newer builds offered by the coordinator (default: off).
+    pub auto_update: Option<bool>,
+    /// Only run this version when the coordinator has it (rollback).
+    pub update_version: Option<String>,
 }
 
 #[derive(Deserialize, Debug, Default, Clone, PartialEq)]
@@ -168,6 +172,10 @@ pub struct HelperConfig {
     /// Directories with SDKs, searched for `bin/*-gcc` up to two levels
     /// deep (`DIR/*/bin`, `DIR/*/*/bin`).
     pub toolchain_dirs: Vec<String>,
+    /// Install newer builds offered by the coordinator (default: on).
+    pub auto_update: Option<bool>,
+    /// Only run this version when the coordinator has it (rollback).
+    pub update_version: Option<String>,
 }
 
 #[derive(Deserialize, Debug, Default, Clone, PartialEq)]
@@ -215,6 +223,10 @@ pub struct CoordinatorConfig {
     pub scale_down_idle_mins: Option<u64>,
     /// Least time between the starts of two scale commands.
     pub scale_interval_secs: Option<u64>,
+    /// Builds offered to helpers and initiators (default: `updates` next to `state`).
+    pub update_dir: Option<PathBuf>,
+    /// Offer this version even if newer ones are there (rollback).
+    pub update_pin: Option<String>,
 }
 
 /// Accepts `"a"` as well as `["a", "b"]`.
@@ -306,6 +318,7 @@ impl Config {
         expand_opt(&mut c.tls);
         expand_opt(&mut c.state);
         expand_opt(&mut c.users);
+        expand_opt(&mut c.update_dir);
     }
 }
 
@@ -470,6 +483,20 @@ mod tests {
         assert_eq!(c.daemon.exports, [home.join("sdk-1.0"), PathBuf::from("/opt/sdk")]);
         let c = Config::parse("[cache]\ndir = \"~/.cache/cf\"\n").unwrap();
         assert_eq!(c.cache.dir, Some(home.join(".cache/cf")));
+    }
+
+    #[test]
+    fn update_settings() {
+        let c = Config::parse(
+            "[daemon]\nauto_update = true\n[helper]\nauto_update = false\nupdate_version = \"0.1.0\"\n\
+             [coordinator]\nupdate_dir = \"~/updates\"\nupdate_pin = \"0.1.0\"\n",
+        )
+        .unwrap();
+        assert_eq!(c.daemon.auto_update, Some(true));
+        assert_eq!(c.helper.auto_update, Some(false));
+        assert_eq!(c.helper.update_version.as_deref(), Some("0.1.0"));
+        assert_eq!(c.coordinator.update_dir, Some(home_dir().expect("HOME set in tests").join("updates")));
+        assert_eq!(c.coordinator.update_pin.as_deref(), Some("0.1.0"));
     }
 
     #[test]

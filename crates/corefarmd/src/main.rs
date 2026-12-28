@@ -17,6 +17,7 @@ mod exports;
 mod sched;
 mod status;
 mod toolchain;
+mod update;
 mod watch;
 mod workspace;
 
@@ -98,6 +99,7 @@ struct Config {
     detect_workspace: bool,
     /// The config file in use, for `corefarm doctor`.
     config_file: Option<PathBuf>,
+    update: corefarm_proto::updater::Policy,
 }
 
 /// Defaults, overridden by the config file's `[daemon]` section, overridden
@@ -143,6 +145,10 @@ fn parse_args(args: Vec<String>) -> Result<Config> {
         config_file: match args.iter().position(|a| a == "--config") {
             Some(i) => args.get(i + 1).map(PathBuf::from),
             None => corefarm_proto::config::Config::path(),
+        },
+        update: corefarm_proto::updater::Policy {
+            enabled: file.auto_update.unwrap_or(false),
+            pin: file.update_version,
         },
     };
     let (mut cli_helpers, mut cli_exports, mut cli_coords) = (Vec::new(), Vec::new(), Vec::new());
@@ -1107,6 +1113,7 @@ fn run() -> Result<()> {
             local_slots: cfg.local_slots as u32,
         };
         spawn_coordinator(Arc::clone(&daemon), link);
+        update::spawn(&daemon, cfg.coordinators.clone(), cfg.update.clone());
     }
 
     start_probes(&daemon);
