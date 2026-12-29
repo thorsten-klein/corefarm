@@ -186,7 +186,7 @@
   </section>
 
   <section>
-    <h2>Builds <small>one per <code>corefarm run</code>; other jobs of an initiator split by pauses over 30 s; click one to see its timeline</small>
+    <h2>Builds <small>one per <code>corefarm run</code>; other jobs of an initiator split by pauses over 30 s; click one to see its timeline and jobs</small>
       <span class="right"><a href="/api/builds.csv">builds.csv</a><a href="/api/jobs.csv">jobs.csv</a></span></h2>
     <div class="scroll"><table>
       <thead><tr><th>#</th><th>Build</th><th>Initiator</th><th>Started</th><th class="num">Wall</th>
@@ -211,15 +211,6 @@
     <div class="scroll"><table>
       <thead><tr><th class="num" style="width: 80px">Jobs</th><th>Reason</th></tr></thead>
       <tbody id="reasons"></tbody>
-    </table></div>
-  </section>
-
-  <section>
-    <h2>Recent jobs</h2>
-    <div class="scroll"><table>
-      <thead><tr><th>Finished</th><th>Initiator</th><th>Job</th><th>Ran</th><th>Where / why</th>
-    <th class="num">Time</th><th class="num">Served</th></tr></thead>
-      <tbody id="jobs"></tbody>
     </table></div>
   </section>
 </main>
@@ -286,6 +277,14 @@
       <span><i class="b-cached"></i>cached</span><span><i class="b-fallback"></i>fallback</span>
       <span><i class="b-failed"></i>failed</span>
     </div>
+    <details id="build-details">
+      <summary>Jobs <small id="build-jobs-note" class="muted"></small></summary>
+      <div class="scroll"><table>
+        <thead><tr><th>Finished</th><th>Job</th><th>Ran</th><th>Where / why</th>
+      <th class="num">Time</th><th class="num">Served</th></tr></thead>
+        <tbody id="build-jobs"></tbody>
+      </table></div>
+    </details>
   </div>
 </dialog>
 <dialog id="settings-dialog" class="wide" aria-labelledby="settings-title">
@@ -898,15 +897,29 @@ function renderBuilds(builds) {
   t.innerHTML = builds.slice(0, 30).map(buildRow).join("");
 }
 
+const JOBS_SHOWN = 200;
+
+/** Failed jobs come first, then fallbacks, then the slowest. */
+function compareJobs(a, b) {
+  const rank = (j) => {
+    if (!j.success) return 0;
+    return j.outcome === "fallback" ? 1 : 2;
+  };
+  return rank(a) - rank(b) || b.millis - a.millis;
+}
+
+/** The jobs of the build in the dialog. */
 function renderJobs(jobs) {
-  const t = $("jobs");
-  if (!jobs.length) { t.innerHTML = '<tr><td class="empty" colspan="7">No jobs reported yet.</td></tr>'; return; }
+  $("build-details").hidden = !jobs.length;
+  const shown = jobs.toSorted(compareJobs).slice(0, JOBS_SHOWN);
+  const count = shown.length < jobs.length ? `the first ${shown.length} of ${jobs.length}` : `${jobs.length}`;
+  $("build-jobs-note").textContent = `${count}: failed ones first, then fallbacks, then the slowest`;
   const cls = { remote: "ok", cached: "ok", local: "off", fallback: "warn" };
-  t.innerHTML = jobs.slice(0, 50).map((j) => {
+  $("build-jobs").innerHTML = shown.map((j) => {
     const detail = j.detail.length > 70 ? j.detail.slice(0, 70) + "…" : j.detail;
     const ran = j.success ? esc(j.outcome) : esc(j.outcome) + ", failed";
     return `<tr>
-      <td class="muted">${fmtTime(j.finished)}</td><td>${esc(j.initiator)}</td><td>${esc(j.label)}</td>
+      <td class="muted">${fmtTime(j.finished)}</td><td>${esc(j.label)}</td>
       <td><span class="pill ${j.success ? cls[j.outcome] || "off" : "bad"}">${ran}</span></td>
       <td class="muted" title="${esc(j.detail)}">${esc(detail)}</td>
       <td class="num">${fmtDur(j.millis)}</td><td class="num">${j.served_bytes ? fmtBytes(j.served_bytes) : ""}</td></tr>`;
@@ -1117,7 +1130,6 @@ function render(st) {
   renderMachineDialog();
   renderSettings(st.settings);
   renderBuilds(st.builds);
-  renderJobs(st.jobs);
   $("meta").textContent = `version ${st.version}${offeredText(st.update)} · updated ${new Date().toLocaleTimeString()}`;
   $("meta").classList.remove("err");
   $("upgrade-version").textContent = `This coordinator runs version ${st.version}.`;
@@ -1193,6 +1205,8 @@ function openBuild(id) {
   selectedBuild = id;
   $("tl-title").textContent = `Build ${id}`;
   $("timeline").innerHTML = "";
+  $("build-details").open = false;
+  renderJobs([]);
   $("build-dialog").showModal();
   refreshTimeline(true);
 }
@@ -1202,7 +1216,11 @@ async function refreshTimeline(force) {
   const b = lastState?.builds.find((x) => x.id === selectedBuild);
   const live = b && b.ended_ms > Date.now() - 30000;
   if (!force && !live) return;
-  try { renderTimeline(await getJson("/api/builds/" + selectedBuild)); }
+  try {
+    const detail = await getJson("/api/builds/" + selectedBuild);
+    renderTimeline(detail);
+    renderJobs(detail.jobs);
+  }
   catch (e) { $("timeline").innerHTML = `<p class="empty err">${esc(e.message)}</p>`; }
 }
 
