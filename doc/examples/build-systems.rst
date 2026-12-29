@@ -1,3 +1,7 @@
+.. meta::
+   :description: Use corefarm with make, Ninja, CMake and other build systems for
+      distributed C/C++ builds.
+
 Build systems
 =============
 

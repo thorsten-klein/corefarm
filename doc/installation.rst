@@ -1,3 +1,7 @@
+.. meta::
+   :description: Install corefarm on Linux and Windows: build machines, helpers and
+      the coordinator.
+
 Installation
 ============
 

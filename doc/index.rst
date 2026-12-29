@@ -1,3 +1,10 @@
+.. title:: corefarm: distributed C/C++ builds on idle cores
+
+.. meta::
+   :description: corefarm spreads the compile jobs of make, Ninja and CMake over the idle
+      CPU cores in your network. With sandbox, result cache and web UI, for Linux and
+      Windows.
+
 corefarm
 ========
 
@@ -66,6 +73,7 @@ More than compiles
 
    getting-started
    concepts
+   comparison
    installation
    cache
    tasks

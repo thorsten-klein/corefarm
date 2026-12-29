@@ -1,3 +1,7 @@
+.. meta::
+   :description: Set up corefarm and run the first distributed C/C++ build: a helper,
+      the build machine and make, Ninja or CMake.
+
 Getting started
 ===============
 
