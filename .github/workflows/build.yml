@@ -2,7 +2,7 @@ name: Build
 
 # Builds corefarmd, corefarm (initiator), corefarm-helper and corefarm-coordinator for every platform.
 # All builds speak the same wire protocol (see crates/proto), so any initiator
-# works with any helper. The documentation is built as PDF and HTML. One archive
+# works with any helper. The documentation is built as HTML. One archive
 # holds the packages for all systems and the HTML (packaging/bundle.sh). Publishing a
 # release on GitHub adds this archive to the release. A pushed tag alone starts nothing.
 
@@ -218,25 +218,15 @@ jobs:
         with:
           python-version: "3.12"
 
-      - name: Install Sphinx and LaTeX
-        run: |
-          python -m pip install --quiet --only-binary ":all:" --require-hashes -r doc/requirements-lock.txt
-          sudo apt-get update -q
-          sudo apt-get install -y -q --no-install-recommends latexmk texlive-xetex texlive-latex-recommended \
-            texlive-latex-extra texlive-fonts-recommended fonts-dejavu
-
-      - name: Build PDF
-        run: |
-          export COREFARM_BUILD_VERSION="${VERSION#v}"
-          sphinx-build -M latexpdf doc doc/_build -W --keep-going -q
-          mkdir -p dist
-          cp doc/_build/latex/corefarm.pdf "dist/corefarm-$VERSION-docs.pdf"
+      - name: Install Sphinx
+        run: python -m pip install --quiet --only-binary ":all:" --require-hashes -r doc/requirements-lock.txt
 
       # For the archive for all systems: the coordinator serves it.
       - name: Build HTML
         run: |
           export COREFARM_BUILD_VERSION="${VERSION#v}"
           name=corefarm-$VERSION-docs-html
+          mkdir -p dist
           sphinx-build -W --keep-going -q -b html -d doc/_build/doctrees doc "$RUNNER_TEMP/$name"
           tar czf "dist/$name.tar.gz" -C "$RUNNER_TEMP" "$name"
           ls -l dist

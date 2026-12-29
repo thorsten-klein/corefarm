@@ -174,7 +174,3 @@ helpers install these builds, too.
 To build the package again for an existing tag (for example after a failed
 run), start the *Build* workflow manually and enter the tag. The package of the
 release is replaced.
-
-The PDF is built with ``sphinx-build -M latexpdf doc doc/_build`` and needs
-XeLaTeX and the DejaVu fonts (``texlive-xetex``, ``texlive-latex-extra``,
-``fonts-dejavu`` on Debian and Ubuntu).
