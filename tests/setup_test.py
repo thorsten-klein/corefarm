@@ -266,8 +266,6 @@ def main():
         raise AssertionError("the coordinator still runs")
 
     print("=== a helper that can't reach its coordinator is an error")
-    if WINDOWS:  # the initiator's daemon still runs, and its program can't be deleted
-        subprocess.run(["taskkill", "/F", "/IM", "corefarmd.exe"], check=True)
     for d in {installed, data}:
         if WINDOWS:
             shutil.rmtree(d)
