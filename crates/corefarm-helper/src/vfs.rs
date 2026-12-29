@@ -14,6 +14,11 @@
 //!
 //! `/proc`, `/dev`, `/sys` and `/tmp` are empty placeholder directories: the
 //! sandbox mounts the helper's own versions over them.
+//!
+//! PATENT BOUNDARY (US 11,687,362 B2 / EP 4327213 A1): File accesses observed
+//! through FUSE are used strictly for on-demand remote reads and export-policy
+//! enforcement. Do not feed observed file accesses into a result cache key to
+//! skip future executions and reuse stored outputs.
 
 use std::collections::HashMap;
 use std::ffi::OsStr;
