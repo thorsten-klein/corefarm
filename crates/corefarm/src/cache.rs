@@ -11,6 +11,13 @@
 //! Inputs recorded through interception never feed the key: a cache hit must
 //! not depend on having observed every file access.
 //!
+//! PATENT BOUNDARY (US 11,687,362 B2 / EP 4327213 A1): Do not extend this
+//! cache to identify task inputs or outputs by monitoring OS calls (e.g., via
+//! `LD_PRELOAD` file I/O hooks, FUSE reads, or overlayfs upperdir writes) in
+//! order to skip and reuse outputs of subsequent tasks. Keys must come only
+//! from explicit pre-execution inputs (command line, compiler identity,
+//! preprocessed source, or explicitly declared task inputs/outputs).
+//!
 //! Entries live in a directory (default `~/.cache/corefarm/results`), one file
 //! per key, evicted least recently used beyond a size limit. A shared cache
 //! server (`corefarm cache serve`, see `cache_server.rs`) stores the same

@@ -113,6 +113,27 @@ Exec mode internals
    deleted files (overlayfs whiteouts become deletions) and sends it to the
    initiator.
 
+Design boundary: caching and interception
+-----------------------------------------
+
+To stay clear of software patents covering build caching via system-call
+interception (specifically Incredibuild's US 11,687,362 B2 / EP 4327213 A1),
+keep a strict separation between interception/sandboxing and the result cache:
+
+* **Process interception** (``crates/corefarm/shim/corefarm_shim.c``) hooks
+  only process creation (``exec*`` / ``posix_spawn*``) to route jobs to
+  ``corefarm``. Do not hook file I/O syscalls to record inputs or outputs for
+  caching.
+* **Result caching** (``crates/corefarm/src/cache.rs``) must derive cache keys
+  and output paths only from explicit pre-execution data (command line,
+  compiler identity, preprocessed source, or—if task caching is ever added in
+  ``tasks.rs``—explicitly declared inputs and outputs).
+* **Exec-mode FUSE and overlayfs** (``vfs.rs``, ``sandbox.rs``, ``cas.rs``)
+  are strictly for lazy remote file access, export-policy enforcement, and
+  returning a job's writes to the initiator. Do not feed FUSE-observed reads
+  into cache keys or store overlayfs-discovered outputs for reuse across
+  subsequent tasks.
+
 Releases
 --------
 

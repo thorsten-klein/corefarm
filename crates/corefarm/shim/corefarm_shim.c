@@ -20,6 +20,11 @@
  * Covers execve, execv, execvp, execvpe, posix_spawn and posix_spawnp.
  * Statically linked build tools and direct syscalls are not intercepted.
  *
+ * PATENT BOUNDARY (US 11,687,362 B2 / EP 4327213 A1): This shim intentionally
+ * hooks process creation only, to route jobs to corefarm. Do not extend it to
+ * intercept file I/O or other OS calls (open, read, write, stat, ...) to
+ * discover task inputs/outputs for result caching and output reuse.
+ *
  * build.rs links this without libc, so it carries no glibc symbol versions and
  * loads into processes of any glibc or musl. Use only plain functions that
  * every libc has; no <ctype.h>, whose macros need glibc internals.

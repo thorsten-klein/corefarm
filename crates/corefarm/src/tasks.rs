@@ -20,6 +20,11 @@
 //! with its program allowed for exec mode, exactly like a tool intercepted
 //! by `corefarm run --exec`: corefarmd gives it a local slot or a helper
 //! with a sandbox, and anything that can't run remotely runs here.
+//!
+//! PATENT BOUNDARY (US 11,687,362 B2 / EP 4327213 A1): If result caching is
+//! ever added for generic tasks, cache keys and cached outputs must come only
+//! from explicitly declared inputs/outputs in the task file — never from
+//! observing OS calls, FUSE reads, or overlayfs writes during execution.
 
 use std::collections::{BTreeMap, BTreeSet, HashMap};
 use std::ffi::OsString;

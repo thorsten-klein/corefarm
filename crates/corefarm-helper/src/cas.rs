@@ -4,6 +4,11 @@
 //! compiler binary or system header is transferred once per helper, not once
 //! per job. Blobs are immutable; eviction removes the least recently used ones
 //! once the store exceeds its size limit.
+//!
+//! PATENT BOUNDARY (US 11,687,362 B2 / EP 4327213 A1): This store caches raw
+//! input file/block content for network deduplication only. Do not repurpose
+//! it to cache and reuse task outputs identified via OS-call, FUSE, or
+//! overlayfs monitoring.
 
 use std::collections::HashSet;
 use std::fs;

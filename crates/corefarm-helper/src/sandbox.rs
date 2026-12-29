@@ -258,6 +258,11 @@ fn has_xattr(path: &Path, name: &str) -> bool {
 }
 
 /// Turns the overlay's upper dir into a list of changes.
+///
+/// PATENT BOUNDARY (US 11,687,362 B2 / EP 4327213 A1): Outputs collected here
+/// are only for transferring a remote job's writes back to the initiator. Do
+/// not store these discovered outputs in a result cache to skip and reuse
+/// outputs of subsequent tasks.
 pub fn collect(dir: &Path, rel: &str, out: &mut Vec<Output>) -> Result<()> {
     let mut entries: Vec<_> = fs::read_dir(dir)?.flatten().collect();
     entries.sort_by_key(fs::DirEntry::file_name);
