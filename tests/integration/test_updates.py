@@ -232,9 +232,14 @@ def test_note_about_a_new_release(bin_dir, tmp_path, monkeypatch):
             release = wait_for(lambda: state().get("release"), "the release")
             assert release == {"version": NEW_VERSION, "url": asset["browser_download_url"], "notes": f"{url}/notes"}
             assert off.state()["release"] is None
+            assert off.api("/api/release-check", {}) == (200, {"release": release}), "the button works anyway"
+            assert off.state()["release"] == release
             assert c.api("/api/upgrade", {"url": release["url"]})[0] == 200
             wait_for(lambda: state().get("version") == NEW_VERSION, "the new version")
             assert state()["release"] is None, "nothing newer is left"
+            assert c.api("/api/release-check", {}) == (200, {"release": None})
+            (site / "latest").write_text("no JSON")
+            assert c.api("/api/release-check", {})[0] == 502
         finally:
             c.stop()
             off.stop()
