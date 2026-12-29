@@ -6,6 +6,7 @@ For throwaway machines (CI): it installs system services, checks them, runs
 the setup again as an upgrade and uninstalls. Linux and Windows.
 """
 
+import contextlib
 import hashlib
 import json
 import os
@@ -16,6 +17,7 @@ import shutil
 import subprocess
 import sys
 import tempfile
+import threading
 import time
 import urllib.request
 
@@ -51,9 +53,22 @@ def interactive_unix(argv, cwd):
 
 
 def run(argv, cwd, stdin=""):
-    r = subprocess.run(argv, cwd=cwd, input=stdin, stdout=subprocess.PIPE, stderr=subprocess.STDOUT, text=True,
-                       timeout=180)
-    return r.returncode, r.stdout
+    p = subprocess.Popen(argv, cwd=cwd, stdin=subprocess.PIPE, stdout=subprocess.PIPE, stderr=subprocess.STDOUT,
+                         text=True)
+    lines = []
+    reader = threading.Thread(target=lambda: lines.extend(iter(p.stdout.readline, "")), daemon=True)
+    reader.start()
+    with contextlib.suppress(OSError):  # it may end without reading
+        p.stdin.write(stdin)
+        p.stdin.close()
+    try:
+        code = p.wait(timeout=180)
+    except subprocess.TimeoutExpired:
+        p.kill()
+        raise AssertionError(f"{argv} takes too long:\n{''.join(lines)}") from None
+    reader.join(timeout=20)
+    assert not reader.is_alive(), f"something started by {argv} keeps the output open:\n{''.join(lines)}"
+    return code, "".join(lines)
 
 
 def expect(result, code=0):
@@ -217,6 +232,8 @@ def main():
         raise AssertionError("the coordinator still runs")
 
     print("=== a helper that can't reach its coordinator is an error")
+    if WINDOWS:  # the initiator's daemon still runs, and its program can't be deleted
+        subprocess.run(["taskkill", "/F", "/IM", "corefarmd.exe"], check=True)
     for d in {installed, data}:
         if WINDOWS:
             shutil.rmtree(d)

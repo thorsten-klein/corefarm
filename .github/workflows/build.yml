@@ -116,6 +116,7 @@ jobs:
 
       # Really installs the services on this runner.
       - name: Setup script
+        timeout-minutes: 10
         shell: bash
         run: |
           python=python3
@@ -187,6 +188,7 @@ jobs:
           name: corefarm-all-systems
 
       - name: Setup script
+        timeout-minutes: 10
         shell: bash
         run: |
           python=python3
