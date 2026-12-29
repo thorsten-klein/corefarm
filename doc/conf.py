@@ -35,8 +35,8 @@ html_theme = "sphinx_rtd_theme"
 html_title = "corefarm"  # the version is in the footer
 # The one address of each page for search engines, also in copies of these docs.
 html_baseurl = "https://thorsten-klein.github.io/corefarm/"
-html_logo = "../docs/logo-dark.svg"
-html_favicon = "../docs/icon.svg"
+html_logo = "../assets/logo-dark.svg"
+html_favicon = "../assets/icon.svg"
 html_static_path = ["_static"]
 html_css_files = ["custom.css"]
 html_theme_options = {
