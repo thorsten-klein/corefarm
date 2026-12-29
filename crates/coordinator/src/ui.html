@@ -981,7 +981,8 @@ function selectSystem(index) {
   const code = g.initiator ? g.code : "CODE"; // else the web UI only has codes for helpers
   const initiator = g.code ? code : g.address;
   // The setup for Windows runs as administrator, so the user's part is separate.
-  const init = s.corefarm ? `${s.and}${s.corefarm} init --keep ${g.code ? "--join" : "--coordinator"} ${initiator}` : "";
+  const option = g.code ? "--join" : "--coordinator";
+  const init = s.corefarm ? `${s.and}${s.corefarm} init --keep ${option} ${initiator}` : "";
   const both = g.code ? code : helper;
   $("add-both").textContent = web ? s.install(web, "", both) : `${s.manual(file, both)}${init}`;
 }
