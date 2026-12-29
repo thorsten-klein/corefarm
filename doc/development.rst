@@ -116,14 +116,19 @@ Exec mode internals
 Releases
 --------
 
-The version comes from the git tags, not from ``Cargo.toml``. To make a release, push
-a tag:
+The version comes from the git tags, not from ``Cargo.toml``. To make a release:
 
-.. code-block:: console
+1. On GitHub, open *Releases*, *Draft a new release*.
+2. Enter a new tag, for example ``v0.2.0``, and choose ``develop``. The tag must start
+   with ``v``.
+3. Write the notes, or let GitHub generate them. Click *Publish release*.
 
-   $ git switch develop && git pull
-   $ git tag v0.2.0
-   $ git push origin v0.2.0
+The *Build* workflow then builds this version and adds the files to the release: the
+archive for all systems (``packaging/bundle.sh``), the archives for each system, the
+documentation PDF and ``SHA256SUMS``. It does not change the notes. This takes some
+minutes.
+
+A pushed tag alone makes no release. It only changes the version of later builds.
 
 Other builds get a version from the last tag before them. ``packaging/version.sh``
 prints it:
@@ -145,11 +150,6 @@ prints it:
 ``57`` is the number of the run on GitHub Actions. In local builds it is the number of
 commits since the tag. The version after a release is higher than the release, so
 helpers install these builds, too.
-
-Pushing a ``v*`` tag, or publishing a release in the GitHub web UI, runs the
-*Build* workflow, which attaches the archive for all systems
-(``packaging/bundle.sh``), the archives for each system,
-the documentation PDF and ``SHA256SUMS`` to the release.
 
 To build the assets again for an existing tag (for example after a failed
 run), start the *Build* workflow manually and enter the tag; the files of the

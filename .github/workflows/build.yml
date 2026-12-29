@@ -3,16 +3,14 @@ name: Build
 # Builds corefarmd, corefarm (initiator), corefarm-helper and corefarm-coordinator for every platform.
 # All builds speak the same wire protocol (see crates/proto), so any initiator
 # works with any helper. The documentation is built as PDF and HTML. One archive
-# holds the packages for all systems and the HTML (packaging/bundle.sh). Tags matching v* (pushed,
-# or created with a release in the GitHub UI) publish all of it as release
-# assets, with a SHA256SUMS file.
+# holds the packages for all systems and the HTML (packaging/bundle.sh). Publishing a
+# release on GitHub adds all of it to the release, with a SHA256SUMS file. A pushed tag
+# alone starts nothing.
 
 on:
   push:
     branches: [develop]
-    tags: ["v*"]
   pull_request:
-  # A release created in the GitHub UI gets its assets too.
   release:
     types: [published]
   # Re-attach assets to an existing release: run with its tag.
@@ -275,4 +273,3 @@ jobs:
         with:
           tag_name: ${{ inputs.tag || github.ref_name }}
           files: dist/*
-          generate_release_notes: true
