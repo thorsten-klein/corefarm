@@ -80,7 +80,7 @@ need, how jobs are shared out, and what else they can do.
      - No
      - Yes
    * - License
-     - Not chosen yet, the source is public
+     - Open source (MIT)
      - Open source (GPL)
      - Open source (GPL)
      - Open source (Apache)

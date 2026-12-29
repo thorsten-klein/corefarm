@@ -4,6 +4,7 @@ description = "Initiator daemon: schedules compile jobs onto local slots and hel
 version.workspace = true
 edition.workspace = true
 rust-version.workspace = true
+license.workspace = true
 repository.workspace = true
 
 [dependencies]

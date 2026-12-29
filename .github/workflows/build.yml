@@ -113,7 +113,7 @@ jobs:
           for b in corefarmd corefarm corefarm-helper corefarm-coordinator; do
             cp "target/${{ matrix.target }}/release/$b$ext" "dist/$name/"
           done
-          cp README.md "dist/$name/"
+          cp README.md LICENSE NOTICE "dist/$name/"
           echo "$VERSION" >"dist/$name/VERSION"
           if [[ -n "$ext" ]]; then
             cp packaging/windows/install-service.ps1 packaging/windows/setup.ps1 packaging/windows/setup.cmd "dist/$name/"

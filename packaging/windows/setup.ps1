@@ -433,7 +433,7 @@ if ($isCoordinator) {
         if (Test-Path $pack) { Remove-Item -Recurse -Force $pack }
         New-Item -ItemType Directory -Force -Path (Join-Path $pack $package) | Out-Null
         foreach ($f in 'corefarm.exe', 'corefarmd.exe', 'corefarm-helper.exe', 'corefarm-coordinator.exe',
-            'setup.cmd', 'setup.ps1', 'install-service.ps1', 'README.md', 'VERSION') {
+            'setup.cmd', 'setup.ps1', 'install-service.ps1', 'README.md', 'LICENSE', 'NOTICE', 'VERSION') {
             $from = Join-Path $source $f
             if (Test-Path -LiteralPath $from) { Copy-Item -LiteralPath $from -Destination (Join-Path $pack $package) }
         }

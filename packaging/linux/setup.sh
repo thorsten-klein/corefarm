@@ -523,7 +523,7 @@ elif [ "$coordinator" = yes ]; then
     name=corefarm-$version-$machine
     pack=$downloads/.new
     install -d -o root -g root -m 0755 "$downloads" "$pack/$name/systemd"
-    for f in $binaries setup.sh README.md VERSION config.toml.example systemd/corefarmd.service \
+    for f in $binaries setup.sh README.md LICENSE NOTICE VERSION config.toml.example systemd/corefarmd.service \
         systemd/corefarm-helper.service systemd/corefarm-coordinator.service; do
         [ ! -f "$src/$f" ] || cp "$src/$f" "$pack/$name/$f"
     done
