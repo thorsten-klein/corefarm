@@ -9,7 +9,8 @@ members = [
 ]
 
 [workspace.package]
-version = "0.1.0"
+# Not used. The version comes from the git tags, see packaging/version.sh.
+version = "0.0.0"
 edition = "2024"
 rust-version = "1.85"
 repository = "https://github.com/thorsten-klein/corefarm"

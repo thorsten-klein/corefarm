@@ -140,7 +140,7 @@ dependencies = [
 
 [[package]]
 name = "corefarm"
-version = "0.1.0"
+version = "0.0.0"
 dependencies = [
  "anyhow",
  "bincode",
@@ -155,7 +155,7 @@ dependencies = [
 
 [[package]]
 name = "corefarm-coordinator"
-version = "0.1.0"
+version = "0.0.0"
 dependencies = [
  "anyhow",
  "corefarm-proto",
@@ -170,7 +170,7 @@ dependencies = [
 
 [[package]]
 name = "corefarm-helper"
-version = "0.1.0"
+version = "0.0.0"
 dependencies = [
  "anyhow",
  "corefarm-proto",
@@ -182,7 +182,7 @@ dependencies = [
 
 [[package]]
 name = "corefarm-proto"
-version = "0.1.0"
+version = "0.0.0"
 dependencies = [
  "anyhow",
  "bincode",
@@ -200,7 +200,7 @@ dependencies = [
 
 [[package]]
 name = "corefarmd"
-version = "0.1.0"
+version = "0.0.0"
 dependencies = [
  "anyhow",
  "corefarm-proto",

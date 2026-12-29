@@ -1,7 +1,8 @@
 """Sphinx configuration for the corefarm documentation."""
 
+import os
 import pathlib
-import re
+import subprocess
 
 ROOT = pathlib.Path(__file__).resolve().parent.parent
 
@@ -9,10 +10,19 @@ project = "corefarm"
 author = "corefarm contributors"
 copyright = "corefarm contributors"
 
-# Single source of truth: the workspace version in Cargo.toml.
-_cargo = (ROOT / "Cargo.toml").read_text()
-release = re.search(r'^version\s*=\s*"([^"]+)"', _cargo, re.M).group(1)
-version = release
+def _version():
+    """The version of this build, from the git tags."""
+    given = os.environ.get("COREFARM_BUILD_VERSION")
+    if given:
+        return given
+    try:
+        script = ["sh", str(ROOT / "packaging" / "version.sh")]
+        return subprocess.run(script, check=True, capture_output=True, text=True).stdout.strip()
+    except (OSError, subprocess.CalledProcessError):
+        return "0.0.0"  # without git
+
+
+release = version = _version()
 
 extensions = ["sphinx_copybutton"]
 
