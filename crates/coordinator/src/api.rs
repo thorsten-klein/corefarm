@@ -15,6 +15,8 @@ use crate::upgrade;
 
 const UI_HTML: &str = include_str!("ui.html");
 const LOGIN_HTML: &str = include_str!("login.html");
+/// Also the icon of the documentation.
+const ICON: &str = include_str!("../../../docs/icon.svg");
 /// Points in the utilization chart.
 const CHART_POINTS: usize = 360;
 /// Slows down password guessing.
@@ -127,6 +129,7 @@ impl Coordinator {
         let path = req.path.split('?').next().unwrap_or("");
         match (req.method.as_str(), path) {
             ("GET", "/login") => return Response::html(LOGIN_HTML),
+            ("GET", "/favicon.svg") => return Response::new(200, "image/svg+xml", ICON.into()),
             ("GET", "/install.sh") => return self.install_script(req, false),
             ("GET", "/install.ps1") => return self.install_script(req, true),
             ("POST", "/api/login") => return self.login(req),
@@ -689,6 +692,7 @@ mod tests {
         assert_eq!(c.handle_http(&get("/api/state", &[])).status, 401);
         assert_eq!(c.handle_http(&get("/", &[])).status, 302);
         assert_eq!(c.handle_http(&get("/login", &[])).status, 200);
+        assert_eq!(c.handle_http(&get("/favicon.svg", &[])).status, 200);
         assert_eq!(c.handle_http(&post("/api/settings", "{}", true)).status, 401);
         assert_eq!(c.handle_http(&get("/api/state", &[("Cookie", "cf_session=forged")])).status, 401);
 
