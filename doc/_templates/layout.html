@@ -1,0 +1,5 @@
+{% extends "!layout.html" %}
+{# The start page has a full title of its own. #}
+{% block htmltitle %}
+  <title>{{ title|striptags|e }}{% if pagename != root_doc %}{{ titlesuffix }}{% endif %}</title>
+{% endblock %}

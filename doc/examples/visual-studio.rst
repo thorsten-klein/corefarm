@@ -1,3 +1,7 @@
+.. meta::
+   :description: Distributed MSVC builds with corefarm: Visual Studio, MSBuild and
+      CMake, with cl.exe or clang-cl.
+
 Visual Studio and MSVC
 ======================
 

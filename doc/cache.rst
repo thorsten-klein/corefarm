@@ -1,3 +1,7 @@
+.. meta::
+   :description: The result cache of corefarm: ccache-style keys, a local cache and a
+      shared cache server for CI and the team.
+
 Result cache
 ============
 

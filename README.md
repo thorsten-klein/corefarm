@@ -126,18 +126,8 @@ A job runs in one of two modes. `corefarmd` picks the best one for each helper.
 
 ## Comparison
 
-| | corefarm | distcc | icecream | sccache |
-|---|---|---|---|---|
-| Distributes compiles | ✅ | ✅ | ✅ | ✅ (dist mode) |
-| Local-first scheduling | ✅ | partial (`localhost` in host list) | ✅ | ❌ |
-| Per-job local fallback | ✅ | ✅ | ✅ | ✅ |
-| Windows initiators | ✅ | ❌ | ❌ | partial |
-| Mixed-OS pools via clang | ✅ | ❌ | partial | ❌ |
-| Toolchain-free helpers | ✅ (Linux, lazy file system) | ❌ | ships toolchain tarballs | ships toolchain tarballs |
-| No build changes (interception) | ✅ (Linux) | ❌ | ❌ | ❌ |
-| Any process, not just compiles | ✅ (`--exec`) | ❌ | ❌ | ❌ |
-| Mutual TLS | ✅ | ❌ (SSH mode) | ❌ | ✅ |
-| Result caching | ✅ (local and shared server) | ❌ | ❌ | ✅ |
+[corefarm, distcc, icecream and sccache](https://thorsten-klein.github.io/corefarm/comparison.html)
+shows how they differ, and when another tool fits better.
 
 ## License
 
