@@ -131,4 +131,8 @@ shows how they differ, and when another tool fits better.
 
 ## License
 
-Not chosen yet.
+Copyright (c) 2026 Thorsten Klein. Licensed under the [MIT License](LICENSE).
+
+You may use, change and share the code. One rule: every copy must keep the
+copyright notice with the author's name and the license text, also if you
+changed the code. See [NOTICE](NOTICE).

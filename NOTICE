@@ -1,0 +1,12 @@
+corefarm
+Copyright (c) 2026 Thorsten Klein
+https://github.com/thorsten-klein/corefarm
+
+This project is under the MIT License (see the LICENSE file).
+The license says: every copy, and every larger part of the code, must
+include the copyright notice above and the text of the license.
+So the name of the author must stay, also in changed versions.
+
+The programs contain Rust libraries by other authors, each under its own
+license (MIT, Apache 2.0, BSD, ISC, Zlib and similar ones). Cargo.lock lists
+them. "cargo metadata" shows the license of each one.

@@ -20,7 +20,7 @@ cp "$from-x86_64-pc-windows-msvc.zip" "$name/packages/"
 
 package=$from-x86_64-unknown-linux-musl
 tar xzf "$package.tar.gz"
-cp "$package/setup.sh" "$package/README.md" "$package/VERSION" "$name/"
+cp "$package/setup.sh" "$package/README.md" "$package/LICENSE" "$package/NOTICE" "$package/VERSION" "$name/"
 rm -r "$package"
 package=$from-x86_64-pc-windows-msvc
 unzip -q "$package.zip"

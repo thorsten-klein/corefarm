@@ -4,6 +4,7 @@ description = "Wire protocol shared by corefarm, corefarmd and corefarm-helper"
 version.workspace = true
 edition.workspace = true
 rust-version.workspace = true
+license.workspace = true
 repository.workspace = true
 
 [features]
