@@ -497,6 +497,17 @@ fn stop_running_daemon() {
     }
 }
 
+/// After an upgrade: the next build starts the new version.
+pub fn stop_old_daemon() {
+    let Ok(sock) = corefarm_proto::ipc::connect(&corefarm_proto::ipc::default_endpoint()) else { return };
+    match crate::doctor::status(sock) {
+        Ok(st) if terminate(st.pid) => {
+            println!("stopped the old corefarmd (pid {}); it starts again on demand", st.pid)
+        }
+        _ => println!("corefarmd still runs with the old version: restart it"),
+    }
+}
+
 #[cfg(unix)]
 fn terminate(pid: u32) -> bool {
     // SAFETY: plain signal to a process of this user.

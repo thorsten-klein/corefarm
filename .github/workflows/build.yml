@@ -33,12 +33,33 @@ permissions:
 
 env:
   CARGO_TERM_COLOR: always
-  # Name used in archive names: the tag for releases, else the branch.
-  VERSION: ${{ inputs.tag || github.ref_name }}
 
 jobs:
+  # Part of all file names: the tag for releases, else like 0.1.0-dev.57.gabc1234.
+  version:
+    name: version
+    runs-on: ubuntu-latest
+    outputs:
+      version: ${{ steps.version.outputs.version }}
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          ref: ${{ inputs.tag }}
+
+      - id: version
+        env:
+          TAG: ${{ inputs.tag || (github.ref_type == 'tag' && github.ref_name) || '' }}
+          COMMIT: ${{ github.event.pull_request.head.sha || github.sha }}
+        run: |
+          version=$(sed -n 's/^version = "\(.*\)"/\1/p' Cargo.toml | head -n 1)
+          version=${TAG:-$version-dev.$GITHUB_RUN_NUMBER.g${COMMIT::7}}
+          echo "version=${version//\//-}" | tee -a "$GITHUB_OUTPUT"
+
   build:
     name: ${{ matrix.target }}
+    needs: version
+    env:
+      VERSION: ${{ needs.version.outputs.version }}
     strategy:
       fail-fast: false
       matrix:
@@ -87,8 +108,7 @@ jobs:
         shell: bash
         run: |
           set -euo pipefail
-          version=${VERSION//\//-}
-          name=corefarm-${version}-${{ matrix.target }}
+          name=corefarm-$VERSION-${{ matrix.target }}
           ext=""
           [[ "${{ matrix.target }}" == *windows* ]] && ext=".exe"
           mkdir -p "dist/$name"
@@ -96,6 +116,7 @@ jobs:
             cp "target/${{ matrix.target }}/release/$b$ext" "dist/$name/"
           done
           cp README.md "dist/$name/"
+          echo "$VERSION" >"dist/$name/VERSION"
           if [[ -n "$ext" ]]; then
             cp packaging/windows/install-service.ps1 packaging/windows/setup.ps1 packaging/windows/setup.cmd "dist/$name/"
           else
@@ -109,7 +130,7 @@ jobs:
           if [[ -n "$ext" ]]; then
             7z a -tzip "$name.zip" "$name" >/dev/null
           else
-            tar czf "$name.tar.gz" "$name"
+            tar czf "$name.tar.gz" --owner=0 --group=0 "$name"
           fi
           mv "$name" "$RUNNER_TEMP/unpacked"
           ls -l
@@ -127,16 +148,16 @@ jobs:
       - name: Linux packages (.deb, .rpm)
         if: contains(matrix.target, 'musl')
         env:
-          TAG: ${{ inputs.tag }}
           TARGET: ${{ matrix.target }}
         run: |
-          # A manual run for a tag: version the packages like a tag push.
-          if [ -n "$TAG" ]; then export COREFARM_VERSION="${TAG#v}"; fi
+          # In a package version, `~` marks what comes before the release.
+          version=${VERSION#v}
+          export COREFARM_VERSION="${version/-dev./~dev.}"
           packaging/linux/build-packages.sh "$TARGET" dist
 
       - uses: actions/upload-artifact@v7
         with:
-          name: corefarm-${{ matrix.target }}
+          name: corefarm-${{ env.VERSION }}-${{ matrix.target }}
           path: dist/*
           if-no-files-found: error
 
@@ -144,8 +165,10 @@ jobs:
   # new machines.
   bundle:
     name: all systems
-    needs: [build, docs]
+    needs: [version, build, docs]
     runs-on: ubuntu-latest
+    env:
+      VERSION: ${{ needs.version.outputs.version }}
     steps:
       - uses: actions/checkout@v7
         with:
@@ -159,20 +182,18 @@ jobs:
 
       - name: Bundle
         run: |
-          version=${VERSION//\//-}
-          packaging/bundle.sh "$version" dist
-          mkdir bundle
-          mv "dist/corefarm-$version.tar.gz" bundle/
+          packaging/bundle.sh "$VERSION" dist
 
+      # As it is: GitHub would else put it into a zip file.
       - uses: actions/upload-artifact@v7
         with:
-          name: corefarm-all-systems
-          path: bundle/*
+          path: dist/corefarm-${{ env.VERSION }}-all-systems.tar.gz
+          archive: false
           if-no-files-found: error
 
   bundle-setup:
     name: all systems (setup, ${{ matrix.os }})
-    needs: bundle
+    needs: [version, bundle]
     strategy:
       fail-fast: false
       matrix:
@@ -185,7 +206,7 @@ jobs:
 
       - uses: actions/download-artifact@v8
         with:
-          name: corefarm-all-systems
+          name: corefarm-${{ needs.version.outputs.version }}-all-systems.tar.gz
 
       - name: Setup script
         timeout-minutes: 10
@@ -193,13 +214,15 @@ jobs:
         run: |
           python=python3
           [[ "$RUNNER_OS" == Windows ]] && python=python
-          mkdir unpacked
-          tar xzf corefarm-*.tar.gz -C unpacked --strip-components=1
-          "$python" tests/setup_test.py unpacked
+          tar xzf corefarm-*-all-systems.tar.gz
+          "$python" tests/setup_test.py corefarm-*-all-systems/
 
   docs:
     name: docs
+    needs: version
     runs-on: ubuntu-latest
+    env:
+      VERSION: ${{ needs.version.outputs.version }}
     steps:
       - uses: actions/checkout@v7
         with:
@@ -220,19 +243,19 @@ jobs:
         run: |
           sphinx-build -M latexpdf doc doc/_build -W --keep-going -q
           mkdir -p dist
-          cp doc/_build/latex/corefarm.pdf "dist/corefarm-${VERSION//\//-}-docs.pdf"
+          cp doc/_build/latex/corefarm.pdf "dist/corefarm-$VERSION-docs.pdf"
 
       # For the archive for all systems: the coordinator serves it.
       - name: Build HTML
         run: |
-          name=corefarm-${VERSION//\//-}-docs-html
+          name=corefarm-$VERSION-docs-html
           sphinx-build -W --keep-going -q -b html -d doc/_build/doctrees doc "$RUNNER_TEMP/$name"
           tar czf "dist/$name.tar.gz" -C "$RUNNER_TEMP" "$name"
           ls -l dist
 
       - uses: actions/upload-artifact@v7
         with:
-          name: corefarm-docs
+          name: corefarm-${{ env.VERSION }}-docs
           path: dist/*
           if-no-files-found: error
 

@@ -43,7 +43,9 @@ contains:
      - ``corefarm-<version>-x86_64-pc-windows-msvc.zip``
    * - all
      - ``SHA256SUMS`` (checksums of all files), ``install.sh``,
-       ``corefarm-<version>-docs.pdf`` (this documentation as PDF)
+       ``corefarm-<version>-docs.pdf`` (this documentation as PDF),
+       ``corefarm-<version>-all-systems.tar.gz`` (the archives for all systems, for the
+       :ref:`setup script <setup-script>`)
 
 Each archive and package contains all four binaries. The Linux binaries are
 static, so the same files work on every distribution, with glibc (tested from
@@ -51,7 +53,8 @@ static, so the same files work on every distribution, with glibc (tested from
 :ref:`from source <from-source>`.
 
 Builds of the ``develop`` branch, including the packages, are attached to
-each run of the *Build* workflow on GitHub Actions.
+each run of the *Build* workflow on GitHub Actions. Their version has the number
+of the run and the commit, for example ``0.1.0-dev.57.gabc1234``.
 
 .. _packages:
 
@@ -138,9 +141,9 @@ example config file (``config.toml.example``).
 Setup script (Linux, Windows)
 ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
 
-Download ``corefarm-<version>.tar.gz``. It has the packages for all systems
+Download ``corefarm-<version>-all-systems.tar.gz``. It has the packages for all systems
 and this documentation.
-Unpack it anywhere (Windows: ``tar xf corefarm-<version>.tar.gz``) and run the
+Unpack it anywhere (Windows: ``tar xf corefarm-<version>-all-systems.tar.gz``) and run the
 setup script in it:
 
 .. code-block:: console
@@ -236,8 +239,21 @@ Every answer is also an option, for example for scripts:
 
    > setup.cmd -Yes -Helper -Join CODE
 
-Run the script from a newer archive to upgrade: config, certificates and
-state are kept. ``--uninstall`` (``-Uninstall``) removes the services. All
+.. _upgrade:
+
+To **upgrade**, download the new package and run:
+
+.. code-block:: console
+
+   $ /opt/corefarm/corefarm upgrade corefarm-<version>-all-systems.tar.gz
+
+It replaces the programs and restarts the services. Config, certificates and
+state are kept. It works on every machine with a setup from an archive: the
+coordinator, helpers and initiators. The package for the machine's own system
+works, too. On the coordinator, it also replaces the packages for other machines.
+Running the setup script of the new archive again does the same.
+
+``--uninstall`` (``-Uninstall``) removes the services. All
 options: ``./setup.sh --help`` or ``powershell Get-Help .\setup.ps1 -Detailed``.
 
 .. _windows-service-install:

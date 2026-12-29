@@ -10,6 +10,7 @@ use std::process::Command;
 pub const USAGE: &str = "\
 usage: corefarm init [--coordinator HOST:PORT | --helper HOST:PORT] [--join BUNDLE] [OPTIONS]
        corefarm doctor [--json] [-- <compile or build command>]
+       corefarm upgrade FILE
        corefarm <program> [args...]
        corefarm run [--intercept PROG,...] [--exec PROG,...] [--export DIR] -- <command> [args...]
        corefarm tasks FILE [-j N] [--keep-going]
@@ -19,6 +20,7 @@ usage: corefarm init [--coordinator HOST:PORT | --helper HOST:PORT] [--join BUND
 init writes the config file and sets up corefarmd (see corefarm init --help); doctor checks the
 setup and tells what to fix (see corefarm doctor --help). Start with: corefarm init, corefarm doctor,
 corefarm run -- make -j32.
+upgrade replaces this installation with a downloaded package.
 
 Wrapper mode runs one program through corefarmd (CC=\"corefarm gcc\"). With cl or clang-cl,
 each source of a /c invocation becomes its own job; installed as cl.exe, corefarm acts as

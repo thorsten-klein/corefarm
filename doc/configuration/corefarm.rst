@@ -6,7 +6,8 @@ which intercepts programs in a whole build. ``corefarm init`` and ``corefarm
 doctor`` set up and check the configuration (see :doc:`doctor`).
 ``corefarm tasks`` runs the commands of a task file, ``corefarm cache``
 inspects the result cache, ``corefarm cache serve`` runs a shared cache
-server, and ``corefarm certs`` manages the farm's certificates.
+server, ``corefarm certs`` manages the farm's certificates, and ``corefarm
+upgrade FILE`` installs a downloaded newer version (see :ref:`Upgrade <upgrade>`).
 
 Wrapper
 -------

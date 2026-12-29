@@ -37,6 +37,8 @@ Asks for every value that is not given as an option.
   --firewall, --no-firewall         open the ports in ufw?
   --no-start         install only, don't enable or start the services
   -y, --yes          don't ask, use the defaults
+  --upgrade          replace the programs of the installation in --prefix; keep its services,
+                     settings and certificates. Used by: corefarm upgrade FILE
   --uninstall        stop the services and remove their systemd links
   -h, --help         show this help
 
@@ -81,6 +83,7 @@ want_user=
 firewall=
 start=yes
 uninstall=no
+upgrade=no
 interactive=no
 [ ! -t 0 ] || interactive=yes
 
@@ -116,6 +119,7 @@ while [ $# -gt 0 ]; do
         --no-start) start=no ;;
         -y | --yes) interactive=no ;;
         --uninstall) uninstall=yes ;;
+        --upgrade) upgrade=yes ;;
         *) die "unknown option: $1 (see --help)" ;;
     esac
     shift
@@ -229,13 +233,13 @@ read_hidden() (
     printf '%s\n' "$line"
 )
 
-check --prefix "$prefix" ok_prefix
+[ "$upgrade" = yes ] || check --prefix "$prefix" ok_prefix
 check --address "$address" ok_host
 check --join "$join" ok_join
 check --slots "$slots" ok_slots
 check --tls "$tls" ok_tls
 check --user "$user" ok_user
-command -v systemctl >/dev/null 2>&1 || die "needs systemd"
+[ "$upgrade" = yes ] || command -v systemctl >/dev/null 2>&1 || die "needs systemd"
 
 units_dir=/etc/systemd/system
 # ours NAME: is the service installed from $prefix?
@@ -258,20 +262,65 @@ fi
 # The archive for all systems has one package for each.
 packages=
 docs=$src/docs
+version=
+[ ! -f "$src/VERSION" ] || version=$(cat "$src/VERSION")
+machine=$(uname -m)-unknown-linux-musl
 temp_dirs=
 trap 'rm -rf $temp_dirs' EXIT # no spaces in names of mktemp
 if [ -d "$src/packages" ]; then
     packages=$src/packages
-    package=corefarm-$(uname -m)-unknown-linux-musl
-    [ -f "$packages/$package.tar.gz" ] || die "there is no package for this machine ($(uname -m))"
+    package=
+    for f in "$packages"/corefarm-*"$machine.tar.gz"; do
+        [ ! -f "$f" ] || package=$f
+    done
+    [ -n "$package" ] || die "there is no package for this machine ($(uname -m))"
     temp_dirs=$(mktemp -d)
-    tar xzf "$packages/$package.tar.gz" -C "$temp_dirs"
-    src=$temp_dirs/$package
+    tar xzf "$package" -C "$temp_dirs"
+    package=${package##*/}
+    src=$temp_dirs/${package%.tar.gz}
 fi
 binaries="corefarm corefarmd corefarm-helper corefarm-coordinator"
 for f in $binaries systemd/corefarm-helper.service systemd/corefarm-coordinator.service; do
     [ -f "$src/$f" ] || die "$src/$f is missing; run setup.sh from the unpacked archive"
 done
+
+# put MODE OWNER SOURCE DEST: replaces DEST by rename, so running programs
+# keep their file and SOURCE may be DEST.
+put() {
+    local mode="$1" owner="$2" from="$3" to="$4"
+    install -m "$mode" -o "$owner" "$from" "$to.new"
+    mv -f "$to.new" "$to"
+}
+version_of() {
+    local dir="$1"
+    if [ -f "$dir/VERSION" ]; then cat "$dir/VERSION"; else "$dir/corefarm" --version | sed 's/.* //'; fi
+}
+version=${version:-$(version_of "$src")}
+old_version=
+if [ "$upgrade" = yes ]; then
+    interactive=no
+    want_user=no
+    prefix=${prefix:-/opt/corefarm}
+    [ -x "$prefix/corefarm" ] || die "there is no corefarm in $prefix"
+    old_version=$(version_of "$prefix")
+fi
+if [ "$upgrade" = yes ] && ! ours corefarm-coordinator && ! ours corefarm-helper; then
+    # Only programs: an initiator, or services with units of their own.
+    owner=$(stat -c %u "$prefix/corefarm")
+    for f in $binaries; do
+        [ ! -f "$prefix/$f" ] || put 0755 "$owner" "$src/$f" "$prefix/$f"
+    done
+    echo "$version" >"$prefix/VERSION"
+    chown "$owner" "$prefix/VERSION"
+    chmod 0644 "$prefix/VERSION"
+    for name in corefarm-coordinator corefarm-helper; do
+        if grep -qs "^ExecStart=$prefix/$name" "$units_dir/$name.service"; then
+            systemctl try-restart "$name.service"
+        fi
+    done
+    echo "upgraded corefarm in $prefix: $old_version -> $version"
+    exit 0
+fi
 
 # 1. Ask for everything first; nothing is changed until all answers are there.
 ask prefix "Install directory" /opt/corefarm ok_prefix
@@ -307,7 +356,10 @@ for name in $services; do
 done
 
 if [ "$coordinator" = yes ]; then
-    ip=$(ip -4 route get 192.0.2.1 2>/dev/null | sed -n 's/.* src \([0-9.]*\).*/\1/p') || ip=
+    # Keep the name that was chosen before.
+    ip=$(setting advertise)
+    ip=${ip%:*}
+    [ -n "$ip" ] || ip=$(ip -4 route get 192.0.2.1 2>/dev/null | sed -n 's/.* src \([0-9.]*\).*/\1/p') || ip=
     ask address "Name or IP under which other machines reach this one" "$ip" ok_host
 
     users_file=$(setting users)
@@ -418,13 +470,6 @@ else
 fi
 
 # 2. Install.
-# put MODE OWNER SOURCE DEST: replaces DEST by rename, so running programs
-# keep their file and SOURCE may be DEST.
-put() {
-    local mode="$1" owner="$2" from="$3" to="$4"
-    install -m "$mode" -o "$owner" "$from" "$to.new"
-    mv -f "$to.new" "$to"
-}
 echo
 if ! getent passwd corefarm >/dev/null 2>&1; then
     nologin=/usr/sbin/nologin
@@ -439,6 +484,8 @@ install -d -o corefarm -g corefarm -m 0700 "$prefix/tls"
 for f in $binaries; do
     put 0755 root "$src/$f" "$prefix/$f"
 done
+echo "$version" >"$prefix/VERSION"
+chmod 0644 "$prefix/VERSION"
 
 if [ "$certs" = new ]; then
     install -d -o root -g root -m 0700 "$prefix/ca"
@@ -489,22 +536,32 @@ if [ "$coordinator" = yes ] && [ -d "$docs" ]; then
 fi
 
 # Packages for the "Add a machine" dialog of the web UI: all, or this one again.
+downloads=$prefix/state/downloads
+# offer FILE TARGET: puts a package there, instead of older ones for TARGET.
+offer() {
+    local file="$1" target="$2" old=""
+    put 0644 root "$file" "$downloads/${file##*/}"
+    for old in "$downloads"/corefarm-*"$target"; do
+        [ "$old" = "$downloads/${file##*/}" ] || rm -f "$old"
+    done
+}
 if [ "$coordinator" = yes ] && [ -n "$packages" ]; then
-    install -d -o root -g root -m 0755 "$prefix/state/downloads"
-    for f in "$packages"/corefarm-*; do
-        put 0644 root "$f" "$prefix/state/downloads/${f##*/}"
+    install -d -o root -g root -m 0755 "$downloads"
+    for target in x86_64-unknown-linux-musl.tar.gz aarch64-unknown-linux-musl.tar.gz x86_64-pc-windows-msvc.zip; do
+        for f in "$packages"/corefarm-*"$target"; do
+            [ ! -f "$f" ] || offer "$f" "$target"
+        done
     done
 elif [ "$coordinator" = yes ]; then
-    name=corefarm-$(uname -m)-unknown-linux-musl
-    install -d -o root -g root -m 0755 "$prefix/state/downloads" "$prefix/state/downloads/.new/$name/systemd"
-    pack=$prefix/state/downloads/.new
-    for f in $binaries setup.sh README.md config.toml.example systemd/corefarmd.service \
+    name=corefarm-$version-$machine
+    pack=$downloads/.new
+    install -d -o root -g root -m 0755 "$downloads" "$pack/$name/systemd"
+    for f in $binaries setup.sh README.md VERSION config.toml.example systemd/corefarmd.service \
         systemd/corefarm-helper.service systemd/corefarm-coordinator.service; do
         [ ! -f "$src/$f" ] || cp "$src/$f" "$pack/$name/$f"
     done
     tar czf "$pack/$name.tar.gz" -C "$pack" "$name"
-    chmod 0644 "$pack/$name.tar.gz"
-    mv -f "$pack/$name.tar.gz" "$prefix/state/downloads/"
+    offer "$pack/$name.tar.gz" "$machine.tar.gz"
     rm -rf "$pack"
 fi
 
@@ -563,7 +620,11 @@ if [ "$firewall" = yes ]; then
     for port in $ports; do ufw allow "$port/tcp" >/dev/null; done
 fi
 systemctl daemon-reload
-echo "installed corefarm to $prefix"
+if [ "$upgrade" = yes ]; then
+    echo "upgraded corefarm in $prefix: $old_version -> $version"
+else
+    echo "installed corefarm $version to $prefix"
+fi
 
 # Waits until the log of the helper ($pid) has the text $1, for up to $2 seconds. Else it stops with the error $3.
 wait_for_helper() {
@@ -613,6 +674,7 @@ else
     fi
 fi
 
+[ "$upgrade" = no ] || exit 0
 echo
 [ "$firewall" = yes ] || echo "If there is a firewall, open TCP port(s)$ports."
 if [ "$coordinator" = yes ] && [ "$ui" = 0.0.0.0:7680 ]; then

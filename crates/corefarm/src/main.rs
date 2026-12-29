@@ -7,6 +7,7 @@
 //! corefarm cache [stats|clear|serve]           local result cache, shared cache server
 //! corefarm certs init|issue|bundle|list|revoke the farm's certificates, see `certs`
 //! corefarm init [--helper H | --coordinator C] write the config file, set up corefarmd
+//! corefarm upgrade FILE                         install a downloaded newer version
 //! corefarm doctor [--json] [-- <cmd...>]       check the setup, explain where jobs would go
 //! corefarm cl [args...]                        MSVC driver, see `msvc` (also: installed as cl.exe)
 //! ```
@@ -39,6 +40,7 @@ mod run;
 mod summary;
 mod tasks;
 mod toolchain;
+mod upgrade;
 
 use std::ffi::OsString;
 use std::io::Write;
@@ -89,6 +91,7 @@ fn main() {
         Some("certs") => exit(certs::main(&argv[1..])),
         Some("doctor") => exit(doctor::main(&argv[1..])),
         Some("init") => exit(init::main(&argv[1..])),
+        Some("upgrade") => exit(upgrade::main(&argv[1..])),
         _ => {}
     }
     if let Some(code) = doctor::trace_hook(&argv) {
