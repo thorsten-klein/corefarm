@@ -105,6 +105,9 @@ pub struct Persisted {
     /// while they are offline.
     pub joined_helpers: BTreeSet<String>,
     pub joined_initiators: BTreeSet<String>,
+    /// The web UI counts the reasons of fallbacks that ended after this time
+    /// (seconds since the Unix epoch).
+    pub reasons_since: u64,
 }
 
 struct Helper {
@@ -1033,7 +1036,8 @@ impl State {
 
     fn fallback_reasons(&self) -> Vec<Reason> {
         let mut reasons: HashMap<&str, u64> = HashMap::new();
-        for j in self.jobs.iter().filter(|j| j.outcome == "fallback") {
+        let since = self.persisted.reasons_since;
+        for j in self.jobs.iter().filter(|j| j.outcome == "fallback" && j.finished > since) {
             *reasons.entry(&j.detail).or_default() += 1;
         }
         let mut out: Vec<Reason> =
@@ -1041,6 +1045,11 @@ impl State {
         out.sort_by(|a, b| b.count.cmp(&a.count).then_with(|| a.reason.cmp(&b.reason)));
         out.truncate(10);
         out
+    }
+
+    /// Starts to count the reasons again. The jobs stay in the history.
+    pub fn clear_reasons(&mut self) {
+        self.persisted.reasons_since = now_secs();
     }
 
     pub fn stats(&self, max_points: usize) -> Stats {
@@ -1671,10 +1680,16 @@ mod tests {
         assert_eq!(st.initiators.len(), 2);
         assert_eq!(st.initiators[0].fallback, 1);
         assert_eq!(st.fallback_reasons[0].reason, "why, oh");
+        s.clear_reasons();
+        assert!(s.stats(100).fallback_reasons.is_empty());
+        assert_eq!(s.stats(100).totals.fallback, 1, "the history stays");
+        let later = (now_secs() + 60) * 1000;
+        s.record("a", vec![job(JobOutcome::Fallback("new".into()), later)]);
+        assert_eq!(s.stats(100).fallback_reasons[0].reason, "new");
         let csv = s.jobs_csv();
         assert!(csv.starts_with("build,initiator,label,outcome,host,lane,"));
         assert!(csv.contains("\"why, oh\""));
-        assert_eq!(s.builds_csv().lines().count(), 3);
+        assert_eq!(s.builds_csv().lines().count(), 4);
     }
 
     #[test]
