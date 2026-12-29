@@ -516,7 +516,6 @@ it, the UI and the API require a login. The users file is TOML:
   characters. Other sessions of that user end.
 * ``corefarm-coordinator set-password FILE [USER]`` sets a password from
   stdin. It adds the user as an admin if it is missing (default: ``admin``).
-* An admin's password can also :ref:`add helpers <join-password>`.
 * The file is read at startup; restart the coordinator after changing it by
   hand.
 
@@ -661,7 +660,7 @@ path, helper, initiator or build) or ``405`` (wrong method).
      - A release archive for new machines, from ``downloads`` next to the state
        file or from the update directory. Needs no login
    * - ``GET /install.sh``, ``GET /install.ps1``
-     - The :ref:`install script <setup-script>` for new machines, Linux and Windows.
+     - The :ref:`install script <add-machine>` for new machines, Linux and Windows.
        Needs no login
    * - ``GET /docs/``
      - The documentation, from ``docs`` next to the program; without it, a

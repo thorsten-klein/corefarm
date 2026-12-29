@@ -339,7 +339,7 @@ fn check_tls(r: &mut Report, cfg: &Config, st: Option<&DaemonStatus>) {
         if remote || coord {
             r.add(TLS, Level::Warn, "no TLS: traffic to helpers is unencrypted, and helpers run anyone's jobs")
                 .fix("corefarm init --join BUNDLE --force     (bundle from your farm admin: ca.pem, initiator.pem/key)")
-                .fix("or create a farm CA: corefarmd gen-certs DIR, then [daemon] tls = \"DIR\"");
+                .fix("or create a farm CA: corefarm certs init DIR, then [daemon] tls = \"DIR\"");
         }
         return;
     };

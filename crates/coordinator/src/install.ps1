@@ -3,33 +3,14 @@
 #   irm @BASE@/install.ps1 | iex; corefarm-join CODE [OPTION...]
 #
 # The machine becomes a helper, which runs build jobs, and an initiator, which
-# sends its builds to the farm. Switch them on and off in the web UI. To install
-# only one of them: corefarm-join helper CODE, or corefarm-join initiator CODE.
-# OPTIONs go to setup.cmd, or to `corefarm init` for only an initiator.
+# sends its builds to the farm. Switch them on and off in the web UI.
+# OPTIONs go to setup.cmd, for example -Slots 8.
 # CODE is a join code. In a farm without TLS it is the address of the coordinator.
-function Install-CorefarmInitiator([string]$Unpacked) {
-    # The programs of a helper on this machine are used, too.
-    $programs = Join-Path $env:ProgramFiles 'corefarm'
-    if (-not (Test-Path (Join-Path $programs 'corefarmd.exe'))) {
-        $programs = Join-Path $env:LOCALAPPDATA 'Programs\corefarm'
-        New-Item -ItemType Directory -Force $programs | Out-Null
-        foreach ($f in 'corefarm.exe', 'corefarmd.exe') { Copy-Item (Join-Path $Unpacked $f) $programs -Force }
-    }
-    $path = [Environment]::GetEnvironmentVariable('Path', 'User')
-    if ("$path;$env:Path".Split(';') -notcontains $programs) {
-        [Environment]::SetEnvironmentVariable('Path', "$path;$programs".Trim(';'), 'User')
-        $env:Path += ";$programs"
-    }
-    return Join-Path $programs 'corefarm.exe'
-}
-
 function corefarm-join {
     $ErrorActionPreference = 'Stop'
     $ProgressPreference = 'SilentlyContinue'
     [Net.ServicePointManager]::SecurityProtocol = 'Tls12'
-    $role = 'both'
     $code, $options = $args
-    if ($code -in 'helper', 'initiator') { $role = $code; $code, $options = $options }
     $options = @($options | Where-Object { $_ })
     if (-not $code) { throw 'the join code is missing' }
     if ($code -ceq 'CODE') { throw 'replace CODE with your join code' }
@@ -44,16 +25,12 @@ function corefarm-join {
         if ((Get-FileHash $zip).Hash -ne $sha256) { throw "wrong checksum of $archive" }
         Expand-Archive $zip $dir
         $unpacked = Join-Path $dir ($archive -replace '\.zip$')
-        if ($role -ne 'initiator') {
-            & (Join-Path $unpacked 'setup.cmd') -Yes -NoCoordinator -Helper -Join $code @options
-            if ($LASTEXITCODE) { throw 'the setup failed, see above' }
-            if ($role -eq 'helper') { return }
-        }
-        $corefarm = Install-CorefarmInitiator $unpacked
-        $from = '--coordinator'
-        if ($code.Contains('/')) { $from = '--join' }
-        if ($role -eq 'both') { $options = @('--keep') }
-        & $corefarm init --yes $from $code @options
+        $from = '--join'
+        if (-not $code.Contains('/')) { $from = '--coordinator'; $options += '-NoTls' }
+        & (Join-Path $unpacked 'setup.cmd') -Yes -NoCoordinator -Helper -Join $code @options
+        if ($LASTEXITCODE) { throw 'the setup failed, see above' }
+        # The setup runs as administrator. This part is for your own user.
+        & (Join-Path $env:ProgramFiles 'corefarm\corefarm.exe') init --yes --keep $from $code
         if ($LASTEXITCODE) { throw 'corefarm init failed, see above' }
     } finally { Remove-Item -Recurse -Force $dir }
 }

@@ -25,7 +25,6 @@ use std::sync::Mutex;
 use std::time::{Duration, Instant};
 
 use anyhow::{Context, Result, bail};
-use corefarm_proto::join::PasswordKey;
 use corefarm_proto::pki;
 use ring::rand::{SecureRandom, SystemRandom};
 use serde::{Deserialize, Serialize};
@@ -125,13 +124,6 @@ impl Users {
         pki::give_to_owner_of(if new { dir } else { path }, &temp)?;
         std::fs::rename(&temp, path).with_context(|| format!("replace {}", path.display()))?;
         Ok(users)
-    }
-
-    /// The password hash of an admin, to check a join with a password.
-    pub fn join_key(&self, name: &str) -> Option<PasswordKey> {
-        let u = self.user.iter().find(|u| u.name == name && u.role == Role::Admin)?;
-        let (iterations, salt, key) = parse_hash(&u.password).ok()?;
-        Some(PasswordKey { iterations: iterations.get(), salt: salt.to_owned(), key })
     }
 
     pub fn check_password(&self, name: &str, password: &str) -> Option<Identity> {
@@ -313,7 +305,6 @@ mod tests {
             assert!(u.check_password("admin", "long enough").is_none());
         }
         assert!(std::fs::read_to_string(&path).unwrap().starts_with("# keep me\n"));
-        assert!(u.join_key("admin").is_some() && u.join_key("bob").is_none());
         let _ = std::fs::remove_dir_all(&dir);
     }
 

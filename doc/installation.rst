@@ -37,10 +37,7 @@ Where the programs are
    * - setup script or *Add a machine*, Linux
      - ``/opt/corefarm/corefarm``
    * - setup script or *Add a machine*, Windows
-     - ``C:\Program Files\corefarm\corefarm.exe``; only an initiator:
-       ``%LOCALAPPDATA%\Programs\corefarm\corefarm.exe``. Both are on the ``PATH``
-   * - ``.deb`` or ``.rpm`` package
-     - ``/usr/bin/corefarm``
+     - ``C:\Program Files\corefarm\corefarm.exe``, also on the ``PATH``
 
 The setup on Linux does not change your ``PATH``. So the commands in this
 documentation use the full path ``/opt/corefarm/corefarm``. If your programs are
@@ -62,8 +59,7 @@ Releases are on the `releases page
    <https://github.com/thorsten-klein/corefarm/actions/workflows/build.yml?query=branch%3Adevelop>`_,
    click the newest green run and download
    ``corefarm-<version>-all-systems.tar.gz`` under *Artifacts*. This needs a GitHub
-   login. All commands on this page that download from a GitHub release only work
-   after the first release.
+   login.
 
 .. _prebuilt-binaries:
 
@@ -78,124 +74,37 @@ Every release contains:
    * - Platform
      - Files
    * - Linux x86_64 (static)
-     - ``corefarm-<version>-x86_64-unknown-linux-musl.tar.gz``,
-       ``corefarm_<version>-1_amd64.deb``, ``corefarm-<version>-1.x86_64.rpm``
+     - ``corefarm-<version>-x86_64-unknown-linux-musl.tar.gz``
    * - Linux aarch64 (static)
-     - ``corefarm-<version>-aarch64-unknown-linux-musl.tar.gz``,
-       ``corefarm_<version>-1_arm64.deb``, ``corefarm-<version>-1.aarch64.rpm``
+     - ``corefarm-<version>-aarch64-unknown-linux-musl.tar.gz``
    * - Windows x86_64
      - ``corefarm-<version>-x86_64-pc-windows-msvc.zip``
    * - all
-     - ``SHA256SUMS`` (checksums of all files), ``install.sh``,
+     - ``SHA256SUMS`` (checksums of all files),
        ``corefarm-<version>-docs.pdf`` (this documentation as PDF),
        ``corefarm-<version>-all-systems.tar.gz`` (the archives for all systems, for the
        :ref:`setup script <setup-script>`)
 
-Each archive and package contains all four binaries. The Linux binaries are
+Each archive contains all four binaries. The Linux binaries are
 static, so the same files work on every distribution, with glibc (tested from
 2.27) or musl. There are no macOS builds for now; on macOS, build
 :ref:`from source <from-source>`.
 
-Builds of the ``develop`` branch, including the packages, are attached to
-each run of the *Build* workflow on GitHub Actions. Their version has the number
+Builds of the ``develop`` branch are attached to each run of the *Build* workflow on GitHub Actions. Their version has the number
 of the run and the commit, for example ``0.1.0-dev.57.gabc1234``. The web UI and
 ``--version`` show it too.
-
-.. _packages:
-
-Packages (Debian, Ubuntu, Fedora, RHEL, SUSE)
-^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
-
-.. code-block:: console
-
-   $ sudo apt install ./corefarm_<version>-1_amd64.deb       # Debian, Ubuntu
-   $ sudo dnf install ./corefarm-<version>-1.x86_64.rpm      # Fedora, RHEL
-   $ sudo zypper install ./corefarm-<version>-1.x86_64.rpm   # openSUSE, SLES
-
-The package installs
-
-* the binaries to ``/usr/bin``,
-* the systemd units ``corefarm-helper.service`` and
-  ``corefarm-coordinator.service`` (system services running as the user
-  ``corefarm``, which the package creates) and ``corefarmd.service`` (a user
-  service),
-* an example ``/etc/corefarm/config.toml`` with every line commented out.
-  Your changes to it are kept on upgrades.
-
-It doesn't enable or start any service: configure first, then start what
-this machine should run. See :doc:`configuration/services`.
-
-.. code-block:: console
-
-   $ sudoedit /etc/corefarm/config.toml          # [helper] listen, tls, ...
-   $ sudo systemctl enable --now corefarm-helper
-   $ sudo corefarm-helper status
-
-Removing the package stops and disables the services. The ``corefarm`` user
-and ``/var/lib/corefarm`` (helper cache, coordinator settings) are kept.
-
-Install script (any Linux)
-^^^^^^^^^^^^^^^^^^^^^^^^^^
-
-This needs a release, see :ref:`download`. To add a machine to a farm, use the
-command from the :ref:`web UI <setup-script>` instead. It is a different script:
-it comes from your coordinator.
-
-``install.sh`` downloads the archive for this machine's architecture,
-checks it against the release's ``SHA256SUMS`` and installs the binaries:
-
-.. code-block:: console
-
-   $ curl -fsSL https://github.com/thorsten-klein/corefarm/releases/latest/download/install.sh | sh
-
-As root it installs to ``/usr/local/bin``, otherwise to ``~/.local/bin``.
-Options (pass them with ``sh -s -- OPTIONS`` when piping):
-
-``--version TAG``
-   A specific release, for example ``v0.2.0``. Default: the latest release.
-``--prefix DIR``
-   Install the binaries into ``DIR``.
-``--helper``, ``--coordinator``
-   Also install the systemd system unit(s), create the ``corefarm`` user and
-   an example ``/etc/corefarm/config.toml``. Needs root. The units are not
-   enabled or started.
-``--daemon``
-   Also install the ``corefarmd`` systemd user unit for the current user.
-
-.. code-block:: console
-
-   $ curl -fsSL https://github.com/thorsten-klein/corefarm/releases/latest/download/install.sh \
-       | sudo sh -s -- --helper
-
-To read the script before running it, download it first. To install from a
-mirror, set ``COREFARM_BASE_URL`` (files at ``URL/TAG/...``) and pass
-``--version``.
-
-.. _archives:
-
-Archives
-^^^^^^^^
-
-Unpack and put the binaries on your ``PATH``:
-
-.. code-block:: console
-
-   $ sha256sum --check --ignore-missing SHA256SUMS
-   $ tar xf corefarm-<version>-x86_64-unknown-linux-musl.tar.gz
-   $ sudo install corefarm-<version>-x86_64-unknown-linux-musl/corefarm* /usr/local/bin/
-
-The Linux archives also contain the systemd units (``systemd/``) and the
-example config file (``config.toml.example``).
 
 .. _setup-script:
 
 Setup script (Linux, Windows)
 ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
 
-Download ``corefarm-<version>-all-systems.tar.gz`` (:ref:`where <download>`). It has the packages for all systems
-and this documentation.
-Unpack it anywhere (Windows: ``tar xf corefarm-<version>-all-systems.tar.gz``) and run the
-setup script in it:
+The setup script sets up the **coordinator**. All other machines are added in its
+web UI.
+
+:ref:`Download <download>` ``corefarm-<version>-all-systems.tar.gz``. It has the
+packages for all systems and this documentation. Unpack it anywhere (Windows:
+``tar xf corefarm-<version>-all-systems.tar.gz``) and run the setup script in it:
 
 .. code-block:: console
 
@@ -222,30 +131,29 @@ checks that they work.
        ``C:\ProgramData\corefarm`` (settings, state, logs)
      - Windows services
 
-On the coordinator it asks for a **web UI password**. This is optional:
+It asks for a **web UI password**. The user is ``admin``. You can change the
+password in the web UI.
 
 * With a password, the whole network can open the web UI at
-  ``http://HOST:7680/``. The user is ``admin``. You can change the password in
-  the web UI. New helpers can also :ref:`join with it <join-password>`.
-* Without one, only the coordinator's own machine can open the web UI, for
-  example through an SSH tunnel.
+  ``http://HOST:7680/``.
+* Without one, only the coordinator's own machine can open it. Then you can't add
+  other machines.
 
-Forgot it? Put a new one in a file and run
+No password yet, or forgot it? Put a new one in a file and run
 ``sudo ./setup.sh --yes --password-file FILE``.
 
 On Linux, it also sets up the **initiator** for the user who runs it: the builds
 of this user go to the farm. Another user: ``--initiator USER``. None:
-``--no-initiator``. This needs a join code, or the coordinator on this machine.
+``--no-initiator``.
 
-On the coordinator it also prints :ref:`join codes <join-codes>`:
+.. _add-machine:
 
-* one for further helper machines, Linux or Windows. Run the setup script
-  there and paste the code. It brings the address and the certificates.
-* one for the machine of a developer, with the command to run there.
+Add a machine
+^^^^^^^^^^^^^
 
-The coordinator's web UI does the same: *Add a machine* shows one command for
-each system, ready to copy. It downloads the archive from the coordinator,
-checks it, and joins:
+Click *Add a machine* in the coordinator's web UI. It shows one command for each
+system, ready to copy. Run it on the new machine. It downloads corefarm from the
+coordinator, checks it, and joins:
 
 .. code-block:: console
 
@@ -256,34 +164,27 @@ checks it, and joins:
    irm http://HOST:7680/install.ps1 | iex; corefarm-join CODE
 
 ``HOST`` is the coordinator's machine, and ``CODE`` is the join code. The dialog
-puts both into the command. Other machines can only reach the web UI if you set
-a password for it.
+puts both into the command.
 
-Run it as your own user, without ``sudo``; it asks for the password itself.
-
-
+* Run it as your own user, without ``sudo``. It asks for the password itself.
 * The machine is set up as **helper** (it runs build jobs) and as **initiator**
   (it sends its builds to the farm). You can switch both roles in the web UI,
   without a command on the machine; see :ref:`machine-dialog`.
 * If you have a ``~/.config/corefarm/config.toml`` already, it is kept.
-* To install only one role, put ``helper`` or ``initiator`` before the code.
-* The command already has a code. It is for one machine. Open the dialog again
-  for the next one.
-* All initiators added this way share one certificate. For a certificate of its
-  own, create the code on the coordinator's machine: ``sudo
-  /opt/corefarm/corefarm certs invite --name NAME``. It prints the whole command.
-* More options go to the setup script, for example ``--slots 8``. With
-  ``initiator`` they go to ``corefarm init``, for example ``--force`` to replace a
-  config file.
-* In a farm without TLS, use ``HOST:7690`` instead of a code. A helper also needs
-  ``--no-tls`` (Windows: ``-NoTls``).
+* A code is for one machine. Open the dialog again for the next one.
+* All initiators added this way share one certificate. A machine can also get
+  :ref:`its own <issue-certs>`.
+* More options go to the setup script, for example ``--slots 8``.
+* In a farm without TLS, the command has the coordinator's address instead of a
+  code.
+
+If a machine can't open the web UI, copy the package to it and run the setup
+script there: ``sudo ./setup.sh --yes --helper --join CODE``.
 
 The web UI also has this documentation, under ``/docs/`` and without a login.
 
 So you only download corefarm once, for the coordinator. Its setup stores the
 packages in ``state/downloads`` (Windows: ``C:\ProgramData\corefarm\downloads``).
-Without a password for the web UI, other machines can't download from it. Then
-copy the package yourself; the dialog has a link to it.
 
 The archives for a single system (``corefarm-<version>-<target>``) have the same
 setup script. A coordinator set up from one only offers that system.
@@ -295,9 +196,8 @@ Every answer is also an option, for example for scripts:
 
 .. code-block:: console
 
-   $ sudo ./setup.sh --yes --coordinator --helper --slots 12 --user alice
+   $ sudo ./setup.sh --yes --coordinator --helper --slots 12 --password-file FILE
    $ sudo ./setup.sh --yes --helper --join CODE
-   $ sudo ./setup.sh --yes --helper --join HOST:7690 --password-file FILE
 
 .. code-block:: doscon
 
@@ -320,15 +220,29 @@ Running the setup script of the new archive again does the same.
 ``--uninstall`` (``-Uninstall``) removes the services. All
 options: ``./setup.sh --help`` or ``powershell Get-Help .\setup.ps1 -Detailed``.
 
+.. _archives:
+
+Without the setup script
+^^^^^^^^^^^^^^^^^^^^^^^^
+
+A build container, for example, only needs the programs. Unpack the archive for
+its system and put them on the ``PATH``:
+
+.. code-block:: console
+
+   $ sha256sum --check --ignore-missing SHA256SUMS
+   $ tar xf corefarm-<version>-x86_64-unknown-linux-musl.tar.gz
+   $ sudo install corefarm-<version>-x86_64-unknown-linux-musl/corefarm* /usr/local/bin/
+
+The Linux archives also have the systemd units (``systemd/``) and an example
+config file (``config.toml.example``). See :doc:`configuration/services`.
+
 .. _windows-service-install:
 
-Windows
-^^^^^^^
+Windows services
+^^^^^^^^^^^^^^^^
 
-Unpack the zip archive. For initiators, put the directory on your ``PATH``
-and start ``corefarmd`` at logon (see :doc:`configuration/services`).
-
-For services, the easiest way is the :ref:`setup script <setup-script>`. It
+The easiest way is the :ref:`setup script <setup-script>`. For services it
 uses ``install-service.ps1``, which you can also run alone, in an elevated
 PowerShell. It asks nothing and creates no certificates:
 
@@ -461,6 +375,6 @@ connect. A helper with a different protocol version is reported in
 initiators of another version, so upgrade all machines together.
 
 When upgrading from a version before milestone M4 with TLS, create new
-certificates with ``corefarmd gen-certs``: helpers now also need their
+certificates with ``corefarm certs init``: helpers now also need their
 certificate to connect to a coordinator, which older helper certificates
 don't allow. See :ref:`regenerate-certs`.

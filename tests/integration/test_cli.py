@@ -50,9 +50,9 @@ def test_non_compiler_passes_through(bin_dir, tmp_path):
     assert (r.returncode, r.stdout, r.stderr) == (7, "out\n", "err\n")
 
 
-def test_gen_certs_refuses_to_overwrite(bin_dir, tmp_path):
+def test_certs_init_refuses_to_overwrite(bin_dir, tmp_path):
     d = tmp_path / "certs"
-    r = run([binary(bin_dir, "corefarmd"), "gen-certs", str(d)])
+    r = run([binary(bin_dir, "corefarm"), "certs", "init", str(d)])
     assert r.returncode == 0, r.stderr
     names = sorted(p.name for p in d.iterdir() if p.is_file())
     assert names == ["ca.key", "ca.pem", "helper.key", "helper.pem", "initiator.key", "initiator.pem"], names
@@ -60,7 +60,7 @@ def test_gen_certs_refuses_to_overwrite(bin_dir, tmp_path):
     for key in d.glob("*.key"):
         assert key.stat().st_mode & 0o077 == 0, f"{key} is readable by others"
     before = (d / "ca.pem").read_bytes()
-    r = run([binary(bin_dir, "corefarmd"), "gen-certs", str(d)])
+    r = run([binary(bin_dir, "corefarm"), "certs", "init", str(d)])
     assert r.returncode != 0
     assert (d / "ca.pem").read_bytes() == before
 

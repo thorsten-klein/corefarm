@@ -55,7 +55,7 @@ Roadmap
        with roles, API tokens and audit log; autoscale hooks for
        :doc:`cloud helpers <examples/cloud-bursting>`; coordinator
        failover; network isolation in the sandbox; block-wise transfer of
-       large files; .deb/.rpm packages, install script, Windows services,
+       large files; setup scripts, Windows services,
        ``corefarm-helper status|pause|resume``
      - done
 

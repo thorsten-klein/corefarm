@@ -228,24 +228,14 @@
     <p id="add-error" class="err" hidden></p>
     <div id="add-body" hidden>
       <div class="tabs" role="tablist" id="add-tabs"></div>
+      <p id="add-missing" class="err"></p>
       <div role="tabpanel" id="add-panel">
-        <p id="add-get"><span id="add-get-text"></span> <a id="add-link" href="/" target="_blank" rel="noopener">archive</a></p>
         <p id="add-why"></p>
         <p id="add-code-label"></p>
         <div class="copy"><pre id="add-code"></pre><button data-copy="add-code">Copy</button></div>
         <p class="muted" id="add-code-note"></p>
-        <div id="add-admin">
-          <p>1. Create a code on the coordinator's machine<span id="add-admin-shell"></span>. NAME is the name of the developer:</p>
-          <div class="copy"><pre id="add-invite"></pre><button data-copy="add-invite">Copy</button></div>
-        </div>
-        <div id="add-both-part">
-          <p><span id="add-step"></span>un this on the machine, <span class="add-shell"></span>:</p>
-          <div class="copy"><pre id="add-both"></pre><button data-copy="add-both">Copy</button></div>
-        </div>
-        <div id="add-helper-part">
-          <p>Only a helper: run this on the new machine, <span class="add-shell"></span>:</p>
-          <div class="copy"><pre id="add-helper"></pre><button data-copy="add-helper">Copy</button></div>
-        </div>
+        <p>Run this on the machine, <span id="add-shell"></span>:</p>
+        <div class="copy"><pre id="add-command"></pre><button data-copy="add-command">Copy</button></div>
       </div>
       <p class="muted">Other machines must reach TCP port 7700 of a helper.</p>
       <p><output id="add-status"></output></p>
@@ -909,23 +899,13 @@ function renderTiles(st) {
 
 // --- "Add a machine" dialog --------------------------------------------------
 
-// `install`: one command, if the new machine can reach this web UI. `manual`: from the copied archive.
 const linux = {
-  ext: "tar.gz", shell: "in a terminal", noTls: "--no-tls",
-  install: (web, role, join) => `curl -fsS ${web}/install.sh | sh -s ${role}${join}`,
-  manual: (file, join) => {
-    const name = file.replace(".tar.gz", "");
-    return `tar xzf ${file} && ./${name}/setup.sh --yes --no-coordinator --helper --join ${join}`;
-  },
+  shell: "in a terminal",
+  command: (web, join) => `curl -fsS ${web}/install.sh | sh -s ${join}`,
 };
 const windows = {
-  ext: "zip", shell: "in PowerShell", noTls: "-NoTls", and: "\n",
-  corefarm: String.raw`& "$env:ProgramFiles\corefarm\corefarm.exe"`,
-  install: (web, role, join) => `irm ${web}/install.ps1 | iex; corefarm-join ${role}${join}`,
-  manual: (file, join) => {
-    const name = file.replace(".zip", "");
-    return `Expand-Archive ${file} . -Force; ./${name}/setup.cmd -Yes -NoCoordinator -Helper -Join ${join}`;
-  },
+  shell: "in PowerShell",
+  command: (web, join) => `irm ${web}/install.ps1 | iex; corefarm-join ${join}`,
 };
 const SYSTEMS = [
   { name: "Linux x86-64", target: "x86_64-unknown-linux-musl", ...linux },
@@ -951,34 +931,26 @@ function markTab(id, index) {
   $(`${id}-panel`).setAttribute("aria-labelledby", `${id}-tab-${index}`);
 }
 
+/** What is missing on the coordinator to add a machine with this system, or "". */
+function whatIsMissing(system) {
+  if (!webAddress()) {
+    return "Other machines can't open this web UI yet, because it has no password. Set one on the coordinator's" +
+      " machine: run its setup script again with --password-file FILE (Windows: -PasswordFile FILE).";
+  }
+  if (!addGuide.downloads[system.target]) {
+    return "The coordinator has no package for this system. Upgrade it with corefarm-VERSION-all-systems.tar.gz.";
+  }
+  return "";
+}
+
 function selectSystem(index) {
   const s = SYSTEMS[index], g = addGuide;
   markTab("add", index);
-  const archive = g.downloads[s.target];
-  const web = archive && webAddress();
-  const file = archive?.file ?? `corefarm-VERSION-${s.target}.${s.ext}`;
-  const link = $("add-link");
-  $("add-get").hidden = Boolean(web);
-  if (archive) {
-    $("add-get-text").textContent = "First copy this file to the new machine:";
-    link.textContent = file;
-    link.href = `/download/${file}`;
-  } else {
-    $("add-get-text").textContent = `The coordinator has no package for this system. Run its setup from the archive with all` +
-      ` systems, or put the package into ${g.download_dir}. You find both on the`;
-    link.textContent = "releases page";
-    link.href = "https://github.com/thorsten-klein/corefarm/releases";
-  }
-  document.querySelectorAll(".add-shell").forEach((e) => { e.textContent = s.shell; });
-  const helper = g.code ?? `${g.address} ${s.noTls}`;
-  $("add-helper").textContent = web ? s.install(web, "helper ", helper) : s.manual(file, helper);
-  const code = g.initiator ? g.code : "CODE"; // else the web UI only has codes for helpers
-  const initiator = g.code ? code : g.address;
-  // The setup for Windows runs as administrator, so the user's part is separate.
-  const option = g.code ? "--join" : "--coordinator";
-  const init = s.corefarm ? `${s.and}${s.corefarm} init --keep ${option} ${initiator}` : "";
-  const both = g.code ? code : helper;
-  $("add-both").textContent = web ? s.install(web, "", both) : `${s.manual(file, both)}${init}`;
+  const missing = whatIsMissing(s);
+  $("add-missing").textContent = missing;
+  $("add-panel").hidden = Boolean(missing);
+  $("add-shell").textContent = s.shell;
+  $("add-command").textContent = s.command(webAddress(), g.code ?? g.address);
 }
 
 /** Like "buildbox (helper)", for all that are online. */
@@ -1015,21 +987,11 @@ async function openAddDialog(role = "", name = "", system = 0) {
     return;
   }
   const g = addGuide;
-  const label = g.initiator ? "Join code" : "Join code for helpers";
-  $("add-code-label").textContent = g.code ? `${label}:` : "Address of the coordinator:";
+  $("add-code-label").textContent = g.code ? "Join code:" : "Address of the coordinator:";
   $("add-code").textContent = g.code ?? g.address;
-  const uses = g.initiator ? "for one machine. Open this dialog again for the next one" : "on any number of machines";
-  const orPassword = hasLogin ? ` For only a helper you can also give the setup ${g.address} and the password of the user admin.` : "";
   $("add-code-note").textContent = g.code
-    ? `Works for ${g.hours} hours, ${uses}. Keep it secret, like a password.${orPassword}`
+    ? `Works for ${g.hours} hours, for one machine. Open this dialog again for the next one. Keep it secret, like a password.`
     : "This coordinator runs without TLS, so machines need no code.";
-  const program = g.windows ? `& "${g.corefarm}"` : `sudo ${g.corefarm}`;
-  $("add-admin-shell").textContent = g.windows ? ", in PowerShell as administrator" : "";
-  $("add-invite").textContent = `${program} certs invite --name NAME`;
-  const byAdmin = g.code && !g.initiator;
-  $("add-admin").hidden = !byAdmin;
-  $("add-step").textContent = byAdmin ? "2. Put that code in and r" : "R";
-  $("add-helper-part").hidden = !byAdmin;
   selectSystem(system);
   renderAddStatus();
   $("add-body").hidden = false;

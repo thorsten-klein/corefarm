@@ -125,7 +125,7 @@ Options
 
    Local control endpoint used by ``status``, ``pause`` and ``resume``.
    Default: ``control.sock`` in :option:`--workdir` (Windows:
-   ``control.addr``). The packaged systemd unit uses
+   ``control.addr``). The systemd unit uses
    ``/run/corefarm-helper/control.sock``.
 
 .. option:: --service
@@ -279,7 +279,7 @@ The commands find the helper through its control endpoint:
 
 * **Linux, macOS**: a Unix socket, ``control.sock`` in the helper's work
   directory, with mode ``0600``. Only the helper's user and root can use it,
-  so for the packaged service run ``sudo corefarm-helper status``.
+  so for the systemd service run ``sudo corefarm-helper status``.
 * **Windows**: the helper listens on a random loopback port and writes the
   port and a random token to ``control.addr`` in its work directory. Only
   users who can read that file can control the helper.

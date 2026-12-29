@@ -10,7 +10,6 @@ sandboxed jobs and checks their results.
 .. code-block:: text
 
    corefarmd [OPTIONS]
-   corefarmd gen-certs DIR
 
 Options
 -------
@@ -156,21 +155,6 @@ which decide what a job's :ref:`project <project-root>` is.
 .. option:: -V, --version
 
    Show the version.
-
-``gen-certs``
--------------
-
-.. code-block:: text
-
-   corefarmd gen-certs DIR
-
-Same as :ref:`corefarm certs init DIR <certs-command>`: creates a farm CA
-and certificates for helpers and initiators in ``DIR``: ``ca.pem``,
-``ca.key``, ``helper.pem``, ``helper.key``, ``initiator.pem``,
-``initiator.key``, plus ``issued/`` with a copy of each certificate.
-Refuses to overwrite existing files. The coordinator uses the helper
-certificate, so the same files cover a coordinator too. Use ``corefarm certs
-issue`` for more certificates. See :doc:`../security`.
 
 Behaviour
 ---------

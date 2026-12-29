@@ -48,7 +48,7 @@ def test_run_propagates_exit_status(farm, project, needs_linux):
 
 def test_tls_build(farm, project, reference_output, needs_make):
     certs = farm.root / "certs"
-    subprocess.run([binary(farm.bin_dir, "corefarmd"), "gen-certs", str(certs)], check=True, capture_output=True)
+    subprocess.run([binary(farm.bin_dir, "corefarm"), "certs", "init", str(certs)], check=True, capture_output=True)
     h = farm.helper(sandbox=False, tls=certs)
     assert "tls: yes" in h.text()
     farm.start(tls=certs)
@@ -59,7 +59,7 @@ def test_tls_build(farm, project, reference_output, needs_make):
 
 def test_plaintext_daemon_cannot_use_tls_helper(farm, project, reference_output, needs_make):
     certs = farm.root / "certs"
-    subprocess.run([binary(farm.bin_dir, "corefarmd"), "gen-certs", str(certs)], check=True, capture_output=True)
+    subprocess.run([binary(farm.bin_dir, "corefarm"), "certs", "init", str(certs)], check=True, capture_output=True)
     farm.helper(sandbox=False, tls=certs)
     farm.start()
     farm.make(project)
@@ -70,7 +70,7 @@ def test_plaintext_daemon_cannot_use_tls_helper(farm, project, reference_output,
 def test_foreign_ca_is_rejected(farm, project, reference_output, needs_make):
     ours, theirs = farm.root / "ours", farm.root / "theirs"
     for d in (ours, theirs):
-        subprocess.run([binary(farm.bin_dir, "corefarmd"), "gen-certs", str(d)], check=True, capture_output=True)
+        subprocess.run([binary(farm.bin_dir, "corefarm"), "certs", "init", str(d)], check=True, capture_output=True)
     farm.helper(sandbox=False, tls=ours)
     farm.start(tls=theirs)
     farm.make(project)

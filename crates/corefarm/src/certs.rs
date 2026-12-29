@@ -26,21 +26,9 @@ usage: corefarm certs <command> [OPTIONS]
         issue an initiator certificate and pack it with ca.pem and a config.toml
         into a join bundle for a colleague or CI (OUT: NAME.tar by default; a
         name not ending in .tar makes a directory)
-  invite --name NAME [--initiator-only] | --helper-machine [--ca DIR] [--coordinator HOST:PORT]
-         [--join-dir DIR] [--hours N] [--cache URL] [--days N]
-        print a join code: the new machine then gets its certificates from the
-        coordinator. With --name, for one machine of this developer: initiator
-        and helper, or only initiator. With --helper-machine, for any number of
-        helpers until it expires.
-        Run it on the coordinator's machine. DIR defaults to `ca` next to this
-        program; --coordinator and --join-dir (`join` next to the coordinator's
-        state file) are remembered there. --hours: validity (default: 24)
   join CODE --role initiator|helper --out DIR
-        get the files a join code stands for (setup.sh and
-        `corefarm init --join CODE` do this for you)
-  join HOST:PORT --password-file FILE [--name USER] --out DIR
-        the same for a helper, with an admin's web UI password instead of a code
-        (FILE: its first line is the password, `-` is stdin; USER: default admin)
+        get the files for a join code of the web UI (*Add a machine*; its command
+        does this for you)
   list DIR
         certificates the CA issued: name, role, expiry, fingerprint, revoked
   revoke --ca DIR NAME|FINGERPRINT
@@ -68,11 +56,6 @@ struct Opts {
     coordinators: Vec<String>,
     helpers: Vec<String>,
     cache: Option<String>,
-    helper_machine: bool,
-    initiator_only: bool,
-    join_dir: Option<PathBuf>,
-    hours: Option<u32>,
-    password_file: Option<PathBuf>,
 }
 
 fn parse(args: &[String]) -> Result<Opts> {
@@ -90,11 +73,6 @@ fn parse(args: &[String]) -> Result<Opts> {
             "--coordinator" => o.coordinators.push(value()?),
             "--helper" => o.helpers.push(value()?),
             "--cache" => o.cache = Some(value()?),
-            "--helper-machine" => o.helper_machine = true,
-            "--initiator-only" => o.initiator_only = true,
-            "--join-dir" => o.join_dir = Some(value()?.into()),
-            "--password-file" => o.password_file = Some(value()?.into()),
-            "--hours" => o.hours = Some(value()?.parse().context("--hours")?),
             other => o.positional.push(positional("argument", Some(other))?.to_owned()),
         }
     }
@@ -137,7 +115,6 @@ fn run(cmd: &str, rest: &[String]) -> Result<()> {
         "init" => init(&o),
         "issue" => issue(&o),
         "bundle" => bundle(&o),
-        "invite" => invite(&o),
         "join" => join(&o),
         "list" => list(&o),
         "revoke" => revoke(&o),
@@ -172,7 +149,7 @@ fn print_written(files: &[PathBuf]) {
     }
 }
 
-/// `certs init DIR` (also `corefarmd gen-certs DIR`).
+/// `certs init DIR`.
 fn init(o: &Opts) -> Result<()> {
     let dir = PathBuf::from(one_positional(o, "directory")?);
     let written = pki::init(&dir, &o.sans, o.days.unwrap_or(pki::DEFAULT_DAYS))?;
@@ -334,116 +311,7 @@ fn bundle(o: &Opts) -> Result<()> {
     Ok(())
 }
 
-/// What `certs invite` remembers in the CA directory.
-const INVITE_FILE: &str = "invite.toml";
-
-#[derive(Default, serde::Serialize, serde::Deserialize)]
-struct InviteSettings {
-    coordinator: Option<String>,
-    join_dir: Option<PathBuf>,
-    /// Web UI, if other machines reach it. Written by the setup scripts.
-    web: Option<String>,
-}
-
-fn invite_settings(o: &Opts, ca: &Path) -> Result<(String, PathBuf, Option<String>)> {
-    let path = ca.join(INVITE_FILE);
-    let saved = match std::fs::read_to_string(&path) {
-        Ok(text) => toml::from_str(&text).with_context(|| format!("read {}", path.display()))?,
-        Err(_) => InviteSettings::default(),
-    };
-    let coordinator = o.coordinators.first().cloned().or(saved.coordinator);
-    let coordinator = coordinator.context("--coordinator HOST:PORT is required the first time")?;
-    let join_dir = o.join_dir.clone().or(saved.join_dir).context("--join-dir DIR is required the first time")?;
-    let join_dir = std::path::absolute(join_dir)?;
-    if !o.coordinators.is_empty() || o.join_dir.is_some() {
-        // Debug strings are valid TOML basic strings for paths and addresses.
-        let mut text = format!("coordinator = {coordinator:?}\njoin_dir = {:?}\n", join_dir.display().to_string());
-        if let Some(web) = &saved.web {
-            text += &format!("web = {web:?}\n");
-        }
-        std::fs::write(&path, text).with_context(|| format!("write {}", path.display()))?;
-    }
-    Ok((coordinator, join_dir, saved.web))
-}
-
-fn default_ca() -> Option<PathBuf> {
-    let ca = std::env::current_exe().ok()?.parent()?.join("ca");
-    ca.join("ca.pem").is_file().then_some(ca)
-}
-
-/// The commands for the new machine; without a web UI only the one after the installation.
-/// `role`: "helper", "initiator", or "" for both.
-fn join_commands(web: Option<&str>, role: &str, code: &Code) -> String {
-    let args = format!("{role} {code}");
-    let args = args.trim_start();
-    match web {
-        Some(web) => format!(
-            "Run this on the new machine.\n\nLinux:\n  curl -fsS {web}/install.sh | sh -s {args}\n\n\
-             Windows, in PowerShell:\n  irm {web}/install.ps1 | iex; corefarm-join {args}"
-        ),
-        None if role == "helper" => format!("Give this code to the setup script on the new machine:\n  {code}"),
-        None => format!("Install corefarm on the new machine and run:\n  corefarm init --join {code}"),
-    }
-}
-
-/// Prints only the code when it is not on a terminal, for scripts.
-fn print_code(code: &Code, web: Option<&str>, role: &str, who: &str, hours: u32) {
-    if std::io::IsTerminal::is_terminal(&std::io::stdout()) {
-        println!("{who}, valid for {hours} hours. {}", join_commands(web, role, code));
-    } else {
-        println!("{code}");
-    }
-}
-
-fn invite(o: &Opts) -> Result<()> {
-    no_positional(o)?;
-    let ca = o.ca.clone().or_else(default_ca).context("--ca DIR is required (the directory made by `certs init`)")?;
-    if o.helper_machine == o.name.is_some() {
-        bail!("give either --helper-machine or --name NAME");
-    }
-    let (coordinator, join_dir, web) = invite_settings(o, &ca)?;
-    let hours = o.hours.unwrap_or(24);
-    let valid = std::time::Duration::from_secs(u64::from(hours) * 3600);
-    let ca_pem = ca.join("ca.pem");
-    let Some(name) = o.name.as_deref() else {
-        let code = join::invite(&join_dir, &coordinator, &ca_pem, None, true, valid)?;
-        print_code(&code, web.as_deref(), "helper", "Join code for helpers", hours);
-        return Ok(());
-    };
-    pki::check_name(name)?;
-    let dir = staging_dir(&ca.join("invite"))?;
-    let opts =
-        Opts { coordinators: vec![coordinator.clone()], cache: o.cache.clone(), days: o.days, ..Opts::default() };
-    let code = fill_bundle(&opts, &ca, name, &dir)
-        .and_then(|_| join::invite(&join_dir, &coordinator, &ca_pem, Some((name, &dir)), !o.initiator_only, valid));
-    let _ = std::fs::remove_dir_all(&dir);
-    let role = if o.initiator_only { "initiator" } else { "" };
-    print_code(&code?, web.as_deref(), role, &format!("Join code for one machine of {name}"), hours);
-    Ok(())
-}
-
-/// The first line of `file` (`-`: of stdin).
-fn read_password(file: &Path) -> Result<String> {
-    use std::io::BufRead;
-    let mut line = String::new();
-    if file == Path::new("-") {
-        std::io::stdin().lock().read_line(&mut line)?;
-    } else {
-        let f = std::fs::File::open(file).with_context(|| format!("read {}", file.display()))?;
-        std::io::BufReader::new(f).read_line(&mut line)?;
-    }
-    // Windows PowerShell may put a byte order mark in front.
-    Ok(line.trim_start_matches('\u{feff}').trim_end_matches(['\r', '\n']).to_owned())
-}
-
 fn join(o: &Opts) -> Result<()> {
-    if let Some(file) = &o.password_file {
-        let coordinator = one_positional(o, "coordinator (HOST:PORT)")?;
-        let out = o.out.as_deref().context("--out DIR is required")?;
-        let user = o.name.as_deref().unwrap_or("admin");
-        print_written(&join::redeem_password(coordinator, user, &read_password(file)?, out)?);
-        return Ok(());
-    }
     let code = Code::parse(one_positional(o, "join code")?).context("this is not a join code")?;
     let role = Role::parse(o.role.as_deref().context("--role initiator|helper is required")?)?;
     let out = o.out.as_deref().context("--out DIR is required")?;

@@ -28,8 +28,8 @@ don't say; ``--yes`` asks nothing.
      - Get helpers from a coordinator. Repeat for standbys.
    * - ``--helper HOST:PORT[=N]``
      - A helper and its slot count. Repeatable.
-   * - ``--join BUNDLE``
-     - Set up TLS (and defaults) from a farm bundle, see :ref:`init-join`.
+   * - ``--join CODE|BUNDLE``
+     - Set up TLS (and defaults) from a farm bundle or a join code, see :ref:`init-join`.
    * - ``--tls DIR``
      - Use the TLS files in ``DIR`` (``ca.pem``, ``initiator.pem``, ``initiator.key``).
    * - ``--export DIR``
@@ -78,10 +78,8 @@ An admin creates one with the farm CA, for example:
 
 .. code-block:: console
 
-   $ /opt/corefarm/corefarmd gen-certs farm-tls
-   $ mkdir bundle && cp farm-tls/{ca.pem,initiator.pem,initiator.key} bundle/
-   $ printf '[daemon]\ncoordinator = "coord.example.com:7690"\n' > bundle/config.toml
-   $ tar cf farm-bundle.tar bundle
+   $ /opt/corefarm/corefarm certs bundle --ca ~/corefarm-ca --name bob \
+         --coordinator coord.example.com:7690
 
 Never put ``ca.key`` into a bundle.
 

@@ -1,5 +1,5 @@
 # corefarm coordinator: finds helpers, applies their settings, serves the web UI.
-# Installed by the corefarm packages and packaging/install.sh --coordinator.
+# setup.sh installs it and changes the paths to those of the installation.
 # Settings go into /etc/corefarm/config.toml ([coordinator] section).
 #
 #   sudo systemctl enable --now corefarm-coordinator

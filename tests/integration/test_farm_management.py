@@ -284,18 +284,15 @@ def test_join_codes(farm, bin_dir, tmp_path):
     certs("init", ca)
     c = Coordinator(bin_dir, tmp_path / "coord", tls=ca)
     try:
-        # The web UI makes codes for helpers, but not for foreign web pages.
+        # The coordinator needs the certificate for initiators, which the setup makes.
+        status, answer = c.api("/api/join-code", {})
+        assert status == 409
+        assert "certs bundle" in str(answer)
+        certs("bundle", "--ca", ca, "--name", "web-ui", "--coordinator", c.addr, "-o", ca / "initiator")
         status, answer = c.api("/api/join-code", {})
         assert status == 200
         assert answer["code"].startswith(c.addr + "/")
-        certs("join", answer["code"], "--role", "helper", "--out", tmp_path / "from-ui")
-        assert not answer["initiator"]
-        assert "for a helper" in certs("join", answer["code"], "--role", "initiator", "--out", tmp_path / "x", ok=False)
-        # With the certificate from the setup, they are also for one initiator.
-        certs("bundle", "--ca", ca, "--name", "web-ui", "--coordinator", c.addr, "-o", ca / "initiator")
-        answer = c.api("/api/join-code", {})[1]
-        assert answer["initiator"]
-        certs("join", answer["code"], "--role", "helper", "--out", tmp_path / "ui-helper")
+        certs("join", answer["code"], "--role", "helper", "--out", tmp_path / "helper")
         certs("join", answer["code"], "--role", "initiator", "--out", tmp_path / "ui-initiator")
         assert c.addr in (tmp_path / "ui-initiator" / "config.toml").read_text()
         certs("join", answer["code"], "--role", "initiator", "--out", tmp_path / "x", ok=False)
@@ -315,16 +312,11 @@ def test_join_codes(farm, bin_dir, tmp_path):
         assert "eve@new-box" not in [i["name"] for i in c.state()["initiators"]]
         assert c.api("/api/join-code", {}, headers={"Host": "evil.example"})[0] == 403
         assert c.api("/api/join-code", {}, header=False)[0] == 403
-        where = ["--ca", ca, "--coordinator", c.addr, "--join-dir", tmp_path / "coord" / "join"]
-        code = certs("invite", "--helper-machine", *where)
-        certs("join", code, "--role", "helper", "--out", tmp_path / "helper")
         assert (tmp_path / "helper" / "helper.key").stat().st_mode & 0o077 == 0
         farm.helper(sandbox=False, tls=tmp_path / "helper", extra=["--coordinator", c.addr, "--name", "joined"])
         wait_for(lambda: [h["name"] for h in c.state()["helpers"] if h["online"]] == ["joined"], "helper to register")
 
-        # The address and the directory are remembered.
-        code = certs("invite", "--name", "alice", "--initiator-only", "--ca", ca)
-        assert "for an initiator" in certs("join", code, "--role", "helper", "--out", tmp_path / "x", ok=False)
+        code = c.api("/api/join-code", {})[1]["code"]
         home = tmp_path / "home"
         env = {"PATH": os.environ["PATH"], "HOME": str(home), "XDG_CONFIG_HOME": str(home / ".config")}
         init = [corefarm, "init", "--join", code, "--yes", "--no-doctor"]
@@ -337,7 +329,7 @@ def test_join_codes(farm, bin_dir, tmp_path):
         r = subprocess.run([*init, "--force"], env=env, capture_output=True, text=True)
         assert r.returncode != 0
         assert "unknown, used or expired" in r.stderr
-        assert "alice joined" in c.text()
+        assert "web UI joined" in c.text()
         assert any(e["action"] == "join" for e in c.api("/api/audit")[1])
     finally:
         c.stop()

@@ -47,7 +47,7 @@ fn run(file: &Path) -> Result<()> {
     let exe = std::env::current_exe().context("find the installation")?;
     let dir = exe.parent().context("find the installation")?;
     if dir == Path::new("/usr/bin") {
-        bail!("this corefarm is from a .deb or .rpm package; install the new one with your package manager");
+        bail!("this corefarm is from a .deb or .rpm package, which are not made anymore; remove it and use setup.sh");
     }
     let file = std::path::absolute(file)?;
     if !file.is_file() {

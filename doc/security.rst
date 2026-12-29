@@ -29,8 +29,7 @@ helper, join bundles for newcomers, and revocation.
       $ ls ~/corefarm-ca
       ca.key  ca.pem  helper.key  helper.pem  initiator.key  initiator.pem  issued
 
-   ``init`` (also available as ``corefarmd gen-certs DIR``) creates the CA
-   plus a first helper certificate (name ``helper``) and a first initiator
+   ``init`` creates the CA plus a first helper certificate (name ``helper``) and a first initiator
    certificate (name ``initiator``). It refuses to overwrite existing files,
    and keys are created with mode ``0600``. Keep ``ca.key`` in a safe place,
    off the helpers: whoever has it can issue certificates the farm trusts.
@@ -123,25 +122,10 @@ and fingerprint of any certificate.
 Join codes
 ~~~~~~~~~~
 
-With a coordinator you don't have to copy certificates. A new machine gets
-them from the coordinator, with a *join code*. Create one on the
-coordinator's machine:
-
-.. code-block:: console
-
-   $ sudo /opt/corefarm/corefarm certs invite --helper-machine
-   $ sudo /opt/corefarm/corefarm certs invite --name bob
-
-* A **helper** code works for 24 hours, on any number of machines. Paste it
-  into the :ref:`setup script <setup-script>`.
-* A **developer** code (``--name``) works once, within 24 hours. The machine can
-  become a helper and an initiator with it. With ``--initiator-only`` it can't
-  become a helper.
-
-``--hours N`` changes how long a code is valid. Without the setup script, also
-give ``--ca DIR``, ``--coordinator HOST:PORT`` and ``--join-dir DIR`` the first
-time. ``DIR`` is ``join`` next to the coordinator's
-:option:`--state <corefarm-coordinator --state>` file.
+With a coordinator you don't have to copy certificates. A new machine gets them
+from the coordinator, with a *join code*. :ref:`Add a machine <add-machine>` in the
+web UI creates one. It is for one machine, as helper and initiator, and works for
+24 hours.
 
 How it is protected:
 
@@ -149,16 +133,14 @@ How it is protected:
 * The code also has the fingerprint of the farm CA. The new machine checks it
   before it sends the secret, so nobody in between can pose as the
   coordinator.
-* The coordinator stores only a hash of the secret. An unused developer code
-  keeps that developer's private key there until the code is used or expires.
-* The coordinator never needs ``ca.key``. Only an administrator of its machine can
-  create codes with a certificate of their own (``--name``).
-* *Add a machine* in the web UI creates codes for one machine, as helper and
-  initiator. All these initiators share one certificate, ``web-ui``. The setup
-  script puts it into the ``initiator`` directory of the coordinator's TLS
-  directory. Without this directory, the web UI only creates helper codes. To
-  replace the certificate, revoke it, delete the directory and run the setup
-  script again.
+* The coordinator stores only a hash of the secret.
+* The coordinator never needs ``ca.key``. So all these initiators share one
+  certificate, ``web-ui``. The setup script puts it into the ``initiator``
+  directory of the coordinator's TLS directory. To replace it, revoke it, delete
+  the directory and run the setup script again.
+* If you want to know who sent a job, or to lock out one person, give each one
+  :ref:`their own certificate <issue-certs>`, for example in a :ref:`join bundle
+  <join-bundle>`.
 * With a login, *Add a machine* needs the
   ``admin`` role. Without a login, it only works over ``127.0.0.1``. Then every
   user of the coordinator's machine can do it. Use
@@ -168,31 +150,12 @@ How it is protected:
   copy the archive yourself and check it.
 * It uses the normal port (7690). All other connections still need a
   certificate.
-
 * The new machine tells the coordinator its name. This only adds it to the
   list. It can't change the settings of a machine.
 
 A code is a secret like a password: whoever has it can join the farm. Every
 join is in the coordinator's log and in the audit log. To take back a code
 early, delete the files in the ``join`` directory.
-
-.. _join-password:
-
-Joining with the password
-~~~~~~~~~~~~~~~~~~~~~~~~~
-
-If the web UI has a login, an admin's password is enough to add a helper. Give
-the setup script ``HOST:7690`` instead of a code, and then the password. For a
-initiator you still need a join code.
-
-* The password is never sent. The new machine only proves that it knows it.
-  The coordinator proves the same, so nobody can pose as the coordinator.
-* The proof only works for this one TLS connection. Somebody in between can't
-  pass it on, but could try to guess the password from it. Use a long password.
-* The coordinator checks one password at a time. After a wrong one it waits a
-  second.
-* The coordinator only stores a salted PBKDF2-SHA256 hash (600,000 rounds).
-  Plain MD5, SHA-1 or SHA-256 hashes would be too easy to crack.
 
 .. _join-bundle:
 
@@ -308,7 +271,7 @@ Certificates from before M4
 
 Helpers now also act as TLS *clients* when they connect to a coordinator, so
 the helper certificate must allow client authentication. Certificates made
-by ``corefarmd gen-certs`` before milestone M4 only allow server use: helpers
+before milestone M4 only allow server use: helpers
 with such a certificate fail to register with a TLS coordinator. They still
 work with static ``--helper`` lists.
 

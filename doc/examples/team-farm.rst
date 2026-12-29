@@ -14,186 +14,82 @@ authenticated and encrypted.
    ws-alice, ws-bob, ...    corefarm-helper --slots 4         (workstations)
                             corefarmd on every workstation
 
-.. tip::
+1. Set up the coordinator
+-------------------------
 
-   With the :ref:`.deb or .rpm packages <packages>`, the binaries are in
-   ``/usr/bin`` and the units are installed already: put the options below
-   into ``/etc/corefarm/config.toml`` (see :doc:`../configuration/config-file`)
-   instead of editing ``ExecStart``, then ``systemctl enable --now`` the
-   service. The ``ExecStart`` lines below are for binaries installed by hand
-   into ``/usr/local/bin``.
-
-1. Create certificates
-----------------------
-
-On an admin machine:
+Run the :ref:`setup script <setup-script>` on ``build1``. Make it a coordinator and
+a helper, and set a password for the web UI:
 
 .. code-block:: console
 
-   $ corefarm certs init farm-tls
-   $ ls farm-tls
-   ca.key  ca.pem  helper.key  helper.pem  initiator.key  initiator.pem  issued
+   $ ./setup.sh
 
-Store ``ca.key`` somewhere safe (a password manager or offline). Copy
-``ca.pem``, ``helper.pem`` and ``helper.key`` to every helper and the
-coordinator, into ``/etc/corefarm/tls``.
+It creates the certificates and starts the services. Make a backup of
+``/opt/corefarm/ca/ca.key`` and keep it secret.
 
-Give every developer a :ref:`join bundle <join-bundle>` with their own
-certificate and a ready configuration:
+The web UI has no HTTPS. To let the whole team open it in a network you don't
+trust, put it behind an HTTPS reverse proxy.
 
-.. code-block:: console
+The team can get its own logins, for example to only look at the builds. See
+:option:`--users <corefarm-coordinator --users>`.
 
-   $ corefarm certs bundle --ca farm-tls --name alice --coordinator build1:7690
-   wrote alice.tar (certificate "alice", expires 2029-12-27)
+2. Add all other machines
+-------------------------
 
-Alice installs it with ``corefarm init --join alice.tar`` (or unpacks it by
-hand into ``~/.config/corefarm``, see :ref:`join-bundle`). Helper logs and
-the coordinator then show ``alice (initiator)`` for her jobs, and when she
-leaves, ``corefarm certs revoke --ca farm-tls alice`` locks her certificate
-out (copy ``farm-tls/revoked.txt`` to ``/etc/corefarm/tls`` on the helpers
-and the coordinator). ``corefarm certs list farm-tls`` shows every
-certificate and when it expires.
+Open ``http://build1:7680/`` and click :ref:`Add a machine <add-machine>`. Run the
+command on ``build2``, ``build3`` and every workstation. Each machine is then a helper
+and an initiator.
 
-If your farm uses certificates from a version before M4, create a new set:
-older helper certificates can't connect to a coordinator (see
-:ref:`regenerate-certs`).
+Open these TCP ports in your firewall:
 
-Or skip the copying: once the coordinator runs, helpers and developers can
-get their certificates from it with a :ref:`join code <join-codes>`.
+* 7690 and 7680 on ``build1``, from all machines (coordinator, web UI),
+* 7700 on every helper, from all workstations (jobs).
 
-2. Coordinator
---------------
+All these initiators share one certificate. If you want to see who sent a job, or
+lock out one person when they leave, give each one :ref:`their own certificate
+<issue-certs>`.
 
-On ``build1``, install the coordinator unit from
-:doc:`../configuration/services`:
+3. Settings for each machine
+----------------------------
 
-.. code-block:: text
+Click a machine in the web UI:
 
-   ExecStart=/usr/local/bin/corefarm-coordinator --listen 0.0.0.0:7690 \
-       --tls /etc/corefarm/tls --state /var/lib/corefarm/coordinator.json \
-       --users /etc/corefarm/users.toml
+* **Build servers**: switch off *initiator* if nobody builds there.
+* **Workstations**: donate only a few slots, only in the evening and at night, and
+  only while the machine is idle. For example 4 slots, schedule ``18:00-08:00`` and
+  maximum load ``0.5``.
 
-The users file gives the team leads admin rights and everybody else read
-access to the build monitor:
+Outside the schedule, or while the machine's own load is above 0.5 per CPU, the
+helper pauses and gets no jobs. No schedule means around the clock.
 
-.. code-block:: console
-
-   $ read -rs pw && echo "$pw" | corefarm-coordinator hash-password
-   pbkdf2-sha256$600000$1f0c...$9ab3...
-
-.. code-block:: toml
-
-   # /etc/corefarm/users.toml (readable by the coordinator's user only)
-   [[user]]
-   name = "lead"
-   role = "admin"
-   password = "pbkdf2-sha256$600000$1f0c...$9ab3..."
-
-   [[user]]
-   name = "team"
-   role = "viewer"
-   password = "pbkdf2-sha256$600000$a4e2...$07cd..."
-
-The web UI listens on ``127.0.0.1:7680`` on ``build1``. Admins reach it
-through an SSH tunnel:
-
-.. code-block:: console
-
-   $ ssh -L 7680:127.0.0.1:7680 build1
-   $ xdg-open http://127.0.0.1:7680/
-
-To let the whole team open it directly, put it behind an HTTPS reverse
-proxy (the login protects it, HTTPS protects the password on the way).
-
-3. Helpers
-----------
-
-On the build servers, install the helper unit from
-:doc:`../configuration/services` with:
-
-.. code-block:: text
-
-   ExecStart=/usr/local/bin/corefarm-helper --listen 0.0.0.0:7700 --slots 32 \
-       --workdir /var/lib/corefarm --cache-size 51200 --tls /etc/corefarm/tls \
-       --coordinator build1:7690
-
-On workstations, donate a few cores at low priority, only in the evening and
-at night, and only while the machine is otherwise idle:
-
-.. code-block:: text
-
-   ExecStart=/usr/local/bin/corefarm-helper --listen 0.0.0.0:7700 --slots 4 \
-       --workdir /var/lib/corefarm --tls /etc/corefarm/tls \
-       --coordinator build1:7690 --schedule 18:00-08:00 --max-load 0.5
-   Nice=19
-   CPUWeight=10
-
-``CPUWeight`` and ``Nice`` make local work win whenever the workstation is
-busy. Outside the schedule, or while its own load is above 0.5 per CPU, the
-helper pauses and the coordinator stops offering it. Leave out
-``--schedule`` to donate around the clock.
-
-The same settings fit into ``/etc/corefarm/config.toml`` instead (see
-:doc:`../configuration/config-file`):
+You can also write these settings into the ``[helper]`` section of the machine's
+config file:
 
 .. code-block:: toml
 
    [helper]
-   listen = "0.0.0.0:7700"
    slots = 4
-   workdir = "/var/lib/corefarm"
-   tls = "/etc/corefarm/tls"
-   coordinator = "build1:7690"
    schedule = ["18:00-08:00"]
    max_load = 0.5
 
-Helpers register under their host name. Check the UI: every helper should
-show up as ``available`` (or ``paused: outside the schedule``).
+4. Share the farm
+-----------------
 
-Open these TCP ports in your firewall:
+When several developers build at the same time, the coordinator shares the farm
+between them. The CI machine can get a bigger share: click it and set the priority
+to 4. To keep one big build from taking the whole farm even when nobody else
+builds, set *Max remote jobs per initiator* in the farm settings, for example to
+64. See :ref:`fair-share`.
 
-* 7690 on ``build1``, from all helpers and workstations (coordinator),
-* 7700 on every helper, from all workstations (jobs).
-
-4. Daemons
-----------
-
-Every developer runs ``corefarmd`` as a user service (see
-:doc:`../configuration/services`):
-
-.. code-block:: text
-
-   ExecStart=/usr/local/bin/corefarmd --tls %h/.config/corefarm/tls \
-       --coordinator build1:7690
-
-Or with no options at all, and the settings in
-``~/.config/corefarm/config.toml``:
-
-.. code-block:: toml
-
-   [daemon]
-   coordinator = "build1:7690"
-   tls = "/home/alice/.config/corefarm/tls"
-
-The daemon learns every helper from the coordinator, including helpers added
-later. When several developers build at the same time, the coordinator
-shares the farm between them; the CI machine can get a bigger share with
-``--priority 4`` (or in the UI: click the machine). To keep one developer's
-big build from taking the whole farm even when nobody else builds, set
-*Max remote jobs per initiator* in the UI's farm settings, for example to 64.
-See :ref:`fair-share`.
-
-If the release team should have the three build servers to themselves, put
-them and the release machines in their own pool: ``--pool release`` on those
-helpers and daemons (or set the pool in the UI). Everybody else then uses
-the workstations' donated cores. See :ref:`pools`.
+If the release team should have the three build servers to themselves, put them and
+the release machines in their own pool, for example ``release``. Everybody else then
+uses the donated cores of the workstations. See :ref:`pools`.
 
 .. note::
 
-   The coordinator offers every helper to every daemon, including the
-   helper on the developer's own workstation. Jobs sent there compete with
-   the local jobs; ``--max-load`` makes that helper pause while its machine
-   is busy.
+   The coordinator offers every helper to every initiator, also the helper on the
+   developer's own workstation. Jobs sent there compete with the local jobs. The
+   maximum load makes that helper pause while its machine is busy.
 
 5. Shared SDKs
 --------------
@@ -201,9 +97,11 @@ the workstations' donated cores. See :ref:`pools`.
 If projects include headers from a shared SDK outside the repository, export
 it on each workstation so those compiles stay remote:
 
-.. code-block:: text
+.. code-block:: toml
 
-   ExecStart=/usr/local/bin/corefarmd ... --export /opt/vendor-sdk --export /home/alice/sdks
+   # ~/.config/corefarm/config.toml
+   [daemon]
+   exports = ["/opt/vendor-sdk", "/home/alice/sdks"]
 
 (Everything under ``/opt`` is exported by default.)
 
@@ -212,7 +110,7 @@ it on each workstation so those compiles stay remote:
 
 .. code-block:: console
 
-   $ corefarm run -- make -j128
+   $ /opt/corefarm/corefarm run -- make -j128
 
 Because helpers cache files by content, the first build of the day on a helper
 fetches the toolchain once; everyone with the same toolchain profits from it.
@@ -245,7 +143,7 @@ actions are available through the :ref:`JSON API <coordinator-api>`:
 
 .. code-block:: console
 
-   $ corefarm-coordinator gen-token maintenance admin     # once; add the [[token]] entry
+   $ /opt/corefarm/corefarm-coordinator gen-token maintenance admin     # once; add the [[token]] entry
    $ curl -s -X POST -H "Authorization: Bearer $TOKEN" -d '{"enabled": false}' \
        http://127.0.0.1:7680/api/helpers/ws-bob
 
@@ -264,11 +162,12 @@ Without a coordinator
 A coordinator is optional. Without one, every developer lists the helpers
 themselves:
 
-.. code-block:: text
+.. code-block:: toml
 
-   ExecStart=/usr/local/bin/corefarmd --tls %h/.config/corefarm/tls \
-       --helper build1:7700=32 --helper build2:7700=32 --helper build3:7700=32 \
-       --helper ws-alice:7700=4 --helper ws-bob:7700=4
+   # ~/.config/corefarm/config.toml
+   [daemon]
+   helpers = ["build1:7700=32", "build2:7700=32", "build3:7700=32", "ws-alice:7700=4", "ws-bob:7700=4"]
+   tls = "/home/alice/.config/corefarm/tls"
 
 List every helper except the developer's own machine. Helpers that are
 switched off are skipped automatically and picked up again when they come

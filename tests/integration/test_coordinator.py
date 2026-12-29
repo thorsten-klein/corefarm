@@ -125,7 +125,7 @@ def test_max_remote_per_initiator(coord_farm, project):
 
 def test_coordinator_with_tls(farm, project, reference_output, needs_make):
     certs = farm.root / "certs"
-    subprocess.run([binary(farm.bin_dir, "corefarmd"), "gen-certs", str(certs)], check=True, capture_output=True)
+    subprocess.run([binary(farm.bin_dir, "corefarm"), "certs", "init", str(certs)], check=True, capture_output=True)
     c = farm.coord(tls=certs)
     farm.helper(sandbox=False, tls=certs, extra=["--coordinator", c.addr, "--name", "secure"])
     wait_for(lambda: c.state()["helpers"] and c.state()["helpers"][0]["offered"], "TLS helper to register")

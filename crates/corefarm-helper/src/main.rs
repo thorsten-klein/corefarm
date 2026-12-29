@@ -21,7 +21,7 @@
 //!
 //! SECURITY: without `--tls`, anyone who can reach the listen address can make
 //! this machine run jobs. With `--tls DIR`, only initiators holding a
-//! certificate from the farm's CA are accepted (see `corefarmd gen-certs`).
+//! certificate from the farm's CA are accepted (see `corefarm certs init`).
 
 // Only exec mode (Linux) uses these; their unit tests run everywhere.
 #[cfg_attr(not(target_os = "linux"), allow(dead_code, unused_imports))]

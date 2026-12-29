@@ -120,8 +120,9 @@ network.
 
          - name: Install corefarm
            run: |
-             curl -fsSL "https://github.com/thorsten-klein/corefarm/releases/download/$COREFARM_VERSION/install.sh" \
-               | sh -s -- --version "$COREFARM_VERSION" --prefix "$RUNNER_TEMP/bin"
+             mkdir "$RUNNER_TEMP/bin"
+             curl -fsSL "https://github.com/thorsten-klein/corefarm/releases/download/$COREFARM_VERSION/corefarm-$COREFARM_VERSION-x86_64-unknown-linux-musl.tar.gz" \
+               | tar xz --strip-components=1 -C "$RUNNER_TEMP/bin"
              echo "$RUNNER_TEMP/bin" >> "$GITHUB_PATH"
 
          - name: Start corefarmd
@@ -194,8 +195,8 @@ as masked variables; make the read-write token (``CACHE_TOKEN_RW``) a
        COREFARM_CACHE: "1"
      before_script:
        - apt-get update -qq && apt-get install -y -qq curl make gcc
-       - curl -fsSL "https://github.com/thorsten-klein/corefarm/releases/download/$COREFARM_VERSION/install.sh"
-           | sh -s -- --version "$COREFARM_VERSION"
+       - curl -fsSL "https://github.com/thorsten-klein/corefarm/releases/download/$COREFARM_VERSION/corefarm-$COREFARM_VERSION-x86_64-unknown-linux-musl.tar.gz"
+           | tar xz --strip-components=1 -C /usr/local/bin
        - mkdir -m 700 /tmp/tls
        - cp "$COREFARM_CA" /tmp/tls/ca.pem
        - cp "$COREFARM_INITIATOR_CERT" /tmp/tls/initiator.pem
@@ -253,8 +254,9 @@ start of its line):
            ]) {
              sh '''
                set -e
-               command -v corefarm || curl -fsSL https://github.com/thorsten-klein/corefarm/releases/download/v0.2.0/install.sh \
-                 | sh -s -- --version v0.2.0
+               mkdir -p "$WORKSPACE_TMP/bin"; export PATH="$WORKSPACE_TMP/bin:$PATH"
+               command -v corefarm || curl -fsSL https://github.com/thorsten-klein/corefarm/releases/download/v0.2.0/corefarm-v0.2.0-x86_64-unknown-linux-musl.tar.gz \
+                 | tar xz --strip-components=1 -C "$WORKSPACE_TMP/bin"
                tls="$WORKSPACE_TMP/tls"; mkdir -p -m 700 "$tls"
                cp "$CA" "$tls/ca.pem"; cp "$CERT" "$tls/initiator.pem"; cp "$KEY" "$tls/initiator.key"
                ro=true; [ "$BRANCH_NAME" = main ] && ro=false

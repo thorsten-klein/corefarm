@@ -43,7 +43,7 @@ machine and run it there. On Linux it looks like this:
 
 It downloads corefarm from your coordinator, not from the internet. The machine
 is then a helper and an initiator. You can switch both roles in the web UI.
-Each code is for one machine. Details: :ref:`setup-script`.
+Each code is for one machine. Details: :ref:`add-machine`.
 
 3. Check the setup
 ------------------
