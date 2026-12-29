@@ -1,7 +1,7 @@
 <p align="center">
   <picture>
-    <source media="(prefers-color-scheme: dark)" srcset="assets/logo-dark.svg">
-    <img src="assets/logo.svg" alt="corefarm: distributed builds on idle cores" width="520">
+    <source media="(prefers-color-scheme: dark)" srcset="doc/assets/logo-dark.svg">
+    <img src="doc/assets/logo.svg" alt="corefarm: distributed builds on idle cores" width="520">
   </picture>
 </p>
 
