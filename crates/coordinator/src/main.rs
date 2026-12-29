@@ -32,7 +32,9 @@ use std::time::{Duration, Instant};
 
 use anyhow::{Context, Result, bail};
 use corefarm_proto::tls::{Accepted, ServerStream, TlsFiles};
-use corefarm_proto::{Conn, CoordReply, CoordRequest, HelperInfo, PROTOCOL_VERSION, read_frame, write_frame};
+use corefarm_proto::{
+    Conn, CoordReply, CoordRequest, HelperInfo, PROTOCOL_VERSION, read_frame, read_frame_with, write_frame,
+};
 
 use crate::auth::{Sessions, Users};
 use crate::autoscale::{Autoscaler, ScaleConfig};
@@ -375,7 +377,8 @@ impl Coordinator {
 
     fn daemon_loop(&self, name: &str, conn: &mut dyn Conn) -> Result<()> {
         loop {
-            let (reports, demand) = match read_frame(conn)? {
+            let (request, commands) = read_frame_with(conn)?;
+            let (reports, demand) = match request {
                 CoordRequest::DaemonReport { reports, demand } => (reports, demand),
                 CoordRequest::DaemonPoll { reports } => {
                     (reports.into_iter().map(state::from_record).collect(), Default::default())
@@ -385,7 +388,7 @@ impl Coordinator {
             let reply = {
                 let mut st = self.state.lock().unwrap();
                 st.initiator_seen(name, demand);
-                st.record(name, reports);
+                st.record(name, reports, commands);
                 if st.take_upgrade(state::Kind::Initiator, name) {
                     CoordReply::UpdateNow
                 } else {

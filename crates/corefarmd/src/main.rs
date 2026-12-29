@@ -12,6 +12,7 @@
 //! locally. Late jobs are also started locally, failed ones retried locally
 //! (see `watch.rs`).
 
+mod command;
 mod denials;
 mod exports;
 mod own;
@@ -38,6 +39,7 @@ use corefarm_proto::status::BuildTag;
 use corefarm_proto::{
     CompileJob, Conn, CoordReply, CoordRequest, DaemonMsg, ExecEvent, ExecJob, HelperReply, HelperRequest, JobOutcome,
     JobReport, JobScope, Mode, PAUSED_PREFIX, PROTOCOL_VERSION, Platform, StubMsg, read_frame, write_frame,
+    write_frame_with,
 };
 
 use crate::denials::Denials;
@@ -220,6 +222,16 @@ fn config_file(args: &[String]) -> Result<corefarm_proto::config::Config> {
 
 /// Finished jobs waiting to be sent to the coordinator.
 const MAX_PENDING_REPORTS: usize = 10_000;
+/// Size of their commands. Further jobs are reported without one.
+const MAX_PENDING_COMMANDS: usize = 16 << 20;
+
+#[derive(Default)]
+struct Pending {
+    reports: Vec<JobReport>,
+    /// The command of each report, for jobs that were given to a helper.
+    commands: Vec<Option<String>>,
+    command_bytes: usize,
+}
 
 fn now_ms() -> u64 {
     std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map(|d| d.as_millis() as u64).unwrap_or(0)
@@ -231,6 +243,8 @@ struct Ran {
     lane: Option<u32>,
     success: bool,
     served_bytes: u64,
+    /// Of a job given to a helper.
+    command: Option<String>,
 }
 
 /// How this daemon registers with the coordinator.
@@ -256,7 +270,7 @@ struct Daemon {
     toolchain_match: MatchMode,
     lanes: Lanes,
     /// `Some` when a coordinator is configured.
-    reports: Option<Mutex<Vec<JobReport>>>,
+    reports: Option<Mutex<Pending>>,
     projects: Projects,
     /// Project roots already logged.
     seen_projects: Mutex<std::collections::HashSet<PathBuf>>,
@@ -279,8 +293,11 @@ impl Daemon {
         if let Some(r) = &self.reports {
             let millis = start.elapsed().as_millis() as u64;
             let mut r = r.lock().unwrap();
-            if r.len() < MAX_PENDING_REPORTS {
-                r.push(JobReport {
+            if r.reports.len() < MAX_PENDING_REPORTS {
+                let command = ran.command.filter(|c| r.command_bytes + c.len() <= MAX_PENDING_COMMANDS);
+                r.command_bytes += command.as_ref().map_or(0, String::len);
+                r.commands.push(command);
+                r.reports.push(JobReport {
                     label: label.to_owned(),
                     outcome: ran.outcome,
                     started_ms: now_ms().saturating_sub(millis),
@@ -344,8 +361,9 @@ impl Daemon {
             if idx > 0 && since.elapsed() >= RECHECK_PRIMARY {
                 return Ok(());
             }
-            let reports = self.reports.as_ref().map(|r| std::mem::take(&mut *r.lock().unwrap())).unwrap_or_default();
-            write_frame(&mut c, &CoordRequest::DaemonReport { reports, demand: self.sched.demand() })?;
+            let done = self.reports.as_ref().map(|r| std::mem::take(&mut *r.lock().unwrap())).unwrap_or_default();
+            let report = CoordRequest::DaemonReport { reports: done.reports, demand: self.sched.demand() };
+            write_frame_with(&mut c, &report, &done.commands)?;
             match read_frame(&mut c)? {
                 CoordReply::Helpers { mut helpers, max_remote } => {
                     let offered = helpers.len();
@@ -643,7 +661,8 @@ impl Daemon {
             }
             StubMsg::CacheHit { label } => {
                 eprintln!("[corefarmd] cached {label}");
-                let ran = Ran { outcome: JobOutcome::Cached, lane: None, success: true, served_bytes: 0 };
+                let ran =
+                    Ran { outcome: JobOutcome::Cached, lane: None, success: true, served_bytes: 0, command: None };
                 self.report(&label, build, Instant::now(), ran);
                 return Ok(());
             }
@@ -684,7 +703,7 @@ impl Daemon {
         let _ = s.read(&mut [0u8; 1]);
         let because = why.map(|w| format!(" ({w})")).unwrap_or_default();
         eprintln!("[corefarmd] local {label} {}ms{because}", start.elapsed().as_millis());
-        let ran = Ran { outcome: JobOutcome::Local, lane: Some(lane.lane), success, served_bytes: 0 };
+        let ran = Ran { outcome: JobOutcome::Local, lane: Some(lane.lane), success, served_bytes: 0, command: None };
         self.report(label, build, start, ran);
         Ok(())
     }
@@ -727,6 +746,7 @@ impl Daemon {
             (_, Ok(other)) => bail!("expected a {mode:?} job, got {other:?}"),
         };
         let key = job.key();
+        let command = self.reports.is_some().then(|| job.command());
         // The MSVC driver handles failures itself and doesn't race.
         let job_ctx = JobCtx { label, addr: &addr, mode, msvc: matches!(need, Some(Need::Msvc(_))) };
         let may_speculate = self.policy.speculate && !job_ctx.msvc;
@@ -735,7 +755,7 @@ impl Daemon {
         if let (JobOutcome::Remote { .. }, true) = (&outcome, success) {
             self.history.record(&key, start.elapsed());
         }
-        let ran = Ran { outcome, lane: Some(lane.lane), success, served_bytes: served };
+        let ran = Ran { outcome, lane: Some(lane.lane), success, served_bytes: served, command };
         self.report(label, build, start, ran);
         if let Some(reply) = reply {
             write_frame(s, &reply)?;
@@ -879,6 +899,18 @@ impl RemoteJob {
         match self {
             RemoteJob::Compile(j) => watch::job_key(Mode::Compile, &j.compiler),
             RemoteJob::Exec(j, _) => watch::job_key(Mode::Exec, j.argv.first().map_or("", String::as_str)),
+        }
+    }
+
+    /// For the web UI. In compile mode, the source is preprocessed already.
+    fn command(&self) -> String {
+        match self {
+            RemoteJob::Compile(j) => {
+                let args = j.args.iter().map(String::as_str);
+                let argv = std::iter::once(j.compiler.as_str()).chain(args).chain(["-c", &j.source]);
+                command::line(&j.cwd, argv, cfg!(windows))
+            }
+            RemoteJob::Exec(j, _) => command::line(&j.cwd, j.argv.iter().map(String::as_str), cfg!(windows)),
         }
     }
 }
@@ -1069,7 +1101,7 @@ fn run() -> Result<()> {
         allow_network: cfg.allow_network,
         toolchain_match: cfg.toolchain_match,
         lanes: Lanes::default(),
-        reports: (!cfg.coordinators.is_empty()).then(|| Mutex::new(Vec::new())),
+        reports: (!cfg.coordinators.is_empty()).then(Mutex::default),
         projects: Projects::new(Rules {
             markers: cfg.project_markers.clone(),
             detect_workspace: cfg.detect_workspace,

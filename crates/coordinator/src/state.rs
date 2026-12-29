@@ -25,6 +25,7 @@ pub const BUILD_GAP_MS: u64 = 30_000;
 pub const DEFAULT_POOL: &str = "default";
 pub const DEFAULT_HISTORY_JOBS: usize = 50_000;
 const MAX_BUILDS: usize = 2_000;
+const COMMANDS_KEEP_BYTES: usize = 64 << 20;
 /// Utilization samples kept in memory: a day at one per 10 s.
 const UTIL_KEEP: usize = 8_640;
 /// How far the charts of a helper or initiator go back.
@@ -268,6 +269,36 @@ pub struct JobView {
     /// The `corefarm run` build the job came from.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub tag: Option<BuildTag>,
+    /// Its command, see [`State::command`]. Not kept over a restart.
+    #[serde(default, skip_deserializing, skip_serializing_if = "Option::is_none")]
+    pub command: Option<u64>,
+}
+
+/// Commands of the newest distributed jobs. Only in memory: they are big and
+/// may hold secrets.
+#[derive(Default)]
+struct Commands {
+    list: VecDeque<(u64, String)>,
+    bytes: usize,
+    last_id: u64,
+}
+
+impl Commands {
+    fn add(&mut self, command: String) -> u64 {
+        self.last_id += 1;
+        self.bytes += command.len();
+        self.list.push_back((self.last_id, command));
+        while self.bytes > COMMANDS_KEEP_BYTES {
+            let Some((_, old)) = self.list.pop_front() else { break };
+            self.bytes -= old.len();
+        }
+        self.last_id
+    }
+
+    fn get(&self, id: u64) -> Option<&str> {
+        let i = self.list.binary_search_by_key(&id, |(i, _)| *i).ok()?;
+        Some(&self.list[i].1)
+    }
 }
 
 fn yes() -> bool {
@@ -475,6 +506,7 @@ pub struct State {
     initiators: BTreeMap<String, Initiator>,
     builds: VecDeque<Build>,
     jobs: VecDeque<JobView>,
+    commands: Commands,
     util: VecDeque<UtilSample>,
     /// The last hour of each machine. Not saved.
     machines: BTreeMap<(Kind, String), VecDeque<MachineSample>>,
@@ -530,6 +562,7 @@ impl State {
             initiators: BTreeMap::new(),
             builds: VecDeque::new(),
             jobs: VecDeque::new(),
+            commands: Commands::default(),
             util: VecDeque::new(),
             machines: BTreeMap::new(),
             audit: VecDeque::new(),
@@ -862,19 +895,27 @@ impl State {
 
     // -- jobs and builds -------------------------------------------------------
 
-    /// Adds finished jobs of one initiator to its current build.
-    pub fn record(&mut self, initiator: &str, reports: Vec<JobReport>) {
+    /// Adds finished jobs of one initiator to its current build. `commands`
+    /// belong to the reports; old initiators send none.
+    pub fn record(&mut self, initiator: &str, reports: Vec<JobReport>, commands: Vec<Option<String>>) {
         let slots = self.initiators.get(initiator).map_or(0, |i| i.local_slots);
-        for r in reports {
+        let commands = commands.into_iter().chain(std::iter::repeat_with(|| None));
+        for (r, command) in reports.into_iter().zip(commands) {
             if let Some(i) = self.initiators.get_mut(initiator) {
                 i.jobs += 1;
             }
-            let job = self.job_view(initiator, slots, r);
+            let mut job = self.job_view(initiator, slots, r);
             if let Some(f) = &mut self.files {
                 log_err("job history", f.jobs.append(&job));
             }
+            job.command = command.map(|c| self.commands.add(c));
             self.add_job(job);
         }
+    }
+
+    /// The full command of a job, if it is still known.
+    pub fn command(&self, id: u64) -> Option<&str> {
+        self.commands.get(id)
     }
 
     /// The build a job belongs to. Jobs of a `corefarm run` build (`tag`)
@@ -935,6 +976,7 @@ impl State {
             initiator_slots: slots,
             label: r.label,
             tag: r.build,
+            command: None,
         }
     }
 
@@ -963,8 +1005,9 @@ impl State {
     /// One build and its jobs (those still in the history), oldest first.
     pub fn build(&self, id: u64) -> Option<(Build, Vec<JobView>)> {
         let b = self.builds.iter().find(|b| b.id == id)?.clone();
-        let jobs = self.jobs.iter().filter(|j| j.build == id).cloned().collect();
-        Some((b, jobs))
+        let known = |j: &JobView| j.command.filter(|c| self.command(*c).is_some());
+        let jobs = self.jobs.iter().filter(|j| j.build == id);
+        Some((b, jobs.map(|j| JobView { command: known(j), ..j.clone() }).collect()))
     }
 
     // -- analytics ---------------------------------------------------------
@@ -1514,8 +1557,12 @@ mod tests {
         let tagged = |id: &str, t| JobReport { build: Some(tag(id)), ..job(JobOutcome::Local, t) };
         // Two builds running at the same time, plus an untagged job, and a
         // tagged job long after the first ones: still the same build.
-        s.record("me@box", vec![tagged("a", 1_000_000), tagged("b", 1_000_100), job(JobOutcome::Local, 1_000_200)]);
-        s.record("me@box", vec![tagged("a", 9_000_000)]);
+        s.record(
+            "me@box",
+            vec![tagged("a", 1_000_000), tagged("b", 1_000_100), job(JobOutcome::Local, 1_000_200)],
+            Vec::new(),
+        );
+        s.record("me@box", vec![tagged("a", 9_000_000)], Vec::new());
         let snap = s.snapshot();
         assert_eq!(snap.builds.len(), 3);
         let a = snap.builds.iter().find(|b| b.command == "make a").unwrap();
@@ -1534,9 +1581,10 @@ mod tests {
         s.record(
             "me@box",
             vec![job(JobOutcome::Local, 1_000_000), job(remote, 1_005_000), job(JobOutcome::Cached, 1_010_000), failed],
+            Vec::new(),
         );
         let from = JobOutcome::FallbackFrom { helper: "10.0.0.1:7700".into(), reason: "x".into() };
-        s.record("me@box", vec![job(from, 1_100_000)]);
+        s.record("me@box", vec![job(from, 1_100_000)], Vec::new());
         let snap = s.snapshot();
         assert_eq!(snap.builds.len(), 2);
         let first = &snap.builds[1];
@@ -1560,6 +1608,19 @@ mod tests {
     }
 
     #[test]
+    fn keeps_the_newest_commands() {
+        let mut s = State::new(Persisted::default());
+        let two = || vec![job(JobOutcome::Local, 1_000_000), job(JobOutcome::Local, 1_000_100)];
+        s.record("a", two(), vec![None, Some("gcc -c a.c".into())]);
+        let ids = |s: &State| s.build(1).unwrap().1.iter().map(|j| j.command).collect::<Vec<_>>();
+        assert_eq!(ids(&s), [None, Some(1)]);
+        assert_eq!(s.command(1), Some("gcc -c a.c"));
+        s.record("a", two(), vec![Some("x".repeat(COMMANDS_KEEP_BYTES))]);
+        assert_eq!(ids(&s), [None, None, Some(2), None], "the old one made room");
+        assert_eq!((s.command(1), s.command(3)), (None, None));
+    }
+
+    #[test]
     fn saved_time_estimate() {
         let j = JobView {
             build: 1,
@@ -1576,6 +1637,7 @@ mod tests {
             success: true,
             initiator_slots: 4,
             tag: None,
+            command: None,
         };
         let mut b = Build::new(&j);
         b.add(&j);
@@ -1649,8 +1711,8 @@ mod tests {
         let state_file = dir.join("coordinator.json");
         let mut s = State::with_history(Persisted::default(), &state_file, 3);
         s.initiator_connected("me@box", hello(None, None));
-        s.record("me@box", (0..5).map(|i| job(JobOutcome::Local, 1_000_000 + i * 1000)).collect());
-        s.record("me@box", vec![job(JobOutcome::Local, 9_000_000)]);
+        s.record("me@box", (0..5).map(|i| job(JobOutcome::Local, 1_000_000 + i * 1000)).collect(), Vec::new());
+        s.record("me@box", vec![job(JobOutcome::Local, 9_000_000)], Vec::new());
         s.audit("ann", "settings", "max_load=0.5".into());
         s.sample_utilization();
         let last_build = s.snapshot().builds[0].id;
@@ -1663,7 +1725,7 @@ mod tests {
         assert_eq!(s.audit_log()[0].user, "ann");
         assert_eq!(s.stats(10).utilization.len(), 1);
         s.initiator_connected("me@box", hello(None, None));
-        s.record("me@box", vec![job(JobOutcome::Local, 99_000_000)]);
+        s.record("me@box", vec![job(JobOutcome::Local, 99_000_000)], Vec::new());
         assert_eq!(s.snapshot().builds[0].id, last_build + 1, "new ids continue after the loaded ones");
         let _ = std::fs::remove_dir_all(&dir);
     }
@@ -1673,8 +1735,12 @@ mod tests {
         let mut s = State::new(Persisted::default());
         s.initiator_connected("a", hello(None, None));
         s.initiator_connected("b", hello(None, None));
-        s.record("a", vec![job(JobOutcome::Local, 1_000_000), job(JobOutcome::Fallback("why, oh".into()), 1_000_100)]);
-        s.record("b", vec![job(JobOutcome::Cached, 1_000_000)]);
+        s.record(
+            "a",
+            vec![job(JobOutcome::Local, 1_000_000), job(JobOutcome::Fallback("why, oh".into()), 1_000_100)],
+            Vec::new(),
+        );
+        s.record("b", vec![job(JobOutcome::Cached, 1_000_000)], Vec::new());
         let st = s.stats(100);
         assert_eq!(st.totals.jobs, 3);
         assert_eq!(st.initiators.len(), 2);
@@ -1684,7 +1750,7 @@ mod tests {
         assert!(s.stats(100).fallback_reasons.is_empty());
         assert_eq!(s.stats(100).totals.fallback, 1, "the history stays");
         let later = (now_secs() + 60) * 1000;
-        s.record("a", vec![job(JobOutcome::Fallback("new".into()), later)]);
+        s.record("a", vec![job(JobOutcome::Fallback("new".into()), later)], Vec::new());
         assert_eq!(s.stats(100).fallback_reasons[0].reason, "new");
         let csv = s.jobs_csv();
         assert!(csv.starts_with("build,initiator,label,outcome,host,lane,"));
