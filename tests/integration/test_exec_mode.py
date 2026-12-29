@@ -64,7 +64,9 @@ def test_path_entry_behind_a_link(exec_farm, home_project, reference_output):
     (outside / "bin").mkdir(parents=True)
     link = home_project.parent / "profile"
     link.symlink_to(outside)
-    exec_farm.make(home_project, PATH=f"{link}/bin:{SYSTEM_PATH}")
+    broken = home_project.parent / "broken"
+    broken.symlink_to(home_project.parent / "gone")
+    exec_farm.make(home_project, PATH=f"{link}/bin:{broken}/bin:{SYSTEM_PATH}")
     assert app_output(home_project) == reference_output
     assert len(exec_farm.daemon.jobs("exec")) == NSRC, exec_farm.logs()
 

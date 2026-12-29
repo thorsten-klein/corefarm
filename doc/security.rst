@@ -345,7 +345,7 @@ Looking up names that *don't* exist is harmless and keeps the job remote. That
 matters for search paths: a compiler probing ``-I`` directories for a header,
 or a shell searching ``$PATH`` entries in your home directory, doesn't make the
 job fall back unless it actually finds something there. For this, a helper can see
-that a folder exists, and where a link to a folder points.
+that a folder exists, and where a link to a folder or a broken link points.
 
 What a sandboxed job can write
 ------------------------------
