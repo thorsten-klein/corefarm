@@ -40,7 +40,7 @@ the coordinator:
    web_upgrade = false
 
 A coordinator on Windows can't restart this way. It still gives the package to
-helpers. Upgrade the coordinator itself with ``corefarm upgrade``.
+helpers. Upgrade the coordinator itself with ``corefarm upgrade FILE``.
 
 .. _upgrade-button:
 

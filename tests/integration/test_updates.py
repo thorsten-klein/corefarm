@@ -199,3 +199,53 @@ def test_coordinator_upgrade_in_web_ui(bin_dir, tmp_path):
         assert version() == old
     finally:
         c.stop()
+
+
+def test_corefarm_upgrade_gets_the_package(farm, bin_dir, tmp_path):
+    """Without a file, `corefarm upgrade` asks the coordinator, over TLS."""
+    pki = tmp_path / "pki"
+    subprocess.run([binary(bin_dir, "corefarm"), "certs", "init", str(pki)], check=True, capture_output=True)
+    c = farm.coord(tls=pki)
+    installed = tmp_path / "installed"
+    installed.mkdir()
+    shutil.copy2(binary(bin_dir, "corefarm"), installed)
+    user_config = tmp_path / "home" / "corefarm" / "config.toml"
+    user_config.parent.mkdir(parents=True)
+
+    def upgrade():
+        env = {"PATH": os.environ["PATH"], "HOME": str(tmp_path), "XDG_CONFIG_HOME": str(tmp_path / "home"),
+               "COREFARM_SOCKET": str(tmp_path / "none.sock")}
+        r = subprocess.run([installed / "corefarm", "upgrade"], env=env, capture_output=True, text=True, timeout=30)
+        return r.returncode, r.stdout + r.stderr
+
+    def offer(version):
+        name = f"corefarm-{version}-{platform.machine()}-unknown-linux-musl"
+        script = f'#!/bin/sh\n# $upgrade\necho "{version}: $*"\n'.encode()
+        info = tarfile.TarInfo(f"{name}/setup.sh")
+        info.size = len(script)
+        downloads = farm.root / "coord" / "downloads"
+        shutil.rmtree(downloads, ignore_errors=True)
+        downloads.mkdir()
+        with tarfile.open(downloads / f"{name}.tar.gz", "w:gz") as tar:
+            tar.addfile(info, io.BytesIO(script))
+
+    code, text = upgrade()
+    assert (code, "no coordinator in the config file" in text) == (1, True), text
+
+    # An initiator.
+    user_config.write_text(f'[daemon]\ncoordinator = "{c.addr}"\ntls = "{pki}"\n')
+    code, text = upgrade()
+    assert (code, "has no package for" in text) == (1, True), text
+    offer("0.0.1")
+    code, text = upgrade()
+    assert (code, "nothing newer" in text) == (0, True), text
+    offer(NEW_VERSION)
+    code, text = upgrade()
+    assert (code, f"{NEW_VERSION}: --upgrade --prefix {installed}" in text) == (0, True), text
+
+    # Only a helper: the config of its service is next to the program.
+    user_config.unlink()
+    (installed / "config.toml").write_text(f'[helper]\ncoordinator = "{c.addr}"\ntls = "{pki}"\n')
+    code, text = upgrade()
+    assert (code, f"{NEW_VERSION}: --upgrade" in text) == (0, True), text
+    assert not c.api("/api/state")[1]["helpers"], "asking for a package registers nobody"

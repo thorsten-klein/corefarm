@@ -28,7 +28,7 @@ use std::time::Duration;
 
 use anyhow::{Context, Result, bail};
 
-use crate::update::{AgentBuild, Sha256, UpdateOffer, binary_name, verify};
+use crate::update::{AgentBuild, PACKAGE, Sha256, UpdateOffer, binary_name, verify};
 use crate::{Conn, CoordReply, CoordRequest, read_frame, write_frame};
 
 /// How often an agent asks for a newer build.
@@ -120,6 +120,27 @@ pub struct Agent {
     pub policy: Policy,
     /// Where builds go when the executable's directory is not writable.
     pub staging: PathBuf,
+}
+
+/// Downloads the release archive for this system into `dir`, if the coordinator
+/// has a newer version. Returns the offer and the file.
+pub fn fetch_package(
+    coordinators: Vec<String>,
+    tls: Option<Arc<rustls::ClientConfig>>,
+    dir: &Path,
+) -> Result<Option<(UpdateOffer, PathBuf)>> {
+    let policy = Policy { install: Install::Never, pin: None };
+    let name = String::new();
+    let agent = Agent { program: PACKAGE, name, coordinators, tls, policy, staging: dir.to_owned() };
+    let build = AgentBuild::current(PACKAGE, "");
+    let (idx, offer) = crate::failover::first_reachable(&agent.coordinators, |a| agent.ask(a, &build))?;
+    let offer = offer.with_context(|| format!("the coordinator has no package for {}", build.target))?;
+    if !offer.applies_to(&build.version) {
+        return Ok(None);
+    }
+    let file = dir.join(if cfg!(windows) { "package.zip" } else { "package.tar.gz" });
+    agent.download(&agent.coordinators[idx], &build, &offer, &file)?;
+    Ok(Some((offer, file)))
 }
 
 /// Starts checking for updates in the background.

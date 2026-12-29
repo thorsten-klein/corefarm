@@ -25,6 +25,8 @@ use serde::{Deserialize, Serialize};
 /// Program names of the agents that update themselves.
 pub const HELPER: &str = "corefarm-helper";
 pub const DAEMON: &str = "corefarmd";
+/// Not a program: the release archive for one system, for `corefarm upgrade`.
+pub const PACKAGE: &str = "package";
 /// All programs of a release.
 pub const PROGRAMS: [&str; 4] = ["corefarm", "corefarmd", "corefarm-helper", "corefarm-coordinator"];
 
@@ -37,7 +39,7 @@ pub const CHUNK: usize = 1 << 20;
 /// What an agent runs, sent with `UpdateCheck`.
 #[derive(Serialize, Deserialize, Debug, Clone, PartialEq, Eq)]
 pub struct AgentBuild {
-    /// [`HELPER`] or [`DAEMON`].
+    /// [`HELPER`], [`DAEMON`] or [`PACKAGE`].
     pub program: String,
     /// The name the agent registers with (helper name, `user@host`).
     pub name: String,

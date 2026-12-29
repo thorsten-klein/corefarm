@@ -7,7 +7,7 @@
 //! corefarm cache [stats|clear|serve]           local result cache, shared cache server
 //! corefarm certs init|issue|bundle|list|revoke the farm's certificates, see `certs`
 //! corefarm init [--helper H | --coordinator C] write the config file, set up corefarmd
-//! corefarm upgrade FILE                         install a downloaded newer version
+//! corefarm upgrade [FILE]                       install the coordinator's version, or a downloaded one
 //! corefarm doctor [--json] [-- <cmd...>]       check the setup, explain where jobs would go
 //! corefarm cl [args...]                        MSVC driver, see `msvc` (also: installed as cl.exe)
 //! ```
