@@ -34,7 +34,7 @@ env:
   CARGO_TERM_COLOR: always
 
 jobs:
-  # Part of all file names: the tag for releases, else like 0.1.0-dev.57.gabc1234.
+  # Part of all file names: the tag for releases, else see packaging/version.sh.
   version:
     name: version
     runs-on: ubuntu-latest
@@ -44,14 +44,14 @@ jobs:
       - uses: actions/checkout@v7
         with:
           ref: ${{ inputs.tag }}
+          fetch-depth: 0 # with the tags
 
       - id: version
         env:
           TAG: ${{ inputs.tag || (github.ref_type == 'tag' && github.ref_name) || '' }}
           COMMIT: ${{ github.event.pull_request.head.sha || github.sha }}
         run: |
-          version=$(sed -n 's/^version = "\(.*\)"/\1/p' Cargo.toml | head -n 1)
-          version=${TAG:-$version-dev.$GITHUB_RUN_NUMBER.g${COMMIT::7}}
+          version=${TAG:-$(packaging/version.sh "$GITHUB_RUN_NUMBER" "$COMMIT")}
           echo "version=${version//\//-}" | tee -a "$GITHUB_OUTPUT"
 
   build:
@@ -230,6 +230,7 @@ jobs:
 
       - name: Build PDF
         run: |
+          export COREFARM_BUILD_VERSION="${VERSION#v}"
           sphinx-build -M latexpdf doc doc/_build -W --keep-going -q
           mkdir -p dist
           cp doc/_build/latex/corefarm.pdf "dist/corefarm-$VERSION-docs.pdf"
@@ -237,6 +238,7 @@ jobs:
       # For the archive for all systems: the coordinator serves it.
       - name: Build HTML
         run: |
+          export COREFARM_BUILD_VERSION="${VERSION#v}"
           name=corefarm-$VERSION-docs-html
           sphinx-build -W --keep-going -q -b html -d doc/_build/doctrees doc "$RUNNER_TEMP/$name"
           tar czf "dist/$name.tar.gz" -C "$RUNNER_TEMP" "$name"

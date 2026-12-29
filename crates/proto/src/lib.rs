@@ -67,12 +67,9 @@ pub mod updater;
 /// disabled), so initiators skip it for a while instead of retrying each job.
 pub const PAUSED_PREFIX: &str = "paused: ";
 
-/// Version of this build, for example `0.1.0-dev.57.gabc1234`. The Build
-/// workflow sets it. Other builds only have the package version.
-pub const VERSION: &str = match option_env!("COREFARM_BUILD_VERSION") {
-    Some(v) if !v.is_empty() => v,
-    _ => env!("CARGO_PKG_VERSION"),
-};
+/// Version of this build, for example `0.2.0` or `0.2.1-dev.57.gabc1234`. It
+/// comes from the git tags, see `build.rs` and `packaging/version.sh`.
+pub const VERSION: &str = env!("COREFARM_VERSION");
 
 /// Bumped on any incompatible change to the helper protocol.
 pub const PROTOCOL_VERSION: u32 = 7;

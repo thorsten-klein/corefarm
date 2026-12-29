@@ -116,6 +116,36 @@ Exec mode internals
 Releases
 --------
 
+The version comes from the git tags, not from ``Cargo.toml``. To make a release, push
+a tag:
+
+.. code-block:: console
+
+   $ git switch develop && git pull
+   $ git tag v0.2.0
+   $ git push origin v0.2.0
+
+Other builds get a version from the last tag before them. ``packaging/version.sh``
+prints it:
+
+.. list-table::
+   :header-rows: 1
+
+   * - Commit
+     - Version
+   * - on the tag ``v0.2.0``
+     - ``0.2.0``
+   * - after ``v0.2.0``
+     - ``0.2.1-dev.57.gabc1234``
+   * - after ``v0.3.0-rc.1``
+     - ``0.3.0-rc.1.dev.57.gabc1234``
+   * - without git, for example from a source archive
+     - ``0.0.0``
+
+``57`` is the number of the run on GitHub Actions. In local builds it is the number of
+commits since the tag. The version after a release is higher than the release, so
+helpers install these builds, too.
+
 Pushing a ``v*`` tag, or publishing a release in the GitHub web UI, runs the
 *Build* workflow, which attaches the archive for all systems
 (``packaging/bundle.sh``), the archives for each system,
