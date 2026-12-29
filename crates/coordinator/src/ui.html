@@ -11,7 +11,7 @@
     --accent: #2f8f4e; --accent-soft: #e3f3e8; --warn: #a86b00; --warn-soft: #fbf0d9;
     --bad: #b3261e; --bad-soft: #fbe4e2; --off: #8a93a3; --off-soft: #eceef2;
     --c-remote: #2f8f4e; --c-local: #5b7fc7; --c-cached: #8a5cc7; --c-fallback: #d08a12; --c-failed: #c8372d;
-    --sel: #eef4ff; --c-line: #2f8f4e;
+    --sel: #eef4ff; --c-line: #2f8f4e; --info: #2f5fb3; --info-soft: #e4ecfa;
   }
   @media (prefers-color-scheme: dark) {
     :root {
@@ -19,19 +19,34 @@
       --accent: #5cc27f; --accent-soft: #1c3326; --warn: #e3a93b; --warn-soft: #3a2e17;
       --bad: #f2867e; --bad-soft: #3b1f1d; --off: #7b8494; --off-soft: #23272f;
       --c-remote: #5cc27f; --c-local: #7fa2e8; --c-cached: #b28cf0; --c-fallback: #e3a93b; --c-failed: #f2867e;
-      --sel: #1d2738; --c-line: #3fa565;
+      --sel: #1d2738; --c-line: #3fa565; --info: #8fb0ee; --info-soft: #1d2a44;
     }
   }
   * { box-sizing: border-box; }
+  /* The top bar and the footer stay in place. The focus must not end up behind them. */
+  html { scroll-padding: 80px 0 48px; }
   body { margin: 0; background: var(--bg); color: var(--text);
          font: 14px/1.45 system-ui, -apple-system, "Segoe UI", Roboto, sans-serif; }
   header { display: flex; align-items: baseline; gap: 12px; padding: 16px 24px; flex-wrap: wrap;
+           position: sticky; top: 0; z-index: 1;
            border-bottom: 1px solid var(--line); background: var(--panel); }
   header h1 { margin: 0; font-size: 18px; font-weight: 650; }
   header h1 b { color: var(--accent); }
   header h1 img { width: 28px; height: 32px; margin: -8px 6px -8px 0; vertical-align: middle; }
-  header .meta { color: var(--muted); font-size: 12px; margin-left: auto; }
-  main { max-width: 1600px; margin: 0 auto; padding: 20px 24px 48px; display: grid; gap: 20px; }
+  header .meta { color: var(--muted); font-size: 12px; flex: 1; text-align: right; }
+  header .meta:empty { display: none; }
+  /* The buttons stay together: on a narrow screen, all go to the next line. */
+  .actions { display: flex; gap: 12px; margin-left: auto; white-space: nowrap; }
+  #release { display: flex; align-items: center; gap: 12px; flex-wrap: wrap; padding: 8px 24px;
+             border-bottom: 1px solid var(--line); background: var(--accent-soft); }
+  #release[hidden] { display: none; }
+  main { max-width: 1600px; margin: 0 auto; padding: 20px 24px 64px; display: grid; gap: 20px; }
+  footer { display: flex; justify-content: center; align-items: center; gap: 12px; padding: 6px 24px;
+           position: fixed; inset: auto 0 0; z-index: 1; background: var(--panel);
+           border-top: 1px solid var(--line); color: var(--muted); font-size: 12px; white-space: nowrap; }
+  footer a { color: inherit; display: inline-flex; }
+  footer a:hover { color: var(--text); }
+  footer svg { width: 20px; height: 20px; fill: currentcolor; }
   .tiles { display: grid; grid-template-columns: repeat(auto-fit, minmax(150px, 1fr)); gap: 12px; }
   .tile { background: var(--panel); border: 1px solid var(--line); border-radius: 10px; padding: 12px 14px; }
   .tile .v { font-size: 24px; font-weight: 650; font-variant-numeric: tabular-nums; }
@@ -53,6 +68,7 @@
   #builds tr[data-id]:hover td { background: var(--sel); }
   .pill { display: inline-block; padding: 1px 8px; border-radius: 999px; font-size: 12px; }
   .ok { background: var(--accent-soft); color: var(--accent); }
+  .info { background: var(--info-soft); color: var(--info); }
   .warn { background: var(--warn-soft); color: var(--warn); }
   .bad { background: var(--bad-soft); color: var(--bad); }
   .off { background: var(--off-soft); color: var(--off); }
@@ -62,9 +78,9 @@
   input[type=number], input[type=text] { width: 72px; padding: 4px 6px; border: 1px solid var(--line); border-radius: 6px;
                        background: var(--bg); color: var(--text); font: inherit; }
   input[type=text] { width: 96px; }
-  button { padding: 4px 10px; border: 1px solid var(--line); border-radius: 6px; background: var(--bg);
-           color: var(--text); font: inherit; cursor: pointer; }
-  button:hover { border-color: var(--accent); }
+  button, a.button { padding: 4px 10px; border: 1px solid var(--line); border-radius: 6px; background: var(--bg);
+           color: var(--text); font: inherit; cursor: pointer; text-decoration: none; }
+  button:hover, a.button:hover { border-color: var(--accent); }
   button:disabled, input:disabled { opacity: .5; cursor: not-allowed; }
   button.primary { background: var(--accent); border-color: var(--accent); color: #fff; }
   button.fix { border-color: currentcolor; }
@@ -104,7 +120,9 @@
   dialog label { display: grid; gap: 4px; margin-bottom: 10px; color: var(--muted); font-size: 12px; }
   dialog input { padding: 6px 8px; border: 1px solid var(--line); border-radius: 6px; background: var(--bg);
                  color: var(--text); font: inherit; font-size: 14px; }
-  dialog h2 { display: flex; align-items: center; margin: 0; padding: 12px 18px; font-size: 16px; font-weight: 650;
+  /* The title and the main button stay in place, only the rest scrolls. */
+  dialog { scroll-padding: 64px 0; }
+  dialog h2 { position: sticky; top: 0; z-index: 1; background: var(--panel); display: flex; align-items: center; margin: 0; padding: 12px 18px; font-size: 16px; font-weight: 650;
               border-bottom: 1px solid var(--line); }
   dialog h2 button { margin-left: auto; }
   dialog p { margin: 12px 0 6px; }
@@ -112,7 +130,9 @@
   dialog label.role { display: flex; align-items: center; gap: 8px; margin: 0; color: var(--text); font-size: 14px; }
   dialog fieldset { margin: 12px 0; padding: 10px 14px 4px; border: 1px solid var(--line); border-radius: 10px; }
   dialog legend { padding: 0 6px; }
-  #machine-form > p { position: sticky; bottom: 0; margin: 0; padding: 10px 0; background: var(--panel); }
+  .save { display: flex; flex-direction: row-reverse; align-items: center; gap: 10px;
+          position: sticky; bottom: 0; border-top: 1px solid var(--line); background: var(--panel); }
+  dialog > .save { margin: 0; padding: 12px 18px; }
   .fields { display: grid; grid-template-columns: repeat(auto-fit, minmax(190px, 1fr)); gap: 0 16px; margin-top: 10px; }
   .fields input { width: 100%; }
   .charts { display: grid; grid-template-columns: repeat(auto-fill, minmax(290px, 1fr)); gap: 12px; margin-top: 12px; }
@@ -129,10 +149,21 @@
   .plot .cross { stroke: var(--muted); }
   .tip { position: absolute; top: 8px; right: 12px; font-size: 12px; color: var(--muted); }
   .tip b { color: var(--text); }
+  /* The button is in the line of the summary; the open table has the full width. */
+  .jobs { position: relative; min-height: 32px; }
+  .jobs summary { padding: 5px 160px 5px 0; }
+  .jobs > .button { position: absolute; top: 0; right: 0; }
   dl.facts { display: grid; grid-template-columns: repeat(auto-fit, minmax(150px, 1fr)); gap: 10px 16px; margin: 14px 0; }
   .facts dt { color: var(--muted); font-size: 12px; }
   .facts dd { margin: 0; overflow-wrap: anywhere; }
   dialog summary { cursor: pointer; margin-top: 14px; }
+  /* The same height for each tab, so the dialog does not jump. Only this part scrolls:
+     the title and the tabs need the other 190 px. */
+  #settings-panel { height: min(440px, calc(100vh - 190px)); overflow-y: auto; scroll-padding-bottom: 60px; }
+  /* The button of a tab is always at the bottom. */
+  #settings-panel > :is(form, .account):not([hidden]) { display: flex; flex-direction: column; min-height: 100%; }
+  #password-form { flex: 1; display: flex; flex-direction: column; }
+  #settings-panel .save { margin: auto 0 0; padding: 12px 0 2px; }
   dialog h3 { margin: 18px 0 4px; font-size: 14px; }
   .copy { display: flex; align-items: start; gap: 8px; padding: 8px; background: var(--bg);
           border: 1px solid var(--line); border-radius: 8px; }
@@ -161,19 +192,34 @@
   .l-offered { stroke: var(--muted); fill: none; stroke-width: 1.5; }
   .l-busy { stroke: var(--c-remote); fill: var(--accent-soft); stroke-width: 1.5; }
   .l-demand { stroke: var(--c-fallback); fill: none; stroke-width: 1.5; stroke-dasharray: 4 3; }
-  @media (max-width: 640px) { header, main { padding-left: 16px; padding-right: 16px; } }
+  @media (max-width: 640px) { header, main { padding-left: 16px; padding-right: 16px; } #clock { display: none; } }
 </style>
 </head>
 <body>
 <header>
   <h1><img src="/favicon.svg" alt="">core<b>farm</b> coordinator</h1>
   <span class="meta" id="meta">connecting…</span>
-  <a href="/docs/" target="_blank" rel="noopener">Documentation</a>
-  <button id="add" class="primary">Add a machine</button>
-  <button id="open-settings">Settings</button>
+  <div class="actions">
+    <button id="add" class="primary">Add a machine</button>
+    <button id="open-settings">Settings</button>
+    <a class="button" href="/docs/" target="_blank" rel="noopener">Help</a>
+  </div>
 </header>
+<div id="release" role="status" hidden><span id="release-text"></span>
+  <a id="release-notes" target="_blank" rel="noopener">Release notes</a>
+  <button id="release-upgrade" class="primary" hidden>Upgrade</button></div>
 <main>
   <div class="tiles" id="tiles"></div>
+
+  <section>
+    <h2>Farm utilization <small id="util-range">sampled every 10 s</small></h2>
+    <div class="chart" id="util"><p class="empty">No samples yet.</p></div>
+    <div class="legend">
+      <span><i style="background:var(--muted)"></i>slots offered</span>
+      <span><i class="b-remote"></i>jobs running on helpers</span>
+      <span><i class="b-fallback"></i>demand</span>
+    </div>
+  </section>
 
   <section>
     <h2>Machines <small id="machine-count"></small>
@@ -199,16 +245,6 @@
   </section>
 
   <section>
-    <h2>Farm utilization <small id="util-range">sampled every 10 s</small></h2>
-    <div class="chart" id="util"><p class="empty">No samples yet.</p></div>
-    <div class="legend">
-      <span><i style="background:var(--muted)"></i>slots offered</span>
-      <span><i class="b-remote"></i>jobs running on helpers</span>
-      <span><i class="b-fallback"></i>demand</span>
-    </div>
-  </section>
-
-  <section>
     <h2>Top fallback reasons <span class="right"><button id="reasons-clear" hidden>Clear</button></span></h2>
     <div class="scroll"><table>
       <thead><tr><th class="num" style="width: 80px">Jobs</th><th>Reason</th></tr></thead>
@@ -216,6 +252,13 @@
     </table></div>
   </section>
 </main>
+<footer>
+  <span id="version">corefarm</span>
+  <span id="clock"></span>
+  <a href="https://github.com/thorsten-klein/corefarm/blob/HEAD/LICENSE" target="_blank" rel="noopener">MIT License</a>
+  <a href="https://github.com/thorsten-klein/corefarm" target="_blank" rel="noopener" title="corefarm on GitHub" aria-label="corefarm on GitHub">
+    <svg viewBox="0 0 16 16" aria-hidden="true"><path d="M8 0c4.42 0 8 3.58 8 8a8.013 8.013 0 0 1-5.45 7.59c-.4.08-.55-.17-.55-.38 0-.27.01-1.13.01-2.2 0-.75-.25-1.23-.54-1.48 1.78-.2 3.65-.88 3.65-3.95 0-.88-.31-1.59-.82-2.15.08-.2.36-1.02-.08-2.12 0 0-.67-.22-2.2.82-.64-.18-1.32-.27-2-.27-.68 0-1.36.09-2 .27-1.53-1.03-2.2-.82-2.2-.82-.44 1.1-.16 1.92-.08 2.12-.51.56-.82 1.28-.82 2.15 0 3.06 1.86 3.75 3.64 3.95-.23.2-.44.55-.51 1.07-.46.21-1.61.55-2.33-.66-.15-.24-.6-.83-1.23-.82-.67.01-.27.38.01.53.34.19.73.9.82 1.13.16.45.68 1.31 2.69.94 0 .67.01 1.3.01 1.49 0 .21-.15.45-.55.38A7.995 7.995 0 0 1 0 8c0-4.42 3.58-8 8-8Z"/></svg></a>
+</footer>
 <dialog id="add-dialog" aria-labelledby="add-title">
   <h2><span id="add-title">Add a machine</span><button id="add-close">Close</button></h2>
   <div>
@@ -269,17 +312,19 @@
     <form id="machine-form"></form>
     <div id="machine-builds"></div>
   </div>
+  <p class="save" id="machine-save"></p>
 </dialog>
 <dialog id="build-dialog" class="wide" aria-labelledby="tl-title">
   <h2><span id="tl-title"></span><button id="build-close">Close</button></h2>
   <div>
+    <dl class="facts" id="build-facts"></dl>
     <div class="chart" id="timeline"></div>
     <div class="legend">
       <span><i class="b-remote"></i>remote</span><span><i class="b-local"></i>local</span>
       <span><i class="b-cached"></i>cached</span><span><i class="b-fallback"></i>fallback</span>
       <span><i class="b-failed"></i>failed</span>
     </div>
-    <details id="build-details">
+    <div class="jobs"><details id="build-details">
       <summary>Jobs <small id="build-jobs-note" class="muted"></small></summary>
       <div class="scroll"><table>
         <thead><tr><th>Finished</th><th>Job</th><th>Ran</th><th>Where / why</th>
@@ -287,6 +332,7 @@
         <tbody id="build-jobs"></tbody>
       </table></div>
     </details>
+    <a class="button" id="build-json">Download as JSON</a></div>
   </div>
 </dialog>
 <dialog id="settings-dialog" class="wide" aria-labelledby="settings-title">
@@ -301,22 +347,22 @@
           <label>Max CPU load on helpers, in %<input type="number" min="1" name="max_load" placeholder="no limit"></label>
           <label>Min free memory on helpers (MB)<input type="number" min="1" name="min_free_mem_mb" placeholder="no limit"></label>
         </div>
-        <p><button class="primary" type="submit">Save</button> <output id="farm-msg"></output></p>
+        <p class="save"><button class="primary" type="submit">Save</button> <output id="farm-msg"></output></p>
       </form>
       <form id="upgrade-form" data-tab="Upgrade">
         <p id="upgrade-version"></p>
         <p>Give the package for all systems, <code>corefarm-VERSION-all-systems.tar.gz</code>. An older version works, too.</p>
         <label>Link<input name="url" type="url" placeholder="https://…/corefarm-VERSION-all-systems.tar.gz"></label>
         <label>Or the file, for example from GitHub Actions<input name="file" type="file" accept=".gz,.tgz"></label>
-        <p><button class="primary" type="submit">Upgrade</button> <output id="upgrade-msg"></output></p>
         <p class="muted">The coordinator restarts. Helpers install a newer version on their own when they have no jobs. Only use
           packages you trust: they run on all these machines.</p>
+        <p class="save"><button class="primary" type="submit">Upgrade</button> <output id="upgrade-msg"></output></p>
       </form>
       <div class="scroll" data-tab="Audit log"><table>
         <thead><tr><th>When</th><th>Who</th><th>What</th><th>Change</th></tr></thead>
         <tbody id="audit"></tbody>
       </table></div>
-      <div data-tab="Account">
+      <div class="account" data-tab="Account">
         <p>Signed in as <b id="who"></b>. <button id="logout">Sign out</button></p>
         <h3>Change password</h3>
         <form id="password-form">
@@ -324,8 +370,8 @@
           <label>New password (at least 8 characters)
             <input name="new" type="password" autocomplete="new-password" minlength="8" required></label>
           <label>New password again<input name="again" type="password" autocomplete="new-password" required></label>
-          <p><button class="primary" type="submit">Change password</button> <output id="password-msg"></output></p>
           <p class="muted">An admin's password can also add helper machines. Other browsers are signed out.</p>
+          <p class="save"><button class="primary" type="submit">Change password</button> <output id="password-msg"></output></p>
         </form>
       </div>
     </div>
@@ -373,9 +419,11 @@ async function getJson(path) {
   return r.json();
 }
 
+const onlinePill = (on) => on ? '<span class="pill ok">online</span>' : '<span class="pill bad">offline</span>';
+
+/** An online helper that takes no jobs shows why. */
 function statusPill(h) {
-  if (!h.online) return '<span class="pill off">offline</span>';
-  if (h.offered) return '<span class="pill ok">available</span>';
+  if (!h.online || h.offered) return onlinePill(h.online);
   let cls = "bad";
   if (h.status.startsWith("disabled")) cls = "off";
   else if (["paused", "busy", "low"].some((p) => h.status.startsWith(p))) cls = "warn";
@@ -390,12 +438,6 @@ function versionText(a) {
 }
 
 /** Newest builds offered for automatic updates, for the header. */
-function offeredText(u) {
-  const versions = [...new Set((u?.offered ?? []).map((o) => o.version))];
-  if (u?.pin) return ` · updates pinned to ${u.pin}`;
-  return versions.length ? ` · offering ${versions.join(", ")}` : "";
-}
-
 // --- machines ---------------------------------------------------------------
 
 let machines = []; // {name, helper, initiators}, see groupMachines
@@ -428,11 +470,11 @@ const poolsOf = (m) => [...new Set([m.helper, ...m.initiators].filter(Boolean).m
 
 function machineStatus(m) {
   if (m.helper && (m.helper.online || !online(m))) return statusPill(m.helper);
-  return online(m) ? '<span class="pill ok">online</span>' : '<span class="pill off">offline</span>';
+  return onlinePill(online(m));
 }
 
 function statusText(m) {
-  if (m.helper?.online) return m.helper.status;
+  if (m.helper?.online && !m.helper.offered) return m.helper.status;
   return online(m) ? "online" : "offline";
 }
 
@@ -440,8 +482,8 @@ const warningPill = (m) => m.helper?.online && m.helper.unreachable
   ? '<span class="pill bad" title="Other machines can\'t connect to it">⚠ not reachable</span>' : "";
 
 function rolePills(m) {
-  const pill = (name, on) => `<span class="pill ${on ? "ok" : "off"}">${name}${on ? "" : " off"}</span>`;
-  return [m.helper && pill("helper", isHelper(m)), m.initiators.length && pill("initiator", isInitiator(m))]
+  const pill = (name, on, cls) => `<span class="pill ${on ? cls : "off"}">${name}${on ? "" : " off"}</span>`;
+  return [m.helper && pill("helper", isHelper(m), "ok"), m.initiators.length && pill("initiator", isInitiator(m), "info")]
     .filter(Boolean).join(" ");
 }
 
@@ -828,18 +870,17 @@ function renderMachineForm(m) {
     <fieldset>${roleBox("helper", "Helper: runs jobs for other machines", helper, isHelper(m))}
       ${m.helper ? helperFields(m.helper, farm) : '<p class="muted">Not set up on this machine.</p>'}</fieldset>
     <fieldset>${roleBox("initiator", "Initiator: its own builds use the farm", initiators, isInitiator(m))}
-      ${m.initiators.map((i) => initiatorFields(i, farm)).join("") || '<p class="muted">Not set up on this machine.</p>'}</fieldset>
-    <p><button class="primary" type="submit"${canEdit ? "" : " disabled"}>Save</button>
+      ${m.initiators.map((i) => initiatorFields(i, farm)).join("") || '<p class="muted">Not set up on this machine.</p>'}</fieldset>`;
+  $("machine-save").innerHTML = `<button class="primary" type="submit" form="machine-form"${canEdit ? "" : " disabled"}>Save</button>
       ${canEdit && !online(m) ? '<button type="button" id="machine-remove">Remove from the list</button>' : ""}
-      <output id="machine-msg"></output>
-      <span class="muted">An empty field means: the value that is shown in gray.</span></p>`;
+      <output id="machine-msg"></output>`;
 }
 
 function showMachine(name) {
   openMachine = name;
   const m = machines.find((x) => x.name === name);
   if (!m) return;
-  $("machine-title").textContent = name;
+  $("machine-title").textContent = `Machine: ${name}`;
   $("machine-charts").replaceChildren();
   $("machine-values").innerHTML = "";
   renderMachineForm(m);
@@ -922,8 +963,14 @@ let buildPage = 0;
 
 const buildHead = new ListHead($("build-head"), BUILD_COLUMNS, { column: 0, down: true }, () => showBuildPage(0));
 
+const buildCell = (c, b) => c.html?.(b) ?? esc((c.text ?? c.value)(b));
 const buildRow = (b) => `<tr data-id="${b.id}">` + BUILD_COLUMNS.map((c) =>
-  `<td${c.num ? ' class="num"' : ""}>${c.html?.(b) ?? esc((c.text ?? c.value)(b))}</td>`).join("") + "</tr>";
+  `<td${c.num ? ' class="num"' : ""}>${buildCell(c, b)}</td>`).join("") + "</tr>";
+
+/** The same as in its row, for the dialog. The title has the number. */
+function renderBuildFacts(b) {
+  $("build-facts").innerHTML = BUILD_COLUMNS.slice(1).map((c) => `<div><dt>${c.name}</dt><dd>${buildCell(c, b)}</dd></div>`).join("");
+}
 
 function showBuildPage(page) {
   buildPage = page;
@@ -1170,8 +1217,19 @@ async function copyText(button) {
   setTimeout(() => { button.textContent = "Copy"; }, 1500);
 }
 
+/** A note below the top bar. The text only changes when there is news, for screen readers. */
+function renderRelease(release) {
+  $("release").hidden = !release;
+  if (!release) return;
+  const text = `corefarm ${release.version} is available.`;
+  if ($("release-text").textContent !== text) $("release-text").textContent = text;
+  $("release-notes").href = release.notes;
+  $("release-upgrade").hidden = !settingsTabs.includes("Upgrade");
+}
+
 function render(st) {
   lastState = st;
+  renderRelease(st.release);
   renderAddStatus();
   renderFixStatus();
   renderTiles(st);
@@ -1180,7 +1238,8 @@ function render(st) {
   renderMachineDialog();
   renderSettings(st.settings);
   renderBuilds(st.builds);
-  $("meta").textContent = `version ${st.version}${offeredText(st.update)} · updated ${new Date().toLocaleTimeString()}`;
+  $("meta").textContent = st.update?.pin ? `updates pinned to ${st.update.pin}` : "";
+  $("version").textContent = `corefarm ${st.version}`;
   $("meta").classList.remove("err");
   $("upgrade-version").textContent = `This coordinator runs version ${st.version}.`;
 }
@@ -1226,7 +1285,7 @@ function axis(t0, span, x, height) {
 function renderTimeline(detail) {
   const { build, jobs } = detail;
   const live = build.ended_ms > Date.now() - 30000 ? " · live" : "";
-  $("tl-title").textContent = `Build ${build.id}${build.label ? " (" + build.label + ")" : ""} of ${build.initiator} · ${jobs.length} jobs · wall ${fmtDur(build.wall_ms)}${live}`;
+  $("tl-title").textContent = `Build ${build.id}${live}`;
   if (!jobs.length) { $("timeline").innerHTML = '<p class="empty">The jobs of this build are no longer in the history.</p>'; return; }
   const keys = new Map();
   for (const j of jobs) { const l = laneOf(j); keys.set(l.join("\u0000"), l); }
@@ -1254,7 +1313,9 @@ function renderTimeline(detail) {
 function openBuild(id) {
   selectedBuild = id;
   $("tl-title").textContent = `Build ${id}`;
-  $("timeline").innerHTML = "";
+  $("timeline").innerHTML = $("build-facts").innerHTML = "";
+  $("build-json").href = `/api/builds/${id}`;
+  $("build-json").download = `corefarm-build-${id}.json`;
   $("build-details").open = false;
   renderJobs([]);
   $("build-dialog").showModal();
@@ -1268,6 +1329,7 @@ async function refreshTimeline(force) {
   if (!force && !live) return;
   try {
     const detail = await getJson("/api/builds/" + selectedBuild);
+    renderBuildFacts(detail.build);
     renderTimeline(detail);
     renderJobs(detail.jobs);
   }
@@ -1468,6 +1530,15 @@ $("upgrade-form").addEventListener("submit", async (e) => {
   } catch (err) { show(err.message, "err"); }
   button.disabled = false;
 });
+// Downloads and installs the release. The dialog shows how it goes.
+$("release-upgrade").addEventListener("click", () => {
+  const form = $("upgrade-form"), submit = form.querySelector("button[type=submit]");
+  openSettings(settingsTabs.indexOf("Upgrade"));
+  if (submit.disabled) return;
+  form.reset();
+  form.elements.url.value = lastState.release.url;
+  form.requestSubmit(submit);
+});
 $("logout").addEventListener("click", async () => {
   await fetch("/api/logout", { method: "POST", headers: { "X-Corefarm": "1" } });
   location.href = "/login";
@@ -1488,12 +1559,17 @@ try {
 settingsTabs.push("Audit log");
 if (hasLogin) settingsTabs.push("Account");
 setUpTabs("settings", settingsTabs.map((name) => ({ name })), selectSettings);
-$("open-settings").addEventListener("click", () => {
-  for (const id of ["farm-msg", "upgrade-msg", "password-msg"]) $(id).textContent = "";
+function openSettings(tab) {
+  const busy = $("upgrade-form").querySelector("button[type=submit]").disabled;
+  for (const id of ["farm-msg", "upgrade-msg", "password-msg"]) if (!busy || id !== "upgrade-msg") $(id).textContent = "";
   $("password-form").reset();
-  selectSettings(0);
+  selectSettings(tab);
   $("settings-dialog").showModal();
-});
+}
+$("open-settings").addEventListener("click", () => openSettings(0));
+const showTime = () => { $("clock").textContent = `Current time: ${new Date().toLocaleTimeString()}`; };
+showTime();
+setInterval(showTime, 1000);
 await refresh();
 await refreshStats();
 setInterval(refresh, 2000);

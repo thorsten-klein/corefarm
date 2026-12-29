@@ -215,6 +215,7 @@ impl Coordinator {
             "/api/state" => {
                 let mut v = serde_json::to_value(st.snapshot()).unwrap_or_default();
                 v["update"] = self.updates.summary();
+                v["release"] = serde_json::json!(*self.release.lock().unwrap());
                 Response::json(&v)
             }
             "/api/me" => Response::json(&serde_json::json!({

@@ -24,6 +24,17 @@ Actions need a login, so download them first and choose the file.
 * Helpers with a lower version install it on their own, when they have no jobs.
 * *Add a machine* offers this version to new machines.
 
+The coordinator asks GitHub every hour for a new release. If there is one, the web
+UI shows a note below the top bar. *Upgrade* in the note downloads the release and
+installs it, in one click. The request to GitHub has no data about your farm. Without
+internet access, there is no note. To turn the check off, set this and restart the
+coordinator:
+
+.. code-block:: toml
+
+   [coordinator]
+   release_check = false
+
 The web UI has no root rights. So the program in the installation directory stays
 as it is. The new one is in ``upgrade`` next to the state file, and the installed
 one starts it. If it doesn't start, the next start uses the installed version
@@ -207,9 +218,8 @@ keeps running what it has.
 Web API
 -------
 
-The web UI shows its own version and the newest offered one in its header, and the
-version of every helper and initiator next to it, with a marker while an update is
-pending. The same is in ``GET /api/state`` (``update``, and ``version``,
+The web UI shows its own version in the footer. Each machine shows its version, with a
+marker while an update is pending. A pinned version is in the top bar. The same is in ``GET /api/state`` (``update``, and ``version``,
 ``target``, ``update`` and ``upgrading`` for each helper and initiator).
 
 The update directory is also served through the JSON API, so you can install
