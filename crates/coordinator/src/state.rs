@@ -306,6 +306,15 @@ pub enum Kind {
     Initiator,
 }
 
+impl Kind {
+    fn program(self) -> &'static str {
+        match self {
+            Kind::Helper => update::HELPER,
+            Kind::Initiator => update::DAEMON,
+        }
+    }
+}
+
 #[derive(Serialize, Deserialize, Debug, Clone, PartialEq)]
 pub struct AuditEntry {
     /// Seconds since the Unix epoch.
@@ -349,7 +358,22 @@ pub struct AgentView {
     pub target: Option<String>,
     /// Version offered to it that it should install.
     pub update: Option<String>,
+    /// An admin asked for the upgrade, and it is not done yet.
+    pub upgrading: bool,
+    /// The version that its own config asks for.
+    #[serde(skip)]
+    pub want: Option<String>,
 }
+
+/// An upgrade that an admin asked for.
+struct Upgrade {
+    asked: Instant,
+    /// The agent got the message.
+    sent: bool,
+}
+
+/// After this time without a new version, the web UI offers the upgrade again.
+const UPGRADE_WAIT: Duration = Duration::from_secs(10 * 60);
 
 #[derive(Serialize, Debug)]
 pub struct InitiatorView {
@@ -461,6 +485,7 @@ pub struct State {
     files: Option<Files>,
     /// Builds reported by update checks, by (program, name).
     agents: BTreeMap<(String, String), AgentView>,
+    upgrades: BTreeMap<(Kind, String), Upgrade>,
 }
 
 fn now_secs() -> u64 {
@@ -513,6 +538,7 @@ impl State {
             history_jobs: DEFAULT_HISTORY_JOBS,
             files: None,
             agents: BTreeMap::new(),
+            upgrades: BTreeMap::new(),
         }
     }
 
@@ -1176,14 +1202,60 @@ impl State {
             jobs_done: h.jobs_done,
             pool: self.helper_pool(name, h),
             own_pool: h.pool.clone(),
-            agent: self.agent(update::HELPER, name),
+            agent: self.agent_view(Kind::Helper, name),
         }
     }
 
     /// Records an update check: the agent's build and the version it should install.
-    pub fn agent_seen(&mut self, build: &update::AgentBuild, update: Option<String>) {
-        let view = AgentView { version: Some(build.version.clone()), target: Some(build.target.clone()), update };
-        self.agents.insert((build.program.clone(), build.name.clone()), view);
+    pub fn agent_seen(&mut self, build: &update::AgentBuild, want: Option<String>, update: Option<String>) {
+        let version = Some(build.version.clone());
+        let view = AgentView { version, target: Some(build.target.clone()), update, upgrading: false, want };
+        let old = self.agents.insert((build.program.clone(), build.name.clone()), view);
+        if old.is_some_and(|o| o.version.as_ref() != Some(&build.version)) {
+            let kind = if build.program == update::HELPER { Kind::Helper } else { Kind::Initiator };
+            self.upgrades.remove(&(kind, build.name.clone()));
+        }
+    }
+
+    pub fn agents(&self) -> BTreeMap<(String, String), AgentView> {
+        self.agents.clone()
+    }
+
+    /// What there is now for an agent that still runs `version`.
+    pub fn agent_offer(&mut self, program: &str, name: &str, version: &str, update: Option<String>) {
+        let agent = self.agents.get_mut(&(program.to_owned(), name.to_owned()));
+        if let Some(a) = agent.filter(|a| a.version.as_deref() == Some(version)) {
+            a.update = update;
+        }
+    }
+
+    /// Asks a machine to upgrade. Returns the new version, or why not.
+    pub fn ask_upgrade(&mut self, kind: Kind, name: &str) -> Result<String, String> {
+        let now = Instant::now();
+        let online = match kind {
+            Kind::Helper => self.helpers.get(name).is_some_and(|h| Self::online(h, now)),
+            Kind::Initiator => self.initiators.get(name).is_some_and(|i| Self::initiator_online(i, now)),
+        };
+        if !online {
+            return Err(format!("{name} is offline"));
+        }
+        let version = self.agent(kind.program(), name).update;
+        let version = version.ok_or_else(|| format!("there is no newer version for {name}"))?;
+        self.upgrades.insert((kind, name.to_owned()), Upgrade { asked: now, sent: false });
+        Ok(version)
+    }
+
+    /// Whether to tell this machine to upgrade. Only true once.
+    pub fn take_upgrade(&mut self, kind: Kind, name: &str) -> bool {
+        let upgrade = self.upgrades.get_mut(&(kind, name.to_owned()));
+        upgrade.is_some_and(|u| !std::mem::replace(&mut u.sent, true))
+    }
+
+    fn agent_view(&self, kind: Kind, name: &str) -> AgentView {
+        let upgrade = self.upgrades.get(&(kind, name.to_owned()));
+        let agent = self.agent(kind.program(), name);
+        let upgrading = agent.update.is_some() && upgrade.is_some_and(|u| u.asked.elapsed() < UPGRADE_WAIT);
+        AgentView { upgrading, ..agent }
     }
 
     /// The last update check of `program` named `name`.
@@ -1232,7 +1304,7 @@ impl State {
             demand: i.filter(|_| online).map(|i| i.demand).unwrap_or_default(),
             max_remote: if online { self.max_remote_for(name) } else { None },
             settings: self.initiator_settings(name),
-            agent: self.agent(update::DAEMON, name),
+            agent: self.agent_view(Kind::Initiator, name),
         }
     }
 

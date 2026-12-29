@@ -385,5 +385,8 @@ mod tests {
         buf.clear();
         write_frame(&mut buf, &CoordReply::UpdateData(vec![1])).unwrap();
         assert_eq!(tag(&buf), 5);
+        buf.clear();
+        write_frame(&mut buf, &CoordReply::UpdateNow).unwrap();
+        assert_eq!(tag(&buf), 6);
     }
 }

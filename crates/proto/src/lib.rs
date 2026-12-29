@@ -666,6 +666,9 @@ pub enum CoordReply {
     Update(Option<update::UpdateOffer>),
     /// Part of the file asked for with `UpdateFetch`; empty at the end.
     UpdateData(Vec<u8>),
+    /// Reply to `HelperStatus` or `DaemonReport` instead of the usual one:
+    /// install the offered build now. Older agents only connect again.
+    UpdateNow,
 }
 
 /// A byte stream to a helper or daemon: plain TCP or TLS.

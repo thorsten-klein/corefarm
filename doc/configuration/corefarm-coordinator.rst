@@ -306,6 +306,9 @@ machine's own jobs on helpers and waiting. Move the mouse over a chart for the
 values. The charts start again when the coordinator restarts. Only Linux
 helpers report their memory.
 
+It also shows the version of the helper and the initiator. If there is a newer one,
+admins can :ref:`upgrade <upgrade-button>` them here.
+
 Admins can change these settings. An empty field means the value shown in gray:
 the machine's own setting or the farm's.
 
@@ -653,6 +656,9 @@ path, helper, initiator or build) or ``405`` (wrong method).
    * - ``POST /api/join-code``
      - Create a :ref:`join code <join-codes>` for a machine. Without a
        login, only over ``127.0.0.1``
+   * - ``POST /api/helpers/{name}/upgrade``,
+       ``POST /api/initiators/{name}/upgrade``
+     - :ref:`Upgrade <upgrade-button>` a machine to the newest version
    * - ``POST /api/helpers/{name}/forget``,
        ``POST /api/initiators/{name}/forget``
      - Remove an offline helper or initiator and its settings

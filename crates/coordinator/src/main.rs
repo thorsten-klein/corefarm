@@ -351,8 +351,16 @@ impl Coordinator {
         loop {
             match read_frame(conn)? {
                 CoordRequest::HelperStatus(status) => {
-                    let s = self.state.lock().unwrap().helper_status(name, status);
-                    write_frame(conn, &CoordReply::HelperSettings { enabled: s.enabled, slots: s.slots })?;
+                    let reply = {
+                        let mut st = self.state.lock().unwrap();
+                        let s = st.helper_status(name, status);
+                        if st.take_upgrade(state::Kind::Helper, name) {
+                            CoordReply::UpdateNow
+                        } else {
+                            CoordReply::HelperSettings { enabled: s.enabled, slots: s.slots }
+                        }
+                    };
+                    write_frame(conn, &reply)?;
                 }
                 other => bail!("unexpected message from helper {name}: {other:?}"),
             }
@@ -372,7 +380,11 @@ impl Coordinator {
                 let mut st = self.state.lock().unwrap();
                 st.initiator_seen(name, demand);
                 st.record(name, reports);
-                CoordReply::Helpers { helpers: st.offered_to(name), max_remote: st.max_remote_for(name) }
+                if st.take_upgrade(state::Kind::Initiator, name) {
+                    CoordReply::UpdateNow
+                } else {
+                    CoordReply::Helpers { helpers: st.offered_to(name), max_remote: st.max_remote_for(name) }
+                }
             };
             write_frame(conn, &reply)?;
         }
@@ -391,6 +403,7 @@ impl Coordinator {
             }
             self.autoscale();
             self.updates.refresh();
+            self.refresh_agents();
         }
     }
 

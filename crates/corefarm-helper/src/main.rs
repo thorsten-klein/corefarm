@@ -146,7 +146,11 @@ fn parse_args(args: Vec<String>) -> Result<Config> {
         toolchains: file.toolchains,
         toolchain_dirs: file.toolchain_dirs,
         list_toolchains: false,
-        update: corefarm_proto::updater::Policy { enabled: file.auto_update.unwrap_or(true), pin: file.update_version },
+        update: corefarm_proto::updater::Policy::new(
+            file.auto_update,
+            corefarm_proto::updater::Install::Always,
+            file.update_version,
+        ),
     };
     let mut control = None;
     let (mut cli_schedule, mut cli_coords) = (Vec::new(), Vec::new());

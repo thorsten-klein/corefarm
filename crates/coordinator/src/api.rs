@@ -250,6 +250,8 @@ impl Coordinator {
         }
         if let Some(machine) = path.strip_suffix("/forget") {
             self.forget(machine, who)
+        } else if let Some(machine) = path.strip_suffix("/upgrade").filter(|p| machine_in(p).is_some()) {
+            self.upgrade_machine(machine, who)
         } else if let Some(name) = path.strip_prefix("/api/helpers/") {
             self.update_helper(&percent_decode(name), &req.body, who)
         } else if let Some(name) = path.strip_prefix("/api/initiators/") {
@@ -475,6 +477,20 @@ impl Coordinator {
         st.audit(&who.user, &format!("{kind:?} {name}").to_lowercase(), "removed from the list".into());
         self.save(&st);
         Response::json(&serde_json::json!({ "removed": name }))
+    }
+
+    /// Asks a helper or initiator to install the newest version now.
+    fn upgrade_machine(&self, path: &str, who: &Identity) -> Response {
+        let Some((kind, name)) = machine_in(path) else { return Response::error(404, "not found") };
+        let mut st = self.state.lock().unwrap();
+        let version = match st.ask_upgrade(kind, &name) {
+            Ok(version) => version,
+            Err(why) => return Response::error(409, why),
+        };
+        eprintln!("[coordinator] {kind:?} {name}: upgrade to {version} (by {})", who.user);
+        st.audit(&who.user, &format!("{kind:?} {name}").to_lowercase(), format!("upgrade to {version}"));
+        self.save(&st);
+        Response::json(&serde_json::json!({ "version": version }))
     }
 
     fn update_settings(&self, body: &[u8], who: &Identity) -> Response {
