@@ -48,6 +48,7 @@
   th { color: var(--muted); font-weight: 500; font-size: 12px; }
   tr:last-child td { border-bottom: 0; }
   td.num, th.num { text-align: right; }
+  .pages { display: flex; gap: 10px; align-items: center; margin: 0; padding: 10px 16px; border-top: 1px solid var(--line); }
   #builds tr[data-id] { cursor: pointer; }
   #builds tr[data-id]:hover td { background: var(--sel); }
   .pill { display: inline-block; padding: 1px 8px; border-radius: 999px; font-size: 12px; }
@@ -88,9 +89,9 @@
   .meter > span:first-child { color: var(--muted); }
   .meter .bar { width: 100%; margin: 0; }
   .bar i.high { background: var(--c-fallback); }
-  #machine-table th { vertical-align: top; }
-  #machine-table th button { padding: 0; border: 0; background: none; color: inherit; font-weight: 600; }
-  #machine-table th input { display: block; width: 100%; min-width: 64px; margin-top: 4px; padding: 2px 6px; font-size: 12px; }
+  .filtered th { vertical-align: top; }
+  .filtered th button { padding: 0; border: 0; background: none; color: inherit; font-weight: 600; }
+  .filtered th input { display: block; width: 100%; min-width: 64px; margin-top: 4px; padding: 2px 6px; font-size: 12px; }
   .switch { display: inline-flex; align-items: center; gap: 6px; cursor: pointer; }
   form.settings { display: flex; flex-wrap: wrap; gap: 16px 24px; padding: 14px 16px; align-items: end; }
   form.settings label { display: grid; gap: 4px; color: var(--muted); font-size: 12px; }
@@ -179,7 +180,7 @@
       <span class="right"><fieldset class="views" aria-label="View">
         <button data-view="cards">Cards</button><button data-view="list">List</button></fieldset></span></h2>
     <div class="cards" id="machine-cards"></div>
-    <div class="scroll" id="machine-table" hidden><table>
+    <div class="scroll filtered" id="machine-table" hidden><table>
       <thead><tr id="machine-head"><th>Machine</th></tr></thead>
       <tbody id="machine-rows"></tbody>
     </table></div>
@@ -189,12 +190,12 @@
   <section>
     <h2>Builds <small>one per <code>corefarm run</code>; other jobs of an initiator split by pauses over 30 s; click one to see its timeline and jobs</small>
       <span class="right"><a href="/api/builds.csv">builds.csv</a><a href="/api/jobs.csv">jobs.csv</a></span></h2>
-    <div class="scroll"><table>
-      <thead><tr><th>#</th><th>Build</th><th>Initiator</th><th>Started</th><th class="num">Wall</th>
-    <th class="num">Remote</th><th class="num">Local</th><th class="num">Cached</th><th class="num">Fallback</th>
-    <th class="num">Failed</th><th class="num">Job time</th><th class="num">Saved</th><th class="num">Served</th></tr></thead>
+    <div class="scroll filtered"><table>
+      <thead><tr id="build-head"><th>Build</th></tr></thead>
       <tbody id="builds"></tbody>
     </table></div>
+    <div class="pages" id="build-pages" hidden><button id="build-previous">Previous</button>
+      <button id="build-next">Next</button><span class="muted" id="build-range"></span></div>
   </section>
 
   <section>
@@ -208,7 +209,7 @@
   </section>
 
   <section>
-    <h2>Top fallback reasons</h2>
+    <h2>Top fallback reasons <span class="right"><button id="reasons-clear" hidden>Clear</button></span></h2>
     <div class="scroll"><table>
       <thead><tr><th class="num" style="width: 80px">Jobs</th><th>Reason</th></tr></thead>
       <tbody id="reasons"></tbody>
@@ -486,51 +487,70 @@ const COLUMNS = [
   { name: "Version", value: (m) => agentOf(m)?.version ?? "", html: (m) => versionText(agentOf(m)) },
   { name: "Comment", value: commentOf },
 ];
-const filters = COLUMNS.map(() => "");
-let sorting = { column: 0, down: false };
 
-/** Text: contains. Numbers also: >5, <5. */
-function matches(value, filter) {
+/** Seconds or MiB in each unit that a filter can have. */
+const UNITS = { s: 1, m: 60, min: 60, h: 3600, kib: 1 / 1024, mib: 1, gib: 1024 };
+
+/** Text: contains. Numbers also: >5, <5, and >2 min or >10 MiB. */
+function matches(value, filter, shown = value) {
   const text = filter.trim().toLowerCase();
   if (!text) return true;
-  const compare = /^([<>])\s*(\d+(?:\.\d+)?)$/.exec(text);
-  if (!compare) return String(value ?? "").toLowerCase().includes(text);
+  const compare = /^([<>])\s*(\d+(?:\.\d+)?)\s*(s|m|min|h|kib|mib|gib)?$/.exec(text);
+  if (!compare) return String(shown ?? "").toLowerCase().includes(text);
   if (typeof value !== "number") return false;
-  return compare[1] === ">" ? value > Number(compare[2]) : value < Number(compare[2]);
+  const limit = Number(compare[2]) * (UNITS[compare[3]] ?? 1);
+  return compare[1] === ">" ? value > limit : value < limit;
 }
 
-function compareValues(a, b) {
+function compareValues(a, b, down) {
   if (a === b) return 0;
-  // Machines without a value come last.
+  // Rows without a value come last.
   if (a == null || a === "") return 1;
   if (b == null || b === "") return -1;
   const order = typeof a === "number" ? a - b : a.localeCompare(b, undefined, { numeric: true });
-  return sorting.down ? -order : order;
+  return down ? -order : order;
 }
 
-function listedMachines() {
-  const { value } = COLUMNS[sorting.column];
-  return machines.filter((m) => COLUMNS.every((c, i) => matches(c.value(m), filters[i])))
-    .sort((a, b) => compareValues(value(a), value(b)));
+/** Column titles that sort and filter a list. `changed` shows it again. */
+class ListHead {
+  constructor(row, columns, sorting, changed) {
+    Object.assign(this, { row, columns, sorting, filters: columns.map(() => "") });
+    row.innerHTML = columns.map((c, i) => `<th${c.num ? ' class="num"' : ""}><button data-sort="${i}"></button>
+      <input type="text" data-filter="${i}" aria-label="Filter ${c.name}" placeholder="${esc(c.num ? c.example ?? ">0" : "filter")}"></th>`).join("");
+    row.addEventListener("click", (e) => {
+      if (!e.target.dataset.sort) return;
+      const column = Number(e.target.dataset.sort);
+      this.sorting = { column, down: column === this.sorting.column && !this.sorting.down };
+      changed();
+    });
+    row.addEventListener("input", (e) => {
+      this.filters[Number(e.target.dataset.filter)] = e.target.value;
+      changed();
+    });
+  }
+
+  /** The rows that match the filters, sorted. */
+  apply(rows) {
+    const { column, down } = this.sorting, { value } = this.columns[column];
+    const fits = (r) => this.columns.every((c, i) => matches(c.value(r), this.filters[i], c.text?.(r)));
+    return rows.filter(fits).sort((a, b) => compareValues(value(a), value(b), down));
+  }
+
+  render() {
+    [...this.row.children].forEach((th, i) => {
+      const active = i === this.sorting.column;
+      const arrow = this.sorting.down ? " ▼" : " ▲";
+      th.querySelector("button").textContent = this.columns[i].name + (active ? arrow : "");
+      if (active) th.setAttribute("aria-sort", this.sorting.down ? "descending" : "ascending");
+      else th.removeAttribute("aria-sort");
+    });
+  }
 }
+
+const machineHead = new ListHead($("machine-head"), COLUMNS, { column: 0, down: false }, renderMachines);
 
 const machineRow = (m) => COLUMNS.map((c) =>
   `<td${c.num ? ' class="num"' : ""}>${c.html ? c.html(m) : esc(c.value(m))}</td>`).join("");
-
-function renderHead() {
-  $("machine-head").innerHTML = COLUMNS.map((c, i) => `<th${c.num ? ' class="num"' : ""}><button data-sort="${i}"></button>
-    <input type="text" data-filter="${i}" aria-label="Filter ${c.name}" placeholder="${c.num ? "&gt;0" : "filter"}"></th>`).join("");
-}
-
-function renderSorting() {
-  [...$("machine-head").children].forEach((th, i) => {
-    const active = i === sorting.column;
-    const arrow = sorting.down ? " ▼" : " ▲";
-    th.querySelector("button").textContent = COLUMNS[i].name + (active ? arrow : "");
-    if (active) th.setAttribute("aria-sort", sorting.down ? "descending" : "ascending");
-    else th.removeAttribute("aria-sort");
-  });
-}
 
 /** Updates the children of `box` in place, so clicks and the focus survive. */
 function renderKeyed(box, list, create, html) {
@@ -553,12 +573,12 @@ function renderKeyed(box, list, create, html) {
 let view = localStorage.getItem("machines-view") === "list" ? "list" : "cards";
 
 function renderMachines() {
-  const list = view === "list" ? listedMachines() : machines;
+  const list = view === "list" ? machineHead.apply(machines) : machines;
   $("machine-cards").hidden = view === "list" || !machines.length;
   $("machine-table").hidden = view !== "list" || !machines.length;
   for (const b of document.querySelectorAll("[data-view]")) b.setAttribute("aria-pressed", String(b.dataset.view === view));
   if (view === "list") {
-    renderSorting();
+    machineHead.render();
     renderKeyed($("machine-rows"), list, () => document.createElement("tr"), machineRow);
   } else {
     renderKeyed($("machine-cards"), list, () => {
@@ -877,28 +897,54 @@ function systemOf(m) {
   return target.startsWith("aarch64") || platform.endsWith("aarch64") ? 1 : 0;
 }
 
-function buildLabel(b) {
-  if (!b.label) return '<span class="muted">-</span>';
-  return `<span title="${esc(b.cwd)}">${esc(b.label)}</span>`;
-}
+const countPill = (n, cls) => n ? `<span class="pill ${cls}">${n}</span>` : "0";
+const durColumn = (name, ms) => ({ name, num: true, example: ">10 s", value: (b) => ms(b) / 1000, text: (b) => fmtDur(ms(b)) });
 
-function buildRow(b) {
-  const wall = b.wall_ms >= 1000 ? fmtDur(b.wall_ms) : "&lt; 1 s";
-  const fallback = b.fallback ? `<span class="pill warn">${b.fallback}</span>` : 0;
-  const failed = b.failed ? `<span class="pill bad">${b.failed}</span>` : 0;
-  return `<tr data-id="${b.id}">
-      <td><button class="link">${b.id}</button></td><td>${buildLabel(b)}</td><td>${esc(b.initiator)}</td><td>${fmtTime(b.started)}</td>
-      <td class="num">${wall}</td>
-      <td class="num">${b.remote}</td><td class="num">${b.local}</td><td class="num">${b.cached}</td>
-      <td class="num">${fallback}</td><td class="num">${failed}</td>
-      <td class="num">${fmtDur(b.job_millis)}</td><td class="num">${fmtDur(b.saved_ms)}</td>
-      <td class="num">${fmtBytes(b.served_bytes)}</td></tr>`;
+const BUILD_COLUMNS = [
+  { name: "#", value: (b) => b.id, html: (b) => `<button class="link">${b.id}</button>` },
+  { name: "Build", value: (b) => b.label, html: (b) => b.label ? `<span title="${esc(b.cwd)}">${esc(b.label)}</span>` : '<span class="muted">-</span>' },
+  { name: "Initiator", value: (b) => b.initiator },
+  { name: "Started", value: (b) => b.started, text: (b) => fmtDateTime(b.started) },
+  { ...durColumn("Wall", (b) => b.wall_ms), text: (b) => b.wall_ms >= 1000 ? fmtDur(b.wall_ms) : "< 1 s" },
+  { name: "Remote", num: true, value: (b) => b.remote },
+  { name: "Local", num: true, value: (b) => b.local },
+  { name: "Cached", num: true, value: (b) => b.cached },
+  { name: "Fallback", num: true, value: (b) => b.fallback, html: (b) => countPill(b.fallback, "warn") },
+  { name: "Failed", num: true, value: (b) => b.failed, html: (b) => countPill(b.failed, "bad") },
+  durColumn("Job time", (b) => b.job_millis),
+  durColumn("Saved", (b) => b.saved_ms),
+  { name: "Served", num: true, example: ">10 MiB", value: (b) => b.served_bytes / 1048576, text: (b) => fmtBytes(b.served_bytes) },
+];
+const BUILDS_PER_PAGE = 20;
+/** The coordinator sends this many, see `State::snapshot`. */
+const BUILDS_SENT = 200;
+let buildPage = 0;
+
+const buildHead = new ListHead($("build-head"), BUILD_COLUMNS, { column: 0, down: true }, () => showBuildPage(0));
+
+const buildRow = (b) => `<tr data-id="${b.id}">` + BUILD_COLUMNS.map((c) =>
+  `<td${c.num ? ' class="num"' : ""}>${c.html?.(b) ?? esc((c.text ?? c.value)(b))}</td>`).join("") + "</tr>";
+
+function showBuildPage(page) {
+  buildPage = page;
+  renderBuilds(lastState?.builds ?? []);
 }
 
 function renderBuilds(builds) {
+  const list = buildHead.apply(builds);
+  buildPage = Math.min(buildPage, Math.max(0, Math.ceil(list.length / BUILDS_PER_PAGE) - 1));
+  const first = buildPage * BUILDS_PER_PAGE, rows = list.slice(first, first + BUILDS_PER_PAGE);
+  buildHead.render();
+  const none = builds.length ? "No build matches the filters." : "No builds reported yet.";
+  const html = rows.map(buildRow).join("") || `<tr><td class="empty" colspan="${BUILD_COLUMNS.length}">${none}</td></tr>`;
   const t = $("builds");
-  if (!builds.length) { t.innerHTML = '<tr><td class="empty" colspan="13">No builds reported yet.</td></tr>'; return; }
-  t.innerHTML = builds.slice(0, 30).map(buildRow).join("");
+  // Only on a change, so clicks and the focus survive.
+  if (t.shown !== html) t.innerHTML = t.shown = html;
+  $("build-pages").hidden = !builds.length;
+  $("build-previous").disabled = buildPage === 0;
+  $("build-next").disabled = first + rows.length >= list.length;
+  const which = builds.length < BUILDS_SENT ? "" : ` (the newest ${BUILDS_SENT}; builds.csv has all)`;
+  $("build-range").textContent = `${rows.length ? first + 1 : 0}–${first + rows.length} of ${list.length}${which}`;
 }
 
 const JOBS_SHOWN = 200;
@@ -1258,7 +1304,8 @@ function renderUtilization(samples) {
 
 function renderReasons(list) {
   const t = $("reasons");
-  if (!list.length) { t.innerHTML = '<tr><td class="empty" colspan="2">No fallbacks in the history.</td></tr>'; return; }
+  $("reasons-clear").hidden = !canEdit || !list.length;
+  if (!list.length) { t.innerHTML = '<tr><td class="empty" colspan="2">No fallbacks.</td></tr>'; return; }
   t.innerHTML = list.map((r) => `<tr><td class="num">${r.count}</td><td title="${esc(r.reason)}">${esc(r.reason.length > 90 ? r.reason.slice(0, 90) + "…" : r.reason)}</td></tr>`).join("");
 }
 
@@ -1306,17 +1353,6 @@ for (const b of document.querySelectorAll("[data-view]")) {
     renderMachines();
   });
 }
-renderHead();
-$("machine-head").addEventListener("click", (e) => {
-  if (!e.target.dataset.sort) return;
-  const column = Number(e.target.dataset.sort);
-  sorting = { column, down: column === sorting.column && !sorting.down };
-  renderMachines();
-});
-$("machine-head").addEventListener("input", (e) => {
-  filters[Number(e.target.dataset.filter)] = e.target.value;
-  renderMachines();
-});
 $("machine-form").addEventListener("submit", (e) => { e.preventDefault(); saveMachine(); });
 $("machine-form").addEventListener("change", (e) => {
   const { role, paths } = e.target.dataset;
@@ -1335,6 +1371,16 @@ $("machine-dialog").addEventListener("click", (e) => {
 $("builds").addEventListener("click", (e) => {
   const row = e.target.closest("tr[data-id]");
   if (row) openBuild(Number(row.dataset.id));
+});
+$("build-previous").addEventListener("click", () => showBuildPage(buildPage - 1));
+$("build-next").addEventListener("click", () => showBuildPage(buildPage + 1));
+$("reasons-clear").addEventListener("click", async (e) => {
+  e.target.disabled = true;
+  try {
+    await post("/api/fallback-reasons/clear", {});
+    await refreshStats();
+  } catch (err) { alert(err.message); }
+  e.target.disabled = false;
 });
 $("farm-form").addEventListener("submit", async (e) => {
   e.preventDefault();

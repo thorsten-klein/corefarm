@@ -261,6 +261,12 @@ impl Coordinator {
             self.update_initiator(&percent_decode(name), &req.body, who)
         } else if path == "/api/settings" {
             self.update_settings(&req.body, who)
+        } else if path == "/api/fallback-reasons/clear" {
+            let mut st = self.state.lock().unwrap();
+            st.clear_reasons();
+            st.audit(&who.user, "fallback reasons", "cleared".into());
+            self.save(&st);
+            Response::json(&serde_json::json!({}))
         } else if path == "/api/join-code" {
             self.create_join_code(req, who)
         } else if path == upgrade::PATH || path == upgrade::FILE_PATH {
@@ -656,6 +662,11 @@ mod tests {
         assert_eq!(audit[0].action, "initiator me@box");
         assert_eq!(audit[0].user, "anonymous");
         assert!(audit.iter().any(|a| a.action == "settings" && a.detail.contains("max_load")));
+
+        assert_eq!(c.handle_http(&post("/api/fallback-reasons/clear", "{}", false)).status, 403);
+        assert_eq!(c.handle_http(&post("/api/fallback-reasons/clear", "{}", true)).status, 200);
+        let saved = std::fs::read_to_string(&c.state_file).unwrap();
+        assert!(saved.contains("\"reasons_since\": 1"), "{saved}");
 
         assert_eq!(c.handle_http(&get("/api/builds/1", &[])).status, 404);
         assert_eq!(c.handle_http(&get("/api/builds/x", &[])).status, 404);

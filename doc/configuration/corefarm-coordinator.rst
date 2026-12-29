@@ -248,6 +248,8 @@ Builds
    :doc:`result cache <../cache>`, as fallbacks and how many failed, the sum
    of job times, the estimated time saved and the file content served to
    helpers. Links to the CSV exports. Click a build to see its timeline.
+   Sort and filter it like the list of machines. Times and sizes can have a unit:
+   ``>2 min``, ``<10 MiB``. The table has the newest 200 builds, 20 on each page.
 
 Build timeline
    A dialog. One lane per slot that ran a job of the selected build: the initiator's
@@ -266,6 +268,8 @@ Farm utilization
 
 Top fallback reasons
    The most common reasons jobs fell back to local runs, over the history.
+   **Clear** starts to count again, for example after a fix. The builds and jobs
+   stay in the history. You need the ``admin`` role.
 
 The status column tells why a helper isn't used:
 
@@ -654,6 +658,8 @@ path, helper, initiator or build) or ``405`` (wrong method).
      - Change an initiator's pool, priority or comment
    * - ``POST /api/settings``
      - Change the farm settings
+   * - ``POST /api/fallback-reasons/clear``
+     - Count the top fallback reasons again from now on
    * - ``POST /api/join-code``
      - Create a :ref:`join code <join-codes>` for a machine. Without a
        login, only over ``127.0.0.1``
