@@ -321,6 +321,10 @@ impl<'a> JobFs<'a> {
                 if m.is_dir() {
                     return Ok(Meta { kind: FileKind::Opaque, size: 0, mtime_ns: 0, ..meta_of(&path, &m, None) });
                 }
+                // The same for a link to one, such as ~/.nix-profile in PATH.
+                if m.is_symlink() && path.is_dir() {
+                    return Ok(Meta { mtime_ns: 0, ..meta_of(&path, &m, None) });
+                }
             }
             return Err(self.deny(&path));
         }
@@ -583,6 +587,27 @@ mod tests {
         assert!(matches!(j.serve(FsRequest::ReadDir(secret.display().to_string())), FsReply::ReadDir(Err(EACCES))));
         assert_eq!(j.denied.len(), 3);
         assert!(matches!(j.serve(FsRequest::Stat("/x/../etc/passwd".into())), FsReply::Stat(Err(EINVAL))));
+        let _ = fs::remove_dir_all(&base);
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn links_to_directories_can_be_passed_through() {
+        use std::os::unix::fs::symlink;
+        let base = std::env::temp_dir().join(format!("corefarm-links-{}", std::process::id()));
+        fs::create_dir_all(base.join("tools/bin")).unwrap();
+        fs::write(base.join("key"), b"hunter2").unwrap();
+        symlink("tools", base.join("profile")).unwrap();
+        symlink("key", base.join("key-link")).unwrap();
+        let hashes = HashCache::default();
+        let mut j = JobFs::new(Exports::new([base.join("proj")]), &hashes);
+        let mut stat = |p: &str| match j.serve(FsRequest::Stat(base.join(p).display().to_string())) {
+            FsReply::Stat(r) => (r.map(|m| (m.kind, m.target)), j.denied.len()),
+            _ => panic!(),
+        };
+        assert_eq!(stat("profile"), (Ok((FileKind::Symlink, Some("tools".into()))), 0));
+        assert_eq!(stat("tools/bin/as"), (Err(ENOENT), 0), "a program that isn't there");
+        assert_eq!(stat("key-link"), (Err(EACCES), 1), "a link to a file");
         let _ = fs::remove_dir_all(&base);
     }
 
