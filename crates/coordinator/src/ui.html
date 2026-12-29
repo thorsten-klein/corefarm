@@ -231,11 +231,6 @@
       <div role="tabpanel" id="add-panel">
         <p id="add-get"><span id="add-get-text"></span> <a id="add-link" href="/" target="_blank" rel="noopener">archive</a></p>
         <p id="add-why"></p>
-        <p id="add-roles">
-          <label class="role"><input type="checkbox" id="add-as-helper"> Helper: runs jobs for other machines</label>
-          <label class="role"><input type="checkbox" id="add-as-initiator"> Initiator: its own builds use the farm</label>
-          <span class="muted">The setup prepares both. You can switch them later here in the web UI.</span>
-        </p>
         <p id="add-code-label"></p>
         <div class="copy"><pre id="add-code"></pre><button data-copy="add-code">Copy</button></div>
         <p class="muted" id="add-code-note"></p>
@@ -939,7 +934,6 @@ const SYSTEMS = [
 ];
 let hasLogin = false;
 let addGuide = null; // answer of /api/join-code
-let addAs = { helper: true, initiator: true }; // the roles of the new machine that are on at first
 let addKnown = new Set(); // roles online when the dialog was opened
 
 /** Where new machines reach this web UI; null if only this machine does. */
@@ -1004,24 +998,17 @@ function renderAddStatus() {
 
 /** `role`: only this one, for the existing machine `name`. */
 async function openAddDialog(role = "", name = "", system = 0) {
-  addAs = { helper: true, initiator: true };
   addKnown = new Set(onlineRoles());
   addGuide = null;
   $("add-body").hidden = true;
   $("add-title").textContent = role ? `${name} as ${role}` : "Add a machine";
   $("add-why").textContent = role
     ? `This role is not set up on ${name} yet. Run the command once on that machine. Its other settings stay.`
-    : "Run one command on the new machine. It gets the programs and the certificate from this coordinator.";
-  $("add-roles").dataset.wanted = String(!role);
+    : "Run one command on the new machine. It becomes a helper and an initiator. You can switch both roles here at any time.";
   $("add-dialog").showModal();
-  await loadJoinCode(system);
-}
-
-/** Gets a new code, which has the chosen roles in it. */
-async function loadJoinCode(system) {
   $("add-error").hidden = true;
   try {
-    addGuide = await post("/api/join-code", addAs);
+    addGuide = await post("/api/join-code", {});
   } catch (e) {
     $("add-error").textContent = e.message;
     $("add-error").hidden = false;
@@ -1042,9 +1029,6 @@ async function loadJoinCode(system) {
   const byAdmin = g.code && !g.initiator;
   $("add-admin").hidden = !byAdmin;
   $("add-step").textContent = byAdmin ? "2. Put that code in and r" : "R";
-  $("add-roles").hidden = !g.initiator || $("add-roles").dataset.wanted !== "true";
-  $("add-as-helper").checked = addAs.helper;
-  $("add-as-initiator").checked = addAs.initiator;
   $("add-helper-part").hidden = !byAdmin;
   selectSystem(system);
   renderAddStatus();
@@ -1379,10 +1363,6 @@ setUpTabs("fix", FIXES, selectFix);
 setUpDialog("machine");
 setUpDialog("build");
 $("add").addEventListener("click", () => openAddDialog());
-$("add-roles").addEventListener("change", () => {
-  addAs = { helper: $("add-as-helper").checked, initiator: $("add-as-initiator").checked };
-  loadJoinCode([...$("add-tabs").children].findIndex((tab) => tab.getAttribute("aria-selected") === "true"));
-});
 $("password-form").addEventListener("submit", async (e) => {
   e.preventDefault();
   const f = e.target.elements, msg = $("password-msg");

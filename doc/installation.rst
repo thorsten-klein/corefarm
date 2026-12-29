@@ -208,9 +208,8 @@ checks it, and joins:
 Run it as your own user, without ``sudo``; it asks for the password itself.
 
 * The machine is set up as **helper** (it runs build jobs) and as **initiator**
-  (it sends its builds to the farm). Uncheck a role in the dialog, and it is
-  switched off at first. Later you switch both in the web UI, without a command
-  on the machine; see :ref:`machine-dialog`.
+  (it sends its builds to the farm). You can switch both roles in the web UI,
+  without a command on the machine; see :ref:`machine-dialog`.
 * If you have a ``~/.config/corefarm/config.toml`` already, it is kept.
 * To install only one role, put ``helper`` or ``initiator`` before the code.
 * The command already has a code. It is for one machine. Open the dialog again

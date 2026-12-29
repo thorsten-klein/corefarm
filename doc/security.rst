@@ -169,8 +169,8 @@ How it is protected:
 * It uses the normal port (7690). All other connections still need a
   certificate.
 
-* The new machine tells the coordinator its name. A code can only switch off a
-  role of a machine that the coordinator doesn't know yet.
+* The new machine tells the coordinator its name. This only adds it to the
+  list. It can't change the settings of a machine.
 
 A code is a secret like a password: whoever has it can join the farm. Every
 join is in the coordinator's log and in the audit log. To take back a code

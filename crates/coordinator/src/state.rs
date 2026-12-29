@@ -725,24 +725,13 @@ impl State {
             || self.persisted.joined_initiators.contains(name)
     }
 
-    /// A machine joined with a code. `off`: the role is switched off at first.
-    /// A known one keeps its settings.
-    pub fn joined(&mut self, kind: Kind, name: &str, off: bool) {
-        match kind {
-            Kind::Helper => {
-                if off && !self.has_helper(name) {
-                    self.set_helper_settings(name, HelperSettings { enabled: false, ..HelperSettings::default() });
-                }
-                self.persisted.joined_helpers.insert(name.to_owned());
-            }
-            Kind::Initiator => {
-                if off && !self.has_initiator(name) {
-                    let settings = InitiatorSettings { enabled: false, ..InitiatorSettings::default() };
-                    self.set_initiator_settings(name, settings);
-                }
-                self.persisted.joined_initiators.insert(name.to_owned());
-            }
-        }
+    /// A machine joined with a code. A known one keeps its settings.
+    pub fn joined(&mut self, kind: Kind, name: &str) {
+        let names = match kind {
+            Kind::Helper => &mut self.persisted.joined_helpers,
+            Kind::Initiator => &mut self.persisted.joined_initiators,
+        };
+        names.insert(name.to_owned());
     }
 
     /// Forgets an offline helper or initiator and its settings. If it connects
@@ -1521,17 +1510,17 @@ mod tests {
     #[test]
     fn joined_machines_are_remembered_until_removed() {
         let mut s = State::new(Persisted::default());
-        s.joined(Kind::Helper, "box", true);
-        s.joined(Kind::Initiator, "me@box", false);
+        s.joined(Kind::Helper, "box");
+        s.joined(Kind::Initiator, "me@box");
         // After a restart, before they connect.
         let mut s = State::new(std::mem::take(&mut s.persisted));
-        assert!(!s.snapshot().helpers[0].settings.enabled);
+        assert!(s.snapshot().helpers[0].settings.enabled);
         assert!(s.snapshot().initiators[0].settings.enabled);
 
         // Joining again doesn't change a known one.
-        s.set_helper_settings("box", HelperSettings::default());
-        s.joined(Kind::Helper, "box", true);
-        assert!(s.helper_settings("box").enabled);
+        s.set_helper_settings("box", HelperSettings { enabled: false, ..HelperSettings::default() });
+        s.joined(Kind::Helper, "box");
+        assert!(!s.helper_settings("box").enabled);
 
         let conn = s.helper_connected("box", "x:1".into(), info(), None);
         assert!(!s.forget(Kind::Helper, "box"), "it is online");

@@ -299,22 +299,20 @@ def test_join_codes(farm, bin_dir, tmp_path):
         certs("join", answer["code"], "--role", "initiator", "--out", tmp_path / "ui-initiator")
         assert c.addr in (tmp_path / "ui-initiator" / "config.toml").read_text()
         certs("join", answer["code"], "--role", "initiator", "--out", tmp_path / "x", ok=False)
-        # A new machine is set up for both roles, but only starts with the chosen ones.
-        answer = c.api("/api/join-code", {"helper": False})[1]
+        # A new machine is in the list as soon as it joined.
+        answer = c.api("/api/join-code", {})[1]
         new = dict(os.environ, HOSTNAME="new-box", USER="eve")
         subprocess.run([corefarm, "certs", "join", answer["code"], "--role", "initiator", "--out", tmp_path / "new"],
                        env=new, check=True)
         wait_for(lambda: "eve@new-box" in [i["name"] for i in c.state()["initiators"]], "the new initiator")
-        assert all(i["settings"]["enabled"] for i in c.state()["initiators"])
-        answer = c.api("/api/join-code", {"initiator": False})[1]
-        subprocess.run([corefarm, "certs", "join", answer["code"], "--role", "initiator", "--out", tmp_path / "off"],
-                       env=dict(new, HOSTNAME="off-box"), check=True)
-        wait_for(lambda: [i["name"] for i in c.state()["initiators"] if not i["settings"]["enabled"]]
-                 == ["eve@off-box"], "the initiator that is off")
-        assert c.api("/api/initiators/eve@off-box", {"enabled": True})[0] == 200
-        assert c.api("/api/initiators/eve@off-box/forget", {})[0] == 200
-        assert "eve@off-box" not in [i["name"] for i in c.state()["initiators"]]
-        assert c.api("/api/join-code", {"root": True})[0] == 400
+        # It can be switched off right away. Joining again doesn't change that.
+        assert c.api("/api/initiators/eve@new-box", {"enabled": False})[0] == 200
+        answer = c.api("/api/join-code", {})[1]
+        subprocess.run([corefarm, "certs", "join", answer["code"], "--role", "initiator", "--out", tmp_path / "again"],
+                       env=new, check=True)
+        assert [i["name"] for i in c.state()["initiators"] if not i["settings"]["enabled"]] == ["eve@new-box"]
+        assert c.api("/api/initiators/eve@new-box/forget", {})[0] == 200
+        assert "eve@new-box" not in [i["name"] for i in c.state()["initiators"]]
         assert c.api("/api/join-code", {}, headers={"Host": "evil.example"})[0] == 403
         assert c.api("/api/join-code", {}, header=False)[0] == 403
         where = ["--ca", ca, "--coordinator", c.addr, "--join-dir", tmp_path / "coord" / "join"]

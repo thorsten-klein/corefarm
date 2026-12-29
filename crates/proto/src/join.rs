@@ -183,13 +183,6 @@ struct Invite {
     files: Files,
 }
 
-/// After the [`Invite`] in its file, so older files can be read, too.
-#[derive(Serialize, Deserialize, Default)]
-struct Extra {
-    /// Roles that are set up, but switched off at first.
-    off: Vec<u8>,
-}
-
 /// A machine that got its certificate.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Joined {
@@ -198,8 +191,6 @@ pub struct Joined {
     pub role: Role,
     /// Its name in the coordinator; `None` with an older version.
     pub name: Option<String>,
-    /// The role is switched off at first.
-    pub off: bool,
 }
 
 fn now() -> u64 {
@@ -213,15 +204,13 @@ fn invite_path(dir: &Path, secret: &Secret) -> PathBuf {
 /// Creates an invite in `dir` and returns its code. `issued` is the directory
 /// with a developer's certificate and config; without it, the invite is for
 /// helpers and works until it expires. A developer's works once; with `helper`,
-/// the machine can become a helper before that. Roles in `off` are set up, but
-/// switched off at first.
+/// the machine can become a helper before that.
 pub fn invite(
     dir: &Path,
     coordinator: &str,
     ca: &Path,
     issued: Option<(&str, &Path)>,
     helper: bool,
-    off: &[Role],
     valid: Duration,
 ) -> Result<Code> {
     use rustls::pki_types::pem::PemObject;
@@ -240,10 +229,7 @@ pub fn invite(
     let invite = Invite { helper: helper || issued.is_none(), name, expires: now() + valid.as_secs(), files };
     fs::create_dir_all(dir).with_context(|| format!("create {}", dir.display()))?;
     let path = invite_path(dir, &secret);
-    let extra = Extra { off: off.iter().map(|r| request_kind(*r)).collect() };
-    let mut content = bincode::serialize(&invite)?;
-    content.extend(bincode::serialize(&extra)?);
-    pki::write_file(&path, &content, true)?;
+    pki::write_file(&path, &bincode::serialize(&invite)?, true)?;
     pki::give_to_owner_of(dir, &path)?;
     Ok(code)
 }
@@ -264,18 +250,15 @@ fn read_files(role: Role, path: impl Fn(&str) -> PathBuf) -> Result<Files> {
 fn purge(dir: &Path) {
     for entry in fs::read_dir(dir).into_iter().flatten().flatten() {
         let path = entry.path();
-        let expired = |p: &Path| load(p).is_ok_and(|(i, _)| i.expires <= now());
+        let expired = |p: &Path| load(p).is_ok_and(|i| i.expires <= now());
         if path.extension().is_some_and(|e| e == "invite" || e == "taken") && expired(&path) {
             let _ = fs::remove_file(&path);
         }
     }
 }
 
-fn load(path: &Path) -> Result<(Invite, Extra)> {
-    let content = fs::read(path)?;
-    let mut rest = content.as_slice();
-    let invite = bincode::deserialize_from(&mut rest)?;
-    Ok((invite, bincode::deserialize_from(rest).unwrap_or_default()))
+fn load(path: &Path) -> Result<Invite> {
+    Ok(bincode::deserialize(&fs::read(path)?)?)
 }
 
 /// A stored password hash (PBKDF2-HMAC-SHA256).
@@ -379,17 +362,16 @@ pub fn serve(conn: &mut ServerStream, dir: &Path, tls: &TlsFiles, passwords: Opt
         INITIATOR => Role::Initiator,
         PASSWORD => {
             let who = serve_password(conn, tls, passwords)?;
-            return Ok(Joined { who, role: Role::Helper, name: None, off: false });
+            return Ok(Joined { who, role: Role::Helper, name: None });
         }
         other => bail!("unknown join request {other}"),
     };
 
     purge(dir);
     let path = invite_path(dir, &secret);
-    let Ok((invite, extra)) = load(&path) else {
+    let Ok(invite) = load(&path) else {
         return refuse(conn, "this join code is unknown, used or expired; ask for a new one");
     };
-    let off = extra.off.contains(&request[16]);
     if role == Role::Helper {
         if !invite.helper {
             return refuse(conn, "this join code is for an initiator, not for a helper");
@@ -397,7 +379,7 @@ pub fn serve(conn: &mut ServerStream, dir: &Path, tls: &TlsFiles, passwords: Opt
         answer(conn, true, &bincode::serialize(&helper_files(tls)?)?)?;
         let whose = if invite.files.is_empty() { String::new() } else { format!(" (code of {})", invite.name) };
         let name = conn.read_exact(&mut [0u8; 1]).ok().and_then(|()| read_name(conn));
-        return Ok(Joined { who: format!("a new helper{whose}"), role, name, off });
+        return Ok(Joined { who: format!("a new helper{whose}"), role, name });
     }
     if invite.files.is_empty() {
         return refuse(conn, "this join code is for a helper, not for an initiator");
@@ -416,7 +398,7 @@ pub fn serve(conn: &mut ServerStream, dir: &Path, tls: &TlsFiles, passwords: Opt
         return Err(e);
     }
     fs::remove_file(&taken).with_context(|| format!("delete {}", taken.display()))?;
-    Ok(Joined { who: invite.name, role, name: read_name(conn), off })
+    Ok(Joined { who: invite.name, role, name: read_name(conn) })
 }
 
 fn answer<S: Write>(conn: &mut S, ok: bool, body: &[u8]) -> Result<()> {
@@ -654,16 +636,7 @@ mod tests {
                 (name, out)
             });
             let issued = issued.as_ref().map(|(n, p)| (*n, p.as_path()));
-            invite(
-                &self.dir.join(JOIN_DIR),
-                &self.addr,
-                &self.dir.join("ca/ca.pem"),
-                issued,
-                helper,
-                &[Role::Helper],
-                valid,
-            )
-            .unwrap()
+            invite(&self.dir.join(JOIN_DIR), &self.addr, &self.dir.join("ca/ca.pem"), issued, helper, valid).unwrap()
         }
 
         fn redeem(&self, code: &Code, role: Role, out: &str) -> Result<Vec<PathBuf>> {
@@ -726,13 +699,13 @@ mod tests {
         let code = farm.invite(Some("alice"), true, HOUR);
         farm.redeem(&code, Role::Helper, "h").unwrap();
         farm.redeem(&code, Role::Initiator, "i").unwrap();
-        // The coordinator learns their names, and which role is off.
+        // The coordinator learns their names.
         let next = || farm.joined.recv_timeout(Duration::from_secs(5)).unwrap();
         let (helper, initiator) = (next(), next());
         assert_eq!(helper.name, Some(crate::names::machine_name()));
-        assert_eq!((helper.role, helper.off), (Role::Helper, true));
+        assert_eq!(helper.role, Role::Helper);
         assert_eq!(initiator.name, Some(crate::names::initiator_name()));
-        assert_eq!((initiator.role, initiator.off, initiator.who.as_str()), (Role::Initiator, false, "alice"));
+        assert_eq!((initiator.role, initiator.who.as_str()), (Role::Initiator, "alice"));
         assert!(farm.redeem(&code, Role::Helper, "h2").is_err(), "used up");
     }
 
@@ -747,17 +720,6 @@ mod tests {
             assert!(format!("{e:#}").contains("wrong password"), "{e:#}");
         }
         assert!(!farm.dir.join("h2").exists());
-    }
-
-    #[test]
-    fn invites_of_older_versions_still_work() {
-        let dir = std::env::temp_dir().join(format!("corefarm-join-old-{}", std::process::id()));
-        fs::create_dir_all(&dir).unwrap();
-        let old = Invite { helper: true, name: "alice".into(), expires: 7, files: Files::new() };
-        fs::write(dir.join("a.invite"), bincode::serialize(&old).unwrap()).unwrap();
-        let (invite, extra) = load(&dir.join("a.invite")).unwrap();
-        assert_eq!((invite.name.as_str(), invite.expires, extra.off.len()), ("alice", 7, 0));
-        fs::remove_dir_all(&dir).unwrap();
     }
 
     /// Somebody in between passes everything on, but ends TLS on both sides.

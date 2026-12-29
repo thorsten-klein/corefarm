@@ -291,7 +291,7 @@ impl Coordinator {
                 corefarm_proto::pki::Role::Helper => state::Kind::Helper,
                 corefarm_proto::pki::Role::Initiator => state::Kind::Initiator,
             };
-            st.joined(kind, name, joined.off);
+            st.joined(kind, name);
             self.save(&st);
         }
         Ok(())

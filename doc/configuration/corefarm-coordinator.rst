@@ -652,9 +652,8 @@ path, helper, initiator or build) or ``405`` (wrong method).
    * - ``POST /api/settings``
      - Change the farm settings
    * - ``POST /api/join-code``
-     - Create a :ref:`join code <join-codes>` for a machine. With
-       ``{"helper": false}`` or ``{"initiator": false}``, this role is switched
-       off at first. Without a login, only over ``127.0.0.1``
+     - Create a :ref:`join code <join-codes>` for a machine. Without a
+       login, only over ``127.0.0.1``
    * - ``POST /api/helpers/{name}/forget``,
        ``POST /api/initiators/{name}/forget``
      - Remove an offline helper or initiator and its settings

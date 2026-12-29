@@ -4,7 +4,7 @@
 use std::sync::{Mutex, PoisonError, RwLock};
 use std::time::{Duration, Instant};
 
-use corefarm_proto::{join, pki};
+use corefarm_proto::join;
 use serde::Deserialize;
 
 use crate::Coordinator;
@@ -170,23 +170,7 @@ impl Coordinator {
     /// Creates a join code for the "Add a machine" dialog. The coordinator doesn't
     /// have the CA key. So all these initiators get the same certificate, which the
     /// setup made. Without it, the code is only for helpers.
-    /// The body says which roles are on at first. A machine is always set up for both.
     fn create_join_code(&self, req: &Request, who: &Identity) -> Response {
-        #[derive(Deserialize)]
-        #[serde(deny_unknown_fields)]
-        struct Roles {
-            #[serde(default = "yes")]
-            helper: bool,
-            #[serde(default = "yes")]
-            initiator: bool,
-        }
-        fn yes() -> bool {
-            true
-        }
-        let on: Roles = match parse(&req.body) {
-            Ok(r) => r,
-            Err(r) => return r,
-        };
         if !allowed_without_login(self, req) {
             return Response::error(
                 403,
@@ -208,10 +192,7 @@ impl Coordinator {
             let initiator = bundle.is_dir();
             let issued = initiator.then_some(("web UI", bundle.as_path()));
             answer["initiator"] = initiator.into();
-            let roles = [(pki::Role::Helper, on.helper), (pki::Role::Initiator, on.initiator)];
-            // A code for many helpers has no roles to choose.
-            let off: Vec<pki::Role> = roles.iter().filter(|(_, on)| initiator && !on).map(|(r, _)| *r).collect();
-            match join::invite(&dir, &self.address, &tls.files.ca, issued, true, &off, valid) {
+            match join::invite(&dir, &self.address, &tls.files.ca, issued, true, valid) {
                 Ok(code) => answer["code"] = code.to_string().into(),
                 Err(e) => return Response::error(500, format!("can't create a join code: {e:#}")),
             }
