@@ -266,7 +266,11 @@ Scheduling
 
 * **Local first.** ``--local-slots`` jobs run on your machine before any job
   goes to a helper. ``--local-slots 0`` sends everything to helpers.
-* **Then helpers** with free slots, preferring the one with the most free slots.
+* **Then helpers** with free slots. Helpers that can run the job in the sandbox
+  come first, then those with the same system (OS and architecture), then all
+  others. Among equal ones, the one with the most free slots wins. So a Linux
+  build uses Windows helpers only when no Linux helper has a free slot. To never
+  mix them, use :ref:`pools`.
   Helpers come from ``--helper`` options, from a
   :doc:`coordinator <configuration/corefarm-coordinator>`, or both.
 * **Wait** when all slots are busy. Make's ``-j`` should roughly match the sum
