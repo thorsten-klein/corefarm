@@ -142,7 +142,7 @@ fn status(control: &Control, info: &Info) -> Status {
     let verdict = control.check();
     Status {
         name: info.name.clone(),
-        version: env!("CARGO_PKG_VERSION").into(),
+        version: corefarm_proto::VERSION.into(),
         listen: info.listen.clone(),
         sandbox: info.sandbox,
         slots: control.slots.total() as u32,

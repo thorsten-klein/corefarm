@@ -218,38 +218,28 @@ Tiles
    reported, jobs run on helpers, cache hit rate and the estimated time saved
    over the history.
 
-Helpers
-   Every helper with its address, platform, sandbox support, status, busy
-   slots, load per CPU in percent (100 %: as much work as the CPUs can do),
-   free memory and jobs done.
+Machines
+   One card per machine: its roles, status, busy slots, CPU load of other
+   programs in percent (100 %: as much work as the CPUs can do), free memory,
+   own jobs, version and comment. An initiator belongs to the machine in its
+   name, ``user@machine``. Click a card for the
+   :ref:`machine dialog <machine-dialog>`.
+
+   **List** shows the machines as a table. Click a column title to sort. Type
+   below it to filter: text finds parts, ``>5`` and ``<5`` compare numbers.
+   Click a name for the machine dialog. The browser remembers the view.
 
    The coordinator also tries to connect to each helper's port. If it can't,
-   the helper shows **not reachable: fix**. Click it for the commands that open
-   the port on Linux, in WSL or on Windows. It is only a warning: the helper is
-   still offered, as initiators in another network may reach it. The check
-   can't see a firewall on the coordinator's own machine.
+   the machine shows **not reachable**. Its dialog has a button with the
+   commands that open the port on Linux, in WSL or on Windows. It is only a
+   warning: the helper is still offered, as initiators in another network may
+   reach it. The check can't see a firewall on the coordinator's own machine.
 
-   Three controls per helper:
-
-   * **Donated slots** overrides the helper's own ``--slots``. Leave it empty
-     to use the helper's own setting. The helper applies a new value within
-     seconds; running jobs above a lower limit finish normally.
-   * **Pool** moves the helper to another pool. Empty: the helper's own
-     ``--pool``.
-   * **Enabled** switches the helper off and on. A disabled helper finishes
-     its running jobs and takes no new ones.
-
-   **Comment** is free text, for example where the machine is. It is one line
-   with at most 200 characters. Everybody who can sign in sees it.
-
-Initiators
-   Connected and known initiators: local slots, demand (running on helpers
-   + waiting), current remote job limit, pool and priority (both can be
-   overridden here; empty means the initiator's own setting), totals from the
-   history (jobs, builds and time saved), and a **comment** as for helpers.
-
-Farm settings
-   Limits for the whole farm; see :ref:`farm-settings`.
+Settings
+   The button at the top right. *Farm*: limits for all machines, see
+   :ref:`farm-settings`. *Upgrade*: see :ref:`web-upgrade`. *Audit log*: who
+   changed what, and when; see :ref:`audit-log`. *Account*: change your
+   password and sign out.
 
 Builds
    Jobs of one initiator, grouped into builds: a job that starts more than
@@ -260,12 +250,11 @@ Builds
    helpers. Links to the CSV exports. Click a build to see its timeline.
 
 Build timeline
-   One lane per slot that ran a job of the selected build: the initiator's
+   A dialog. One lane per slot that ran a job of the selected build: the initiator's
    local slots first, then each helper's slots, then cache hits. Bars are
    colored by outcome (remote, local, cached, fallback, failed); hover over
    a bar for the job, where it ran, its duration and the fallback reason.
-   The newest build is selected at first, and a build that is still running
-   updates live.
+   A build that is still running updates live.
 
 Farm utilization
    Slots offered, jobs running on helpers and demand over the last day,
@@ -273,9 +262,6 @@ Farm utilization
 
 Top fallback reasons
    The most common reasons jobs fell back to local runs, over the history.
-
-Audit log
-   Who changed what, and when; see :ref:`audit-log`.
 
 Recent jobs
    The latest jobs of all initiators: where each ran, or why it fell back.
@@ -303,19 +289,64 @@ The status column tells why a helper isn't used:
    * - ``no slots``
      - Donated slots set to 0.
    * - ``busy (load X > Y)``
-     - Above the farm's *max load per CPU*.
+     - Above the helper's or the farm's *max CPU load*.
    * - ``low memory (X MB < Y MB)``
-     - Below the farm's *min free memory*.
+     - Below the helper's or the farm's *min free memory*.
    * - ``never seen since start``
      - Settings are stored for this name, but the helper hasn't connected
        since the coordinator started.
+
+.. _machine-dialog:
+
+Machine dialog
+--------------
+
+It shows charts of the last hour: farm jobs, CPU load, free memory, and the
+machine's own jobs on helpers and waiting. Move the mouse over a chart for the
+values. The charts start again when the coordinator restarts. Only Linux
+helpers report their memory.
+
+Admins can change these settings. An empty field means the value shown in gray:
+the machine's own setting or the farm's.
+
+.. list-table::
+   :header-rows: 1
+   :widths: 30 70
+
+   * - Setting
+     - Meaning
+   * - Comment
+     - Free text, for example where the machine is. One line with at most 200
+       characters. Everybody who can sign in sees it.
+   * - Helper
+     - Check box. Off: the machine finishes its running jobs and takes no new
+       ones.
+   * - Donated cores
+     - Instead of the helper's ``--slots``. It works within seconds. Running
+       jobs above a lower limit finish normally.
+   * - Max CPU load, min free memory
+     - Instead of the farm's limits.
+   * - Initiator
+     - Check box. Off: the machine gets no helpers from the coordinator and
+       runs its builds itself.
+   * - Max jobs on helpers
+     - Instead of the farm's limit.
+   * - Priority
+     - Instead of the initiator's ``--priority``; see :ref:`fair-share`.
+   * - Pool
+     - Instead of the ``--pool`` of the helper or initiator.
+
+The check boxes switch a role that the machine has. If a role is not set up
+there yet, the check box shows the command for it. The coordinator can't start
+programs on other machines.
 
 .. _farm-settings:
 
 Farm settings
 -------------
 
-All three are off (no limit) by default.
+All three are off (no limit) by default. They are in *Settings*, *Farm*. A
+machine can have its own values.
 
 .. list-table::
    :header-rows: 1
@@ -329,7 +360,7 @@ All three are off (no limit) by default.
      - Most jobs one ``corefarmd`` runs on helpers at once, counting static
        helpers too. An upper bound on top of the :ref:`fair share
        <fair-share>`. Local slots are not limited.
-   * - Max load per CPU on helpers
+   * - Max CPU load on helpers, in %
      - ``max_load``
      - Helpers whose one-minute load average per CPU, not counting their own
        corefarm jobs, is above this value aren't offered. For example 50 %
@@ -593,6 +624,9 @@ path, helper, initiator or build) or ``405`` (wrong method).
      - Everything the UI shows (see below)
    * - ``GET /api/builds/{id}``
      - One build and its jobs, for the timeline
+   * - ``GET /api/helpers/{name}/history``,
+       ``GET /api/initiators/{name}/history``
+     - The last hour of a machine, for its charts
    * - ``GET /api/stats``
      - Totals, per-initiator totals, utilization, top fallback reasons
    * - ``GET /api/builds.csv``
@@ -668,7 +702,8 @@ this:
      "accepting": true,
      "offered": true,
      "status": "available",
-     "settings": { "enabled": true, "slots": null, "pool": null, "comment": null },
+     "settings": { "enabled": true, "slots": null, "pool": null,
+                   "max_load": null, "min_free_mem_mb": null, "comment": null },
      "jobs_done": 1730,
      "pool": "default",
      "own_pool": "default",
@@ -713,6 +748,15 @@ is the helper a job ran on (or tried, for fallbacks), empty for the
 initiator; ``lane`` is the slot number on that machine (``null`` for cache
 hits). Jobs that have dropped out of the history aren't listed.
 
+``GET /api/helpers/{name}/history``
+~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~
+
+The last hour, one point every 10 seconds, oldest first. The same exists for
+``/api/initiators/{name}/history``. Points have ``t`` (seconds since the Unix
+epoch) and ``running``. Helpers also have ``slots``, ``load`` and
+``free_mem_mb``, initiators ``waiting``. There are no points while a machine is
+offline. The coordinator keeps them only in memory.
+
 ``GET /api/stats``
 ~~~~~~~~~~~~~~~~~~
 
@@ -740,18 +784,20 @@ them as formulas.
 ~~~~~~~~~~~~~~~~~~~~~~~~~~~~
 
 Changes one helper's settings. All keys are optional; keys you leave out
-keep their value. ``"slots": null`` and ``"pool": null`` remove the
-override, so the helper uses its own setting again. Unknown keys are
+keep their value. ``null`` removes an
+override, so the helper uses its own setting or the farm's again. The keys are
+``enabled``, ``slots``, ``pool``, ``max_load``, ``min_free_mem_mb`` and
+``comment``. Unknown keys are
 refused. The answer is the helper's new settings.
 
 .. code-block:: console
 
    $ curl -s -X POST -H 'X-Corefarm: 1' -d '{"enabled": false}' \
        http://127.0.0.1:7680/api/helpers/ws-bob
-   {"enabled":false,"slots":null,"pool":null,"comment":null}
+   {"enabled":false,"slots":null,"pool":null,"max_load":null,"min_free_mem_mb":null,"comment":null}
    $ curl -s -X POST -H 'X-Corefarm: 1' -d '{"enabled": true, "slots": 2, "pool": "release"}' \
        http://127.0.0.1:7680/api/helpers/ws-bob
-   {"enabled":true,"slots":2,"pool":"release"}
+   {"enabled":true,"slots":2,"pool":"release","max_load":null,"min_free_mem_mb":null,"comment":null}
 
 The name is the helper's registered name (URL-encode special characters).
 Helpers that are currently connected, or have stored settings, can be
@@ -760,14 +806,15 @@ changed.
 ``POST /api/initiators/{name}``
 ~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~
 
-Overrides an initiator's pool and priority (1 to 1000). ``null`` returns to
-the initiator's own setting.
+Changes one initiator's settings: ``enabled``, ``max_remote`` (its own limit
+instead of the farm's), ``pool``, ``priority`` (1 to 1000) and ``comment``.
+``null`` returns to the initiator's own setting or the farm's.
 
 .. code-block:: console
 
    $ curl -s -X POST -H 'X-Corefarm: 1' -d '{"priority": 3}' \
        http://127.0.0.1:7680/api/initiators/alice%40ws-alice
-   {"pool":null,"priority":3}
+   {"enabled":true,"max_remote":null,"pool":null,"priority":3,"comment":null}
 
 ``POST /api/settings``
 ~~~~~~~~~~~~~~~~~~~~~~

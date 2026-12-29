@@ -70,7 +70,7 @@ pub fn status(
     }
     let (coordinator, coordinator_error) = notes.coordinator.lock().unwrap().clone();
     DaemonStatus {
-        version: env!("CARGO_PKG_VERSION").to_owned(),
+        version: corefarm_proto::VERSION.to_owned(),
         pid: std::process::id(),
         config: facts.config.as_ref().map(|p| p.display().to_string()),
         endpoint: facts.endpoint.clone(),

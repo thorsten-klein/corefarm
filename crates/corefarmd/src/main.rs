@@ -188,7 +188,7 @@ fn parse_args(args: Vec<String>) -> Result<Config> {
                 exit(0);
             }
             "-V" | "--version" => {
-                println!("corefarmd {}", env!("CARGO_PKG_VERSION"));
+                println!("corefarmd {}", corefarm_proto::VERSION);
                 exit(0);
             }
             other => bail!("unknown argument: {other}\n{USAGE}"),

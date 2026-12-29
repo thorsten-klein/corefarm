@@ -151,9 +151,15 @@ How it is protected:
   coordinator.
 * The coordinator stores only a hash of the secret. An unused developer code
   keeps that developer's private key there until the code is used or expires.
-* The coordinator never needs ``ca.key``. Only an administrator can create
-  developer codes.
-* *Add a machine* in the web UI creates helper codes. With a login, this needs the
+* The coordinator never needs ``ca.key``. Only an administrator of its machine can
+  create codes with a certificate of their own (``--name``).
+* *Add a machine* in the web UI creates codes for one machine, as helper and
+  initiator. All these initiators share one certificate, ``web-ui``. The setup
+  script puts it into the ``initiator`` directory of the coordinator's TLS
+  directory. Without this directory, the web UI only creates helper codes. To
+  replace the certificate, revoke it, delete the directory and run the setup
+  script again.
+* With a login, *Add a machine* needs the
   ``admin`` role. Without a login, it only works over ``127.0.0.1``. Then every
   user of the coordinator's machine can do it. Use
   :option:`--users <corefarm-coordinator --users>` if you don't trust them all.
@@ -174,7 +180,7 @@ Joining with the password
 
 If the web UI has a login, an admin's password is enough to add a helper. Give
 the setup script ``HOST:7690`` instead of a code, and then the password. For a
-developer machine you still need a join code.
+initiator you still need a join code.
 
 * The password is never sent. The new machine only proves that it knows it.
   The coordinator proves the same, so nobody can pose as the coordinator.

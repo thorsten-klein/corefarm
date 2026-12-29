@@ -83,13 +83,10 @@ impl UpdateOffer {
     }
 }
 
-/// The version this program reports: its package version, unless
+/// The version this program reports: [`crate::VERSION`], unless
 /// [`VERSION_OVERRIDE_ENV`] is set (tests).
 pub fn agent_version() -> String {
-    std::env::var(VERSION_OVERRIDE_ENV)
-        .ok()
-        .filter(|v| !v.is_empty())
-        .unwrap_or_else(|| env!("CARGO_PKG_VERSION").to_owned())
+    std::env::var(VERSION_OVERRIDE_ENV).ok().filter(|v| !v.is_empty()).unwrap_or_else(|| crate::VERSION.to_owned())
 }
 
 /// Target triple of this build, in the spelling release archives use.

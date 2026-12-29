@@ -9,6 +9,38 @@ the machine you download the release on: the coordinator hosts the files.
 
 To upgrade one machine by hand, use :ref:`corefarm upgrade <upgrade>`.
 
+.. _web-upgrade:
+
+Upgrade in the web UI
+---------------------
+
+Open *Settings*, *Upgrade* in the coordinator's web UI. Paste a link to
+``corefarm-<version>-all-systems.tar.gz``, or choose the file. Builds of GitHub
+Actions need a login, so download them first and choose the file.
+
+* The coordinator restarts with this version, newer or older. Its running
+  jobs are not affected: they don't go through the coordinator.
+* Helpers with a lower version install it on their own, when they have no jobs.
+* *Add a machine* offers this version to new machines.
+
+The web UI has no root rights. So the program in the installation directory stays
+as it is. The new one is in ``upgrade`` next to the state file, and the installed
+one starts it. If it doesn't start, the next start uses the installed version
+again. ``corefarm upgrade`` with another version also ends this.
+
+You need the ``admin`` role. Without a login, it only works over ``127.0.0.1``.
+An admin can this way run any program on the coordinator and on all helpers that
+update themselves, as the user of the service. To forbid it, set this and restart
+the coordinator:
+
+.. code-block:: toml
+
+   [coordinator]
+   web_upgrade = false
+
+A coordinator on Windows can't restart this way. It still gives the package to
+helpers. Upgrade the coordinator itself with ``corefarm upgrade``.
+
 How it works
 ------------
 
@@ -154,8 +186,8 @@ keeps running what it has.
 Web API
 -------
 
-The web UI shows the newest offered version in its header, and the version
-of every helper and initiator next to it, with a marker while an update is
+The web UI shows its own version and the newest offered one in its header, and the
+version of every helper and initiator next to it, with a marker while an update is
 pending. The same is in ``GET /api/state`` (``update``, and ``version``,
 ``target`` and ``update`` for each helper and initiator).
 

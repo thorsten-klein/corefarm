@@ -178,7 +178,8 @@ def test_login_and_roles(farm, users_file):
 
     admin = login(c, "ann", "adminpw")
     assert c.api("/api/settings", {"max_load": 1}, headers={"Cookie": admin})[0] == 200
-    assert c.api("/api/me", headers={"Cookie": admin})[1] == {"user": "ann", "role": "admin", "login": True}
+    assert c.api("/api/me", headers={"Cookie": admin})[1] == {
+        "user": "ann", "role": "admin", "login": True, "upgrade": True}
 
     bearer = {"Authorization": f"Bearer {token}"}
     assert c.api("/api/settings", {"max_load": 2}, header=False, headers=bearer)[0] == 200
@@ -288,6 +289,16 @@ def test_join_codes(farm, bin_dir, tmp_path):
         assert status == 200
         assert answer["code"].startswith(c.addr + "/")
         certs("join", answer["code"], "--role", "helper", "--out", tmp_path / "from-ui")
+        assert not answer["initiator"]
+        assert "for a helper" in certs("join", answer["code"], "--role", "initiator", "--out", tmp_path / "x", ok=False)
+        # With the certificate from the setup, they are also for one initiator.
+        certs("bundle", "--ca", ca, "--name", "web-ui", "--coordinator", c.addr, "-o", ca / "initiator")
+        answer = c.api("/api/join-code", {})[1]
+        assert answer["initiator"]
+        certs("join", answer["code"], "--role", "helper", "--out", tmp_path / "ui-helper")
+        certs("join", answer["code"], "--role", "initiator", "--out", tmp_path / "ui-initiator")
+        assert c.addr in (tmp_path / "ui-initiator" / "config.toml").read_text()
+        certs("join", answer["code"], "--role", "initiator", "--out", tmp_path / "x", ok=False)
         assert c.api("/api/join-code", {}, headers={"Host": "evil.example"})[0] == 403
         assert c.api("/api/join-code", {}, header=False)[0] == 403
         where = ["--ca", ca, "--coordinator", c.addr, "--join-dir", tmp_path / "coord" / "join"]
@@ -333,3 +344,37 @@ def test_helpers_that_cannot_be_reached_get_a_warning(farm):
     assert f"helper blocked is not reachable at {blocked}" in c.text()
     # A check is only a connection that is closed again; helpers don't log it.
     assert "connection:" not in farm.helpers[0].text()
+
+
+def test_roles_limits_and_charts_of_a_machine(farm, project, reference_output, needs_make):
+    c = coord_with_helpers(farm)
+    farm.start(static_helpers=False, coordinator=c.addr)
+    wait_for(lambda: "(from coordinator)" in farm.daemon.text(), "daemon to learn helpers")
+    name = c.state()["initiators"][0]["name"]
+    path = f"/api/initiators/{name}"
+
+    def initiator():
+        return c.state()["initiators"][0]
+
+    # A limit of its own.
+    assert c.api(path, {"max_remote": 0})[0] == 400
+    assert c.api(path, {"max_remote": 1})[0] == 200
+    assert initiator()["max_remote"] == 1
+    assert c.api("/api/helpers/h0", {"max_load": -1})[0] == 400
+    assert c.api("/api/helpers/h0", {"min_free_mem_mb": 2**40})[0] == 200
+    if c.state()["helpers"][0]["free_mem_mb"] is not None:
+        assert c.state()["helpers"][0]["status"].startswith("low memory")
+        assert c.state()["helpers"][1]["status"] == "available"
+
+    # Not an initiator any more: it gets no helpers and builds alone.
+    assert c.api(path, {"enabled": False, "max_remote": None})[0] == 200
+    wait_for(lambda: f"{farm.helpers[1].addr}: no longer offered" in farm.daemon.text(), "daemon to lose its helpers")
+    farm.make(project)
+    assert app_output(project) == reference_output
+    assert not farm.daemon.lines("remote"), farm.logs()
+
+    # The charts get a point every 10 seconds.
+    samples = wait_for(lambda: c.api("/api/helpers/h1/history")[1], "the first point", timeout=20)
+    assert samples[0]["slots"] > 0 and samples[0]["load"] is not None
+    assert c.api(f"{path}/history")[1][0]["waiting"] is not None
+    assert c.api("/api/helpers/nobody/history") == (200, [])

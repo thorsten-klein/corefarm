@@ -14,6 +14,8 @@
 
 mod archive;
 
+pub use archive::parse_name;
+
 use std::collections::{BTreeMap, HashMap, HashSet};
 use std::fs;
 use std::io::Read;
@@ -127,6 +129,12 @@ impl Store {
             idx.scanned = Some(Instant::now());
         }
         idx
+    }
+
+    /// Looks for new files now.
+    pub fn rescan(&self) {
+        self.index.lock().unwrap().scanned = None;
+        self.refresh();
     }
 
     /// Picks up new files (housekeeping).

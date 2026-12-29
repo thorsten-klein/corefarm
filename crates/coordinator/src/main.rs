@@ -19,6 +19,7 @@ mod http;
 mod reach;
 mod state;
 mod update;
+mod upgrade;
 
 use std::io::BufRead;
 use std::net::{IpAddr, Ipv4Addr, SocketAddr, TcpListener, TcpStream, UdpSocket};
@@ -80,6 +81,7 @@ struct Config {
     scale: ScaleConfig,
     update_dir: Option<PathBuf>,
     update_pin: Option<String>,
+    web_upgrade: bool,
 }
 
 fn default_state_file() -> PathBuf {
@@ -119,6 +121,7 @@ fn parse_args(args: Vec<String>) -> Result<Config> {
         },
         update_dir: file.update_dir,
         update_pin: file.update_pin,
+        web_upgrade: file.web_upgrade.unwrap_or(true),
     };
     let mut it = args.into_iter();
     while let Some(a) = it.next() {
@@ -142,7 +145,7 @@ fn parse_args(args: Vec<String>) -> Result<Config> {
                 exit(0);
             }
             "-V" | "--version" => {
-                println!("corefarm-coordinator {}", env!("CARGO_PKG_VERSION"));
+                println!("corefarm-coordinator {}", corefarm_proto::update::agent_version());
                 exit(0);
             }
             other => bail!("unknown argument: {other}\n{USAGE}"),
@@ -169,6 +172,10 @@ pub struct Coordinator {
     autoscaler: Mutex<Autoscaler>,
     /// Builds offered for automatic updates.
     updates: update::Store,
+    /// Whether admins may upgrade in the web UI.
+    web_upgrade: bool,
+    /// Held during an upgrade.
+    upgrading: Mutex<()>,
 }
 
 struct Tls {
@@ -207,6 +214,8 @@ impl Coordinator {
             sessions: Sessions::default(),
             autoscaler: Mutex::new(Autoscaler::new(scale)),
             updates: update::Store::new(None, None),
+            web_upgrade: true,
+            upgrading: Mutex::default(),
         }
     }
 
@@ -372,7 +381,9 @@ impl Coordinator {
             thread::sleep(HOUSEKEEPING);
             round += 1;
             if round % 2 == 0 {
-                self.state.lock().unwrap().sample_utilization();
+                let mut st = self.state.lock().unwrap();
+                st.sample_utilization();
+                st.sample_machines();
             }
             self.autoscale();
             self.updates.refresh();
@@ -485,7 +496,7 @@ fn serve_forever(coord: &Arc<Coordinator>, listener: TcpListener, ui: TcpListene
             for s in ui.incoming().flatten() {
                 let coord = Arc::clone(&coord);
                 thread::spawn(move || {
-                    let _ = http::serve(s, |req| coord.handle_http(req));
+                    let _ = http::serve(s, |req| coord.max_body(req), |req| coord.handle_http(req));
                 });
             }
         });
@@ -530,12 +541,14 @@ fn run(args: Vec<String>) -> Result<()> {
         _ => {}
     }
     let cfg = parse_args(args.collect())?;
+    upgrade::resume(&cfg.state);
     let users = cfg.users.as_deref().map(Users::load).transpose()?;
     let persisted = state::load_persisted(&cfg.state)?;
     let state = State::with_history(persisted, &cfg.state, cfg.history_jobs);
     let mut coord = Coordinator::new(state, cfg.state.clone(), users, cfg.scale.clone());
     let update_dir = update::expand_home(&cfg.update_dir.clone().unwrap_or_else(|| update::default_dir(&cfg.state)));
     coord.updates = update::Store::new(Some(update_dir), cfg.update_pin.clone());
+    coord.web_upgrade = cfg.web_upgrade;
     if let Some(dir) = &cfg.tls {
         let files = corefarm_proto::tls::TlsFiles::in_dir(dir, "helper").with_revoked(cfg.revoked.clone());
         coord.tls = Some(Tls {
@@ -564,6 +577,7 @@ fn run(args: Vec<String>) -> Result<()> {
         eprintln!("[coordinator] builds for automatic updates: {}", dir.display());
     }
     warn_exposed(&coord, listen_addr, ui_addr);
+    upgrade::started(&cfg.state);
     serve_forever(&coord, listener, ui);
     Ok(())
 }

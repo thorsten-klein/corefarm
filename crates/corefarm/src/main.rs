@@ -82,7 +82,7 @@ fn main() {
             exit(if argv.is_empty() { 2 } else { 0 });
         }
         Some("--version") => {
-            println!("corefarm {}", env!("CARGO_PKG_VERSION"));
+            println!("corefarm {}", corefarm_proto::VERSION);
             exit(0);
         }
         Some("run") => exit(run::main(&argv[1..])),

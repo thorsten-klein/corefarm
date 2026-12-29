@@ -191,10 +191,12 @@ def main():
     expect(install("helper", code))
     check_farm()
     expect(install("initiator", "CODE"), code=1)
-    text = expect(install(expect(run(admin + [corefarm, "certs", "invite", "--name", "bob"], out)).strip()))
+    assert guide["initiator"], "no command on the coordinator's machine is needed"
+    text = expect(install(code))
     assert "is registered" in text, "it is a helper"
     (settings,) = re.findall(r"^wrote (.*config\.toml)$", text, re.MULTILINE)
     assert address in pathlib.Path(settings).read_text(), "and an initiator"
+    expect(run(redeem + [code, "--role", "initiator", "--out", "twice"], out), code=1)
 
     print("=== password")
     join_password = redeem + [address, "--password-file", "-", "--out"]
@@ -214,6 +216,12 @@ def main():
     expect(run(script + yes, out))
     check_farm(new_password)
     assert (data / "config.toml").read_text() == config
+
+    print("=== version")
+    version = (installed / "VERSION").read_text().strip().removeprefix("v")
+    for program in ("corefarm", "corefarmd", "corefarm-helper", "corefarm-coordinator"):
+        assert expect(run([str(installed / program), "--version"], out)).split() == [program, version]
+    assert api("/api/state", cookie=login(new_password))[0]["version"] == version
 
     print("=== corefarm upgrade")
     # The same package again, as another version.

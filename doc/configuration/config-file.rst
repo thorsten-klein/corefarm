@@ -451,6 +451,10 @@ Reference
      - string
      - Offer this version to all helpers and initiators, even when newer ones
        are in ``update_dir`` (roll back). See :ref:`pinning-updates`.
+   * - ``web_upgrade``
+     - boolean
+     - Admins may upgrade in the web UI. Default: true. See :ref:`Upgrade in the web
+       UI <web-upgrade>`.
 
 Examples
 --------
