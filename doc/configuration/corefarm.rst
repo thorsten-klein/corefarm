@@ -22,9 +22,9 @@ program.
 
 .. code-block:: console
 
-   $ corefarm gcc -O2 -c src/main.c -o build/main.o
-   $ make -j40 CC="corefarm gcc" CXX="corefarm g++"
-   $ cmake -DCMAKE_C_COMPILER_LAUNCHER=corefarm -DCMAKE_CXX_COMPILER_LAUNCHER=corefarm ..
+   $ /opt/corefarm/corefarm gcc -O2 -c src/main.c -o build/main.o
+   $ make -j40 CC="/opt/corefarm/corefarm gcc" CXX="/opt/corefarm/corefarm g++"
+   $ cmake -DCMAKE_C_COMPILER_LAUNCHER=/opt/corefarm/corefarm -DCMAKE_CXX_COMPILER_LAUNCHER=/opt/corefarm/corefarm ..
 
 What can be distributed:
 
@@ -118,11 +118,11 @@ Examples:
 
 .. code-block:: console
 
-   $ corefarm run -- make -j64
-   $ corefarm run -- ninja -C build -j64
-   $ corefarm run -- ./build.sh
-   $ corefarm run --intercept g++,clang++ -- make -j64        # only C++ compiles
-   $ corefarm run --exec protoc,flatc -- make -j64            # plus code generators
+   $ /opt/corefarm/corefarm run -- make -j64
+   $ /opt/corefarm/corefarm run -- ninja -C build -j64
+   $ /opt/corefarm/corefarm run -- ./build.sh
+   $ /opt/corefarm/corefarm run --intercept g++,clang++ -- make -j64        # only C++ compiles
+   $ /opt/corefarm/corefarm run --exec protoc,flatc -- make -j64            # plus code generators
 
 **Parallelism.** When ``corefarmd`` has helpers, ``run`` sets
 ``MAKEFLAGS=-jN`` and ``CMAKE_BUILD_PARALLEL_LEVEL=N`` for the build, ``N``
@@ -210,7 +210,7 @@ Shows (``stats``, the default) or empties (``clear``) the
 
 .. code-block:: console
 
-   $ corefarm cache stats
+   $ /opt/corefarm/corefarm cache stats
    directory: /home/me/.cache/corefarm/results
    enabled:   yes
    entries:   1834
@@ -220,7 +220,7 @@ Shows (``stats``, the default) or empties (``clear``) the
    shared:    https://cache.example.com:7710 (read-only)
    uploads:   0
    errors:    0 (shared cache unreachable or refused)
-   $ corefarm cache clear
+   $ /opt/corefarm/corefarm cache clear
    cleared /home/me/.cache/corefarm/results
 
 Both work while the cache is switched off, on the directory it would use.

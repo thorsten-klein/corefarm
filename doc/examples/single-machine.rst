@@ -7,10 +7,10 @@ goes through the helper.
 
 .. code-block:: console
 
-   $ corefarm-helper --listen 127.0.0.1:7700 --slots 4 &
+   $ /opt/corefarm/corefarm-helper --listen 127.0.0.1:7700 --slots 4 &
    [corefarm-helper] listening on 127.0.0.1:7700 (slots: 4, sandbox: yes, tls: no)
 
-   $ corefarmd --local-slots 0 --helper 127.0.0.1:7700=4 &
+   $ /opt/corefarm/corefarmd --local-slots 0 --helper 127.0.0.1:7700=4 &
    [corefarmd] helper 127.0.0.1:7700: linux/x86_64, sandbox: yes, slots: 4
    [corefarmd] listening on /run/user/1000/corefarm.sock (local slots: 0, ...)
 
@@ -23,7 +23,7 @@ Build a small project:
    #include <stdio.h>
    int main(void) { puts("hello from the farm"); return 0; }
    EOF
-   $ corefarm gcc -O2 -c src/hello.c -o hello.o
+   $ /opt/corefarm/corefarm gcc -O2 -c src/hello.c -o hello.o
    $ gcc hello.o -o hello && ./hello
    hello from the farm
 
@@ -46,7 +46,7 @@ Try compile mode
 
 .. code-block:: console
 
-   $ COREFARM_NO_EXEC=1 corefarm gcc -O2 -c src/hello.c -o hello.o
+   $ COREFARM_NO_EXEC=1 /opt/corefarm/corefarm gcc -O2 -c src/hello.c -o hello.o
 
 .. code-block:: text
 
@@ -60,7 +60,7 @@ Include a header from outside the project:
 .. code-block:: console
 
    $ mkdir -p ../elsewhere && echo '#define X 1' > ../elsewhere/x.h
-   $ COREFARM_VERBOSE=1 corefarm gcc -I../elsewhere -include x.h -c src/hello.c -o hello.o
+   $ COREFARM_VERBOSE=1 /opt/corefarm/corefarm gcc -I../elsewhere -include x.h -c src/hello.c -o hello.o
    corefarm: job used /home/me/elsewhere/x.h, which is not exported; add `exports = ["~/elsewhere"]` to [daemon] in /home/me/.config/corefarm/config.toml and restart corefarmd, or build with `corefarm run --export ~/elsewhere`; running locally
 
 Restart ``corefarmd`` with ``--export ../elsewhere`` and the job runs remotely

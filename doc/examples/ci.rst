@@ -84,6 +84,12 @@ Without a remote cache, the CI system's own cache can carry the local result
 cache from one run to the next: point :envvar:`COREFARM_CACHE_DIR` at a
 directory the CI system saves and restores (see the GitHub example).
 
+.. note::
+
+   The examples download corefarm from a GitHub release. There is :ref:`no release
+   yet <download>`, so ``v0.2.0`` is only an example. Until then, put the
+   ``corefarm`` and ``corefarmd`` programs into your CI image.
+
 GitHub Actions
 --------------
 

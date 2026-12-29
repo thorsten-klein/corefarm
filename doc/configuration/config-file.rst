@@ -66,7 +66,7 @@ keep its own settings in its repository:
 .. code-block:: console
 
    $ export COREFARM_CONFIGS=$PWD/corefarm.toml
-   $ corefarm run -- make -j64
+   $ /opt/corefarm/corefarm run -- make -j64
 
 * **Lists add up**, for example ``exports``, ``remote_tools``, ``helpers`` and
   ``project_markers``.

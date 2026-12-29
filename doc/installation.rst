@@ -20,13 +20,57 @@ no runtime dependencies.
 
 Installing all of them everywhere is simplest.
 
+**The easiest way:** run the :ref:`setup script <setup-script>` on the coordinator's
+machine. For all other machines, copy the command from its web UI (*Add a
+machine*). :doc:`getting-started` shows the steps.
+
+.. _program-path:
+
+Where the programs are
+----------------------
+
+.. list-table::
+   :header-rows: 1
+
+   * - Installed with
+     - Programs
+   * - setup script or *Add a machine*, Linux
+     - ``/opt/corefarm/corefarm``
+   * - setup script or *Add a machine*, Windows
+     - ``C:\Program Files\corefarm\corefarm.exe``; only an initiator:
+       ``%LOCALAPPDATA%\Programs\corefarm\corefarm.exe``. Both are on the ``PATH``
+   * - ``.deb`` or ``.rpm`` package
+     - ``/usr/bin/corefarm``
+
+The setup on Linux does not change your ``PATH``. So the commands in this
+documentation use the full path ``/opt/corefarm/corefarm``. If your programs are
+somewhere else, use that path. In the text, the program is just called
+``corefarm``.
+
+.. _download:
+
+Download
+--------
+
+Releases are on the `releases page
+<https://github.com/thorsten-klein/corefarm/releases>`_.
+
+.. note::
+
+   There is **no release yet**. Until then, take the newest build of the
+   ``develop`` branch: open the `Build workflow
+   <https://github.com/thorsten-klein/corefarm/actions/workflows/build.yml?query=branch%3Adevelop>`_,
+   click the newest green run and download
+   ``corefarm-<version>-all-systems.tar.gz`` under *Artifacts*. This needs a GitHub
+   login. All commands on this page that download from a GitHub release only work
+   after the first release.
+
 .. _prebuilt-binaries:
 
 Prebuilt binaries
 -----------------
 
-Every `release <https://github.com/thorsten-klein/corefarm/releases>`_
-contains:
+Every release contains:
 
 .. list-table::
    :header-rows: 1
@@ -93,6 +137,10 @@ and ``/var/lib/corefarm`` (helper cache, coordinator settings) are kept.
 Install script (any Linux)
 ^^^^^^^^^^^^^^^^^^^^^^^^^^
 
+This needs a release, see :ref:`download`. To add a machine to a farm, use the
+command from the :ref:`web UI <setup-script>` instead. It is a different script:
+it comes from your coordinator.
+
 ``install.sh`` downloads the archive for this machine's architecture,
 checks it against the release's ``SHA256SUMS`` and installs the binaries:
 
@@ -123,6 +171,8 @@ To read the script before running it, download it first. To install from a
 mirror, set ``COREFARM_BASE_URL`` (files at ``URL/TAG/...``) and pass
 ``--version``.
 
+.. _archives:
+
 Archives
 ^^^^^^^^
 
@@ -142,7 +192,7 @@ example config file (``config.toml.example``).
 Setup script (Linux, Windows)
 ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
 
-Download ``corefarm-<version>-all-systems.tar.gz``. It has the packages for all systems
+Download ``corefarm-<version>-all-systems.tar.gz`` (:ref:`where <download>`). It has the packages for all systems
 and this documentation.
 Unpack it anywhere (Windows: ``tar xf corefarm-<version>-all-systems.tar.gz``) and run the
 setup script in it:
@@ -205,7 +255,12 @@ checks it, and joins:
 
    irm http://HOST:7680/install.ps1 | iex; corefarm-join CODE
 
+``HOST`` is the coordinator's machine, and ``CODE`` is the join code. The dialog
+puts both into the command. Other machines can only reach the web UI if you set
+a password for it.
+
 Run it as your own user, without ``sudo``; it asks for the password itself.
+
 
 * The machine is set up as **helper** (it runs build jobs) and as **initiator**
   (it sends its builds to the farm). You can switch both roles in the web UI,

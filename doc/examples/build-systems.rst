@@ -13,8 +13,8 @@ make
 
 .. code-block:: console
 
-   $ corefarm run -- make -j64
-   $ make -j64 CC="corefarm gcc" CXX="corefarm g++"
+   $ /opt/corefarm/corefarm run -- make -j64
+   $ make -j64 CC="/opt/corefarm/corefarm gcc" CXX="/opt/corefarm/corefarm g++"
 
 Recursive makes inherit both ``-j`` and the interception.
 
@@ -24,7 +24,7 @@ CMake with Ninja
 .. code-block:: console
 
    $ cmake -S . -B build -G Ninja
-   $ corefarm run -- ninja -C build -j64
+   $ /opt/corefarm/corefarm run -- ninja -C build -j64
 
 Or with the launcher variables, which CMake puts in front of every compile:
 
@@ -43,7 +43,7 @@ CMake with Makefiles
 
 .. code-block:: console
 
-   $ cmake -S . -B build -DCMAKE_C_COMPILER_LAUNCHER=corefarm -DCMAKE_CXX_COMPILER_LAUNCHER=corefarm
+   $ cmake -S . -B build -DCMAKE_C_COMPILER_LAUNCHER=/opt/corefarm/corefarm -DCMAKE_CXX_COMPILER_LAUNCHER=/opt/corefarm/corefarm
    $ cmake --build build -j 64
 
 Meson
@@ -52,13 +52,13 @@ Meson
 .. code-block:: console
 
    $ meson setup build
-   $ corefarm run -- meson compile -C build -j 64
+   $ /opt/corefarm/corefarm run -- meson compile -C build -j 64
 
 Or, explicitly:
 
 .. code-block:: console
 
-   $ CC="corefarm gcc" CXX="corefarm g++" meson setup build
+   $ CC="/opt/corefarm/corefarm gcc" CXX="/opt/corefarm/corefarm g++" meson setup build
    $ meson compile -C build -j 64
 
 Autotools
@@ -66,7 +66,7 @@ Autotools
 
 .. code-block:: console
 
-   $ ./configure CC="corefarm gcc" CXX="corefarm g++"
+   $ ./configure CC="/opt/corefarm/corefarm gcc" CXX="/opt/corefarm/corefarm g++"
    $ make -j64
 
 With interception, run ``configure`` normally; its test compiles are tiny and
@@ -75,7 +75,7 @@ mostly not ``-c`` jobs anyway:
 .. code-block:: console
 
    $ ./configure
-   $ corefarm run -- make -j64
+   $ /opt/corefarm/corefarm run -- make -j64
 
 The Linux kernel
 ----------------
@@ -83,7 +83,7 @@ The Linux kernel
 .. code-block:: console
 
    $ make defconfig
-   $ corefarm run -- make -j64
+   $ /opt/corefarm/corefarm run -- make -j64
 
 Kernel builds use many host tools and generated headers inside the source
 tree. Those are part of the project, so sandboxed compiles see them.
@@ -95,7 +95,7 @@ The ``cc`` crate calls the C compiler named in ``CC``:
 
 .. code-block:: console
 
-   $ CC="corefarm cc" CXX="corefarm c++" cargo build --release
+   $ CC="/opt/corefarm/corefarm cc" CXX="/opt/corefarm/corefarm c++" cargo build --release
 
 Bazel, Buck and other hermetic build tools
 ------------------------------------------
@@ -112,6 +112,6 @@ Put ccache in front, so cache hits never leave your machine:
 
 .. code-block:: console
 
-   $ CCACHE_PREFIX=corefarm make -j64 CC="ccache gcc" CXX="ccache g++"
+   $ CCACHE_PREFIX=/opt/corefarm/corefarm make -j64 CC="ccache gcc" CXX="ccache g++"
 
 ``CCACHE_PREFIX`` makes ccache call ``corefarm gcc ...`` on cache misses.

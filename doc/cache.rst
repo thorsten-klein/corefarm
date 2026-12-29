@@ -20,8 +20,8 @@ Set :envvar:`COREFARM_CACHE` for your builds:
 
 .. code-block:: console
 
-   $ COREFARM_CACHE=1 corefarm run -- make -j64
-   $ COREFARM_CACHE=1 make -j64 CC="corefarm gcc" CXX="corefarm g++"
+   $ COREFARM_CACHE=1 /opt/corefarm/corefarm run -- make -j64
+   $ COREFARM_CACHE=1 make -j64 CC="/opt/corefarm/corefarm gcc" CXX="/opt/corefarm/corefarm g++"
 
 or switch it on for good in the :doc:`configuration file <configuration/config-file>`:
 
@@ -146,7 +146,7 @@ object, or embed the output path or command line):
 
 .. code-block:: console
 
-   $ corefarm cache stats
+   $ /opt/corefarm/corefarm cache stats
    directory: /home/me/.cache/corefarm/results
    enabled:   yes
    entries:   1834
@@ -156,7 +156,7 @@ object, or embed the output path or command line):
    shared:    https://cache.example.com:7710 (read-only)
    uploads:   0
    errors:    0 (shared cache unreachable or refused)
-   $ corefarm cache clear
+   $ /opt/corefarm/corefarm cache clear
    cleared /home/me/.cache/corefarm/results
 
 ``stats`` is the default. Both commands also work while the cache is
@@ -196,7 +196,7 @@ Running the server
 
    $ openssl rand -hex 32 > /etc/corefarm/cache-read.tokens
    $ openssl rand -hex 32 > /etc/corefarm/cache-write.tokens
-   $ corefarm cache serve --listen 0.0.0.0:7710 --dir /var/lib/corefarm/cache \
+   $ /opt/corefarm/corefarm cache serve --listen 0.0.0.0:7710 --dir /var/lib/corefarm/cache \
          --max-size 51200 \
          --read-token-file /etc/corefarm/cache-read.tokens \
          --write-token-file /etc/corefarm/cache-write.tokens \
@@ -251,7 +251,7 @@ and a CI job's environment:
    $ export COREFARM_CACHE_REMOTE=https://cache.example.com:7710
    $ export COREFARM_CACHE_TOKEN="$CACHE_WRITE_TOKEN"     # from the CI secret store
    $ export COREFARM_CACHE_REMOTE_CA=/etc/corefarm/tls/ca.pem
-   $ corefarm run -- make -j64
+   $ /opt/corefarm/corefarm run -- make -j64
 
 ``remote_read_only`` makes the client skip uploads altogether. Without it, a
 client with a read token still tries to upload, and the server refuses with

@@ -252,7 +252,7 @@ network access:
 
 .. code-block:: console
 
-   $ corefarm-helper status
+   $ /opt/corefarm/corefarm-helper status
    helper:      ws-bob (corefarm 0.1.0), listening on 0.0.0.0:7700, sandbox: yes
    state:       accepting jobs
    slots:       2 of 8 busy
@@ -260,12 +260,12 @@ network access:
          12s  10.0.0.5:50412          exec cc src/parser.c
           3s  10.0.0.7:41210          compile src/lexer.c
 
-   $ corefarm-helper pause --for 2h
+   $ /opt/corefarm/corefarm-helper pause --for 2h
    paused for 2h00m
    ...
    state:       paused: local pause (2h00m left)
 
-   $ corefarm-helper resume
+   $ /opt/corefarm/corefarm-helper resume
    resumed
 
 ``pause`` without ``--for`` lasts until ``resume`` or until the helper
