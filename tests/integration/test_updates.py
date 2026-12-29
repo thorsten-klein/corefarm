@@ -201,6 +201,46 @@ def test_coordinator_upgrade_in_web_ui(bin_dir, tmp_path):
         c.stop()
 
 
+def test_note_about_a_new_release(bin_dir, tmp_path, monkeypatch):
+    """The coordinator finds a release on GitHub, and upgrades to it from there."""
+    site = tmp_path / "site"
+    site.mkdir()
+    real = binary(bin_dir, "corefarm-coordinator")
+    script = f'#!/bin/sh\nCOREFARM_VERSION_OVERRIDE={NEW_VERSION} exec "{real}" "$@"\n'
+    package = all_systems_package(site / f"corefarm-{NEW_VERSION}-all-systems.tar.gz", NEW_VERSION, script)
+    handler = functools.partial(http.server.SimpleHTTPRequestHandler, directory=site)
+    with http.server.ThreadingHTTPServer(("127.0.0.1", 0), handler) as web:
+        threading.Thread(target=web.serve_forever, daemon=True).start()
+        url = f"http://127.0.0.1:{web.server_port}"
+        asset = {"name": package.name, "browser_download_url": f"{url}/{package.name}"}
+        (site / "latest").write_text(json.dumps(
+            {"tag_name": f"v{NEW_VERSION}", "html_url": f"{url}/notes", "assets": [asset]}))
+        monkeypatch.setenv("COREFARM_RELEASE_URL", f"{url}/latest")
+
+        (tmp_path / "off.toml").write_text("[coordinator]\nrelease_check = false\n")
+        off = Coordinator(bin_dir, tmp_path / "off", extra=["--config", str(tmp_path / "off.toml")])
+        ports = ["--listen", f"127.0.0.1:{free_port()}", "--ui", f"127.0.0.1:{free_port()}"]
+        c = Coordinator(bin_dir, tmp_path / "c", extra=ports)
+
+        def state():
+            try:
+                return c.state()
+            except OSError:
+                return {}  # it restarts
+
+        try:
+            release = wait_for(lambda: state().get("release"), "the release")
+            assert release == {"version": NEW_VERSION, "url": asset["browser_download_url"], "notes": f"{url}/notes"}
+            assert off.state()["release"] is None
+            assert c.api("/api/upgrade", {"url": release["url"]})[0] == 200
+            wait_for(lambda: state().get("version") == NEW_VERSION, "the new version")
+            assert state()["release"] is None, "nothing newer is left"
+        finally:
+            c.stop()
+            off.stop()
+            web.shutdown()
+
+
 def test_corefarm_upgrade_gets_the_package(farm, bin_dir, tmp_path):
     """Without a file, `corefarm upgrade` asks the coordinator, over TLS."""
     pki = tmp_path / "pki"

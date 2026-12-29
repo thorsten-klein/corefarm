@@ -456,6 +456,10 @@ Reference
      - boolean
      - Admins may upgrade in the web UI. Default: true. See :ref:`Upgrade in the web
        UI <web-upgrade>`.
+   * - ``release_check``
+     - boolean
+     - Ask GitHub every hour for a new release, and show a note in the web UI.
+       Default: true. See :ref:`web-upgrade`.
 
 Examples
 --------

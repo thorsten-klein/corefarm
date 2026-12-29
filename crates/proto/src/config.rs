@@ -235,6 +235,8 @@ pub struct CoordinatorConfig {
     pub update_pin: Option<String>,
     /// Whether admins may upgrade in the web UI (default: true).
     pub web_upgrade: Option<bool>,
+    /// Whether to ask GitHub for new releases (default: true).
+    pub release_check: Option<bool>,
 }
 
 /// Accepts `"a"` as well as `["a", "b"]`.

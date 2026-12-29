@@ -64,6 +64,10 @@ def free_port() -> int:
         return s.getsockname()[1]
 
 
+# Tests don't ask GitHub for releases.
+os.environ["COREFARM_RELEASE_URL"] = "http://127.0.0.1:9/"
+
+
 class Proc:
     """A background process whose stderr goes to a log file."""
 

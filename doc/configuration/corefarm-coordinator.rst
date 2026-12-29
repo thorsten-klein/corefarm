@@ -218,6 +218,10 @@ Tiles
    reported, jobs run on helpers, cache hit rate and the estimated time saved
    over the history.
 
+Farm utilization
+   Slots offered, jobs running on helpers and demand over the last day,
+   sampled every 10 seconds, with the average use of offered slots.
+
 Machines
    One card per machine: its roles, status, busy slots, CPU load of other
    programs in percent (100 %: as much work as the CPUs can do), free memory,
@@ -252,8 +256,9 @@ Builds
    ``>2 min``, ``<10 MiB``. The table has the newest 200 builds, 20 on each page.
 
 Build timeline
-   A dialog. One lane per slot that ran a job of the selected build: the initiator's
-   local slots first, then each helper's slots, then cache hits. Bars are
+   A dialog. On top are all values from the row of the build. Below is one lane
+   per slot that ran a job of the build: the initiator's local slots first, then
+   each helper's slots, then cache hits. Bars are
    colored by outcome (remote, local, cached, fallback, failed); hover over
    a bar for the job, where it ran, its duration and the fallback reason.
    A build that is still running updates live.
@@ -262,16 +267,16 @@ Build timeline
    Failed jobs come first, then fallbacks, then the slowest. It shows at most 200
    jobs; ``jobs.csv`` has all.
 
-Farm utilization
-   Slots offered, jobs running on helpers and demand over the last day,
-   sampled every 10 seconds, with the average use of offered slots.
+   *Download as JSON* saves the build and all its jobs that are still in the
+   history, for your own analysis. ``started_ms`` is the start in milliseconds since
+   the Unix epoch, ``millis`` is how long a job ran.
 
 Top fallback reasons
    The most common reasons jobs fell back to local runs, over the history.
    **Clear** starts to count again, for example after a fix. The builds and jobs
    stay in the history. You need the ``admin`` role.
 
-The status column tells why a helper isn't used:
+The status of a machine. A helper that is online but takes no jobs shows why:
 
 .. list-table::
    :header-rows: 1
@@ -279,8 +284,9 @@ The status column tells why a helper isn't used:
 
    * - Status
      - Meaning
-   * - ``available``
-     - Offered to initiators of its pool.
+   * - ``online``
+     - The machine is connected. A helper takes jobs from initiators of its pool.
+       In the API, the ``status`` of such a helper is ``available``.
    * - ``offline``
      - Not connected, or no report for 15 seconds.
    * - ``starting``

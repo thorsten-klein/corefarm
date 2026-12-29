@@ -17,6 +17,7 @@ mod fairshare;
 mod history;
 mod http;
 mod reach;
+mod release;
 mod state;
 mod update;
 mod upgrade;
@@ -82,6 +83,7 @@ struct Config {
     update_dir: Option<PathBuf>,
     update_pin: Option<String>,
     web_upgrade: bool,
+    release_check: bool,
 }
 
 fn default_state_file() -> PathBuf {
@@ -122,6 +124,7 @@ fn parse_args(args: Vec<String>) -> Result<Config> {
         update_dir: file.update_dir,
         update_pin: file.update_pin,
         web_upgrade: file.web_upgrade.unwrap_or(true),
+        release_check: file.release_check.unwrap_or(true),
     };
     let mut it = args.into_iter();
     while let Some(a) = it.next() {
@@ -176,6 +179,8 @@ pub struct Coordinator {
     web_upgrade: bool,
     /// Held during an upgrade.
     upgrading: Mutex<()>,
+    /// A newer release on GitHub.
+    release: Mutex<Option<release::Release>>,
 }
 
 struct Tls {
@@ -216,6 +221,7 @@ impl Coordinator {
             updates: update::Store::new(None, None),
             web_upgrade: true,
             upgrading: Mutex::default(),
+            release: Mutex::default(),
         }
     }
 
@@ -595,6 +601,9 @@ fn run(args: Vec<String>) -> Result<()> {
     }
     warn_exposed(&coord, listen_addr, ui_addr);
     upgrade::started(&cfg.state);
+    if cfg.release_check {
+        release::watch(&coord);
+    }
     serve_forever(&coord, listener, ui);
     Ok(())
 }
