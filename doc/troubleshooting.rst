@@ -68,8 +68,8 @@ Fallback messages
    :ref:`project-root`).
 
    corefarmd remembers the failure: later jobs with the same compiler (when
-   the path belongs to its installation), or with an argument pointing into
-   the same directory, run locally right away instead of trying a helper
+   the path belongs to its installation), or with an argument pointing to
+   another unexported path there, run locally right away instead of trying a helper
    first. The memory ends when the path is exported or corefarmd restarts.
 
 ``output <path> is outside project <dir>``

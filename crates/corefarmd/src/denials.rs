@@ -5,7 +5,7 @@
 //! - A denied path in the compiler's own installation (or the compiler
 //!   itself) is remembered per compiler: every job with it would fail.
 //! - Any other denied path is remembered by its directory: later jobs whose
-//!   arguments name a path in it (`-I<dir>`) run locally.
+//!   arguments name an unexported path in it (`-I<dir>`) run locally.
 //!
 //! An entry stops applying as soon as the path is exported for the job
 //! (`COREFARM_EXPORT`, `corefarm run --export`); a daemon restart forgets all.
@@ -49,7 +49,7 @@ impl Denials {
             return Some(m.clone());
         }
         drop(compilers);
-        let paths: Vec<&Path> = argv.iter().skip(1).filter_map(|a| arg_path(a)).collect();
+        let paths: Vec<&Path> = argv.iter().skip(1).filter_map(|a| arg_path(a)).filter(|p| still_denied(p)).collect();
         let dirs = self.dirs.lock().unwrap();
         dirs.iter()
             .find(|(d, p, _)| still_denied(p) && paths.iter().any(|a| a.starts_with(d) || d.starts_with(a)))
@@ -156,5 +156,14 @@ mod tests {
         d.remember(&v(&["/usr/bin/gcc", "-I/opt2/x/inc", "-c", "a.c"]), Path::new("/opt2/x/inc/a.h"), None, "inc");
         assert_eq!(d.check(&v(&["/usr/bin/gcc", "-I/opt2/x/inc", "-c", "z.c"]), &none).as_deref(), Some("inc"));
         assert_eq!(d.check(&v(&["/usr/bin/gcc", "-I/opt2/y", "-c", "z.c"]), &none), None);
+    }
+
+    #[test]
+    fn a_denied_file_in_the_home_directory_does_not_block_projects() {
+        let d = Denials::default();
+        let project = Exports::new([PathBuf::from("/home/u/proj")]);
+        d.remember(&v(&["/usr/bin/gcc", "-c", "a.c"]), Path::new("/home/u/.toolrc"), None, "rc");
+        assert_eq!(d.check(&v(&["/usr/bin/gcc", "-I/home/u/proj/inc", "-c", "b.c"]), &project), None);
+        assert_eq!(d.check(&v(&["/usr/bin/gcc", "-I/home/u/other", "-c", "b.c"]), &project).as_deref(), Some("rc"));
     }
 }

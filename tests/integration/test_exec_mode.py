@@ -58,6 +58,17 @@ def test_second_build_reuses_helper_cache(exec_farm, home_project):
     assert second < first / 50, (first, second)
 
 
+def test_path_entry_behind_a_link(exec_farm, home_project, reference_output):
+    """gcc looks for `as` in each PATH folder. ~/.nix-profile is a link to one."""
+    outside = home_project.parent / "outside"
+    (outside / "bin").mkdir(parents=True)
+    link = home_project.parent / "profile"
+    link.symlink_to(outside)
+    exec_farm.make(home_project, PATH=f"{link}/bin:{SYSTEM_PATH}")
+    assert app_output(home_project) == reference_output
+    assert len(exec_farm.daemon.jobs("exec")) == NSRC, exec_farm.logs()
+
+
 def test_unexported_include_falls_back(exec_farm, home_project, reference_output):
     outside = home_project.parent / "outside"
     outside.mkdir()
