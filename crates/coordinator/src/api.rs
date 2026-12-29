@@ -16,7 +16,7 @@ use crate::upgrade;
 const UI_HTML: &str = include_str!("ui.html");
 const LOGIN_HTML: &str = include_str!("login.html");
 /// Also the icon of the documentation.
-const ICON: &str = include_str!("../../../docs/icon.svg");
+const ICON: &str = include_str!("../../../doc/assets/icon.svg");
 /// Points in the utilization chart.
 const CHART_POINTS: usize = 360;
 /// Slows down password guessing.

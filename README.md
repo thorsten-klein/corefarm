@@ -1,7 +1,7 @@
 <p align="center">
   <picture>
-    <source media="(prefers-color-scheme: dark)" srcset="docs/logo-dark.svg">
-    <img src="docs/logo.svg" alt="corefarm: distributed builds on idle cores" width="520">
+    <source media="(prefers-color-scheme: dark)" srcset="doc/assets/logo-dark.svg">
+    <img src="doc/assets/logo.svg" alt="corefarm: distributed builds on idle cores" width="520">
   </picture>
 </p>
 
@@ -126,7 +126,7 @@ A job runs in one of two modes. `corefarmd` picks the best one for each helper.
 
 ## Comparison
 
-[corefarm, distcc, icecream and sccache](https://thorsten-klein.github.io/corefarm/comparison.html)
+[corefarm, distcc, icecream, sccache and Incredibuild](https://thorsten-klein.github.io/corefarm/comparison.html)
 shows how they differ, and when another tool fits better.
 
 ## License
