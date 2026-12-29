@@ -406,7 +406,7 @@ fn invite(o: &Opts) -> Result<()> {
     let valid = std::time::Duration::from_secs(u64::from(hours) * 3600);
     let ca_pem = ca.join("ca.pem");
     let Some(name) = o.name.as_deref() else {
-        let code = join::invite(&join_dir, &coordinator, &ca_pem, None, true, valid)?;
+        let code = join::invite(&join_dir, &coordinator, &ca_pem, None, true, &[], valid)?;
         print_code(&code, web.as_deref(), "helper", "Join code for helpers", hours);
         return Ok(());
     };
@@ -414,8 +414,9 @@ fn invite(o: &Opts) -> Result<()> {
     let dir = staging_dir(&ca.join("invite"))?;
     let opts =
         Opts { coordinators: vec![coordinator.clone()], cache: o.cache.clone(), days: o.days, ..Opts::default() };
-    let code = fill_bundle(&opts, &ca, name, &dir)
-        .and_then(|_| join::invite(&join_dir, &coordinator, &ca_pem, Some((name, &dir)), !o.initiator_only, valid));
+    let code = fill_bundle(&opts, &ca, name, &dir).and_then(|_| {
+        join::invite(&join_dir, &coordinator, &ca_pem, Some((name, &dir)), !o.initiator_only, &[], valid)
+    });
     let _ = std::fs::remove_dir_all(&dir);
     let role = if o.initiator_only { "initiator" } else { "" };
     print_code(&code?, web.as_deref(), role, &format!("Join code for one machine of {name}"), hours);

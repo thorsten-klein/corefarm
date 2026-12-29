@@ -135,6 +135,8 @@ pub struct DaemonStatus {
     pub unexported: Vec<String>,
     /// The coordinator offers the helper on this machine, which isn't used.
     pub own_helper: bool,
+    /// The coordinator gives no helpers to this initiator: it is switched off there.
+    pub switched_off: bool,
 }
 
 #[cfg(test)]

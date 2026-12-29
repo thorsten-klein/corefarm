@@ -19,6 +19,8 @@ Asks for every value that is not given as an option.
 
   --coordinator, --no-coordinator   run the coordinator on this machine?
   --helper, --no-helper             run a helper on this machine?
+  --initiator USER, --no-initiator  send the builds of this user to the farm?
+                     (default: the user who runs this with sudo)
   --prefix DIR       where to install (default: /opt/corefarm)
   --address HOST     name or IP under which other machines reach this one
                      (default: this machine's main IP)
@@ -80,6 +82,7 @@ certs= # path, code, password, new, none or keep
 password=
 user=
 want_user=
+initiator= # a user, or - for none
 firewall=
 start=yes
 uninstall=no
@@ -89,7 +92,7 @@ interactive=no
 
 while [ $# -gt 0 ]; do
     case $1 in
-        --prefix | --address | --join | --slots | --tls | --user | --password-file)
+        --prefix | --address | --join | --slots | --tls | --user | --initiator | --password-file)
             [ -n "${2:-}" ] || die "$1 needs a value"
             case $1 in
                 --prefix) prefix=${2%/} ;;
@@ -98,6 +101,7 @@ while [ $# -gt 0 ]; do
                 --slots) slots=$2 ;;
                 --tls) tls=$2 certs=path ;;
                 --user) user=$2 want_user=yes ;;
+                --initiator) initiator=$2 ;;
                 --password-file)
                     [ -r "$2" ] || die "can't read $2"
                     password=$(head -n 1 "$2" | tr -d '\r')
@@ -111,6 +115,7 @@ while [ $# -gt 0 ]; do
         --no-coordinator) coordinator=no ;;
         --helper) helper=yes ;;
         --no-helper) helper=no ;;
+        --no-initiator) initiator=- ;;
         --new-certs) certs=new ;;
         --no-tls) certs=none ;;
         --no-user) want_user=no ;;
@@ -168,6 +173,10 @@ ok_user() {
 ok_user_or_none() {
     local name="$1"
     [ "$name" = "-" ] || ok_user "$name"
+}
+ok_account_or_none() {
+    local name="$1"
+    [ "$name" = "-" ] || getent passwd "$name" >/dev/null || { echo "there is no such user"; return 1; }
 }
 ok_tls() {
     local dir="$1"
@@ -239,6 +248,7 @@ check --join "$join" ok_join
 check --slots "$slots" ok_slots
 check --tls "$tls" ok_tls
 check --user "$user" ok_user
+check --initiator "$initiator" ok_account_or_none
 [ "$upgrade" = yes ] || command -v systemctl >/dev/null 2>&1 || die "needs systemd"
 
 units_dir=/etc/systemd/system
@@ -300,6 +310,7 @@ old_version=
 if [ "$upgrade" = yes ]; then
     interactive=no
     want_user=no
+    initiator=-
     prefix=${prefix:-/opt/corefarm}
     [ -x "$prefix/corefarm" ] || die "there is no corefarm in $prefix"
     old_version=$(version_of "$prefix")
@@ -447,6 +458,22 @@ if [ -z "$want_user" ] && [ "$interactive" = yes ]; then
     [ "$certs" != new ] || default=${SUDO_USER:-developer}
     ask user "Create a join code for a developer: name (- for none)" "$default" ok_user_or_none
     [ "$user" != "-" ] || user=
+fi
+
+# How an initiator joins: with the code, with one from the CA here, or without certificates.
+can_initiate=no
+if [ "$start" = yes ]; then
+    case $certs in
+        code | none | new) can_initiate=yes ;;
+        *) [ "$coordinator" = no ] || [ ! -f "$prefix/ca/ca.key" ] || can_initiate=yes ;;
+    esac
+fi
+if [ "$can_initiate" = no ]; then
+    [ -z "$initiator" ] || [ "$initiator" = "-" ] || die "--initiator needs a join code, or the coordinator with its CA"
+    initiator=-
+elif [ -z "$initiator" ]; then
+    default=${SUDO_USER:--}
+    ask initiator "Send the builds of this user to the farm (- for none)" "$default" ok_account_or_none
 fi
 
 ports=
@@ -684,6 +711,29 @@ else
 fi
 
 [ "$upgrade" = no ] || exit 0
+# The builds of this user go to the farm, too. Last, as it needs the coordinator.
+if [ "$initiator" != "-" ]; then
+    how=--join
+    from=$code
+    if [ "$certs" = none ]; then
+        how=--coordinator
+        from=${join:-$address:7690}
+    elif [ "$coordinator" = yes ]; then
+        from=$(invite --name "$initiator" --initiator-only)
+    fi
+    uid=$(id -u "$initiator")
+    # With this directory, corefarmd uses the same socket as in a login.
+    runtime=
+    [ ! -d "/run/user/$uid" ] || runtime=XDG_RUNTIME_DIR=/run/user/$uid
+    echo
+    if (cd / && runuser -u "$initiator" -- env -u XDG_CONFIG_HOME -u COREFARM_CONFIG ${runtime:+"$runtime"} \
+        HOME="$(getent passwd "$initiator" | cut -d: -f6)" USER="$initiator" \
+        "$prefix/corefarm" init --yes --keep "$how" "$from"); then
+        echo "the builds of $initiator use the farm"
+    else
+        echo "note: the builds of $initiator don't use the farm yet, see above" >&2
+    fi
+fi
 echo
 [ "$firewall" = yes ] || echo "If there is a firewall, open TCP port(s)$ports."
 if [ "$coordinator" = yes ] && [ "$ui" = 0.0.0.0:7680 ]; then

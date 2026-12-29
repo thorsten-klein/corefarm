@@ -50,6 +50,7 @@ pub mod gcc;
 pub mod join;
 pub mod msvc;
 #[cfg(feature = "tls")]
+pub mod names;
 pub mod pki;
 #[cfg(feature = "tls")]
 pub mod revocation;

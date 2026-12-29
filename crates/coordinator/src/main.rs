@@ -275,15 +275,25 @@ impl Coordinator {
     /// Hands out the certificate a join code stands for.
     fn serve_join(&self, mut conn: ServerStream, peer: SocketAddr, tls: &TlsFiles) -> Result<()> {
         let dir = self.state_file.with_file_name(corefarm_proto::join::JOIN_DIR);
-        let who = corefarm_proto::join::serve(
+        let joined = corefarm_proto::join::serve(
             &mut conn,
             &dir,
             tls,
             self.users.is_some().then_some(&|name: &str| self.users.as_ref()?.read().unwrap().join_key(name)),
         )
         .with_context(|| format!("{peer}"))?;
+        let who = &joined.who;
         eprintln!("[coordinator] {peer}: {who} joined");
-        self.state.lock().unwrap().audit(&who, "join", format!("got a certificate, from {}", peer.ip()));
+        let mut st = self.state.lock().unwrap();
+        st.audit(who, "join", format!("got a certificate, from {}", peer.ip()));
+        if let Some(name) = &joined.name {
+            let kind = match joined.role {
+                corefarm_proto::pki::Role::Helper => state::Kind::Helper,
+                corefarm_proto::pki::Role::Initiator => state::Kind::Initiator,
+            };
+            st.joined(kind, name, joined.off);
+            self.save(&st);
+        }
         Ok(())
     }
 

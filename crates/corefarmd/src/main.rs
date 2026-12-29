@@ -33,6 +33,7 @@ use std::time::{Duration, Instant};
 use anyhow::{Context, Result, bail};
 use corefarm_proto::failover::{self, RECHECK_PRIMARY};
 use corefarm_proto::ipc::{self, LocalStream};
+use corefarm_proto::names::{host_name, initiator_name};
 use corefarm_proto::status::BuildTag;
 use corefarm_proto::{
     CompileJob, Conn, CoordReply, CoordRequest, DaemonMsg, ExecEvent, ExecJob, HelperReply, HelperRequest, JobOutcome,
@@ -350,6 +351,7 @@ impl Daemon {
             match read_frame(&mut c)? {
                 CoordReply::Helpers { mut helpers, max_remote } => {
                     let offered = helpers.len();
+                    self.notes.switched_off(offered == 0 && max_remote == Some(0));
                     for line in own.iter_mut().flat_map(|o| o.remove(&mut helpers)) {
                         eprintln!("[corefarmd] {line}");
                     }
@@ -1165,28 +1167,6 @@ fn startup_summary(cfg: &Config) -> String {
     }
     parts.push(format!("tls: {}", if cfg.tls.is_some() { "yes" } else { "no" }));
     parts.join(", ")
-}
-
-/// How this initiator shows up in the coordinator: `user@host`.
-fn initiator_name() -> String {
-    let user = std::env::var("USER").or_else(|_| std::env::var("USERNAME")).unwrap_or_else(|_| "user".into());
-    format!("{user}@{}", host_name())
-}
-
-fn host_name() -> String {
-    std::env::var("HOSTNAME")
-        .ok()
-        .or_else(|| first_line("/proc/sys/kernel/hostname"))
-        .or_else(|| first_line("/etc/hostname"))
-        .or_else(|| std::env::var("COMPUTERNAME").ok())
-        .filter(|h| !h.is_empty())
-        .unwrap_or_else(|| "localhost".into())
-}
-
-/// First line of a file that is neither empty nor a `#` comment.
-fn first_line(path: &str) -> Option<String> {
-    let text = std::fs::read_to_string(path).ok()?;
-    text.lines().map(str::trim).find(|l| !l.is_empty() && !l.starts_with('#')).map(str::to_owned)
 }
 
 fn main() {

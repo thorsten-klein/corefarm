@@ -140,6 +140,12 @@ def main():
         assert not os.access(installed / "ca" / "ca.key", os.R_OK)
         assert not os.access(data / "tls" / "helper.key", os.R_OK)
 
+    if not WINDOWS:
+        print("=== the user who ran the setup is an initiator")
+        assert "use the farm" in text
+        found = api("/api/state", cookie=login())[0]["initiators"]
+        assert [i["name"].split("@")[0] for i in found if i["online"]] == [os.environ.get("USER") or os.getlogin()]
+
     print("=== join codes")
     corefarm = str(installed / ("corefarm.exe" if WINDOWS else "corefarm"))
     redeem = [corefarm, "certs", "join"]
@@ -192,6 +198,11 @@ def main():
     check_farm()
     expect(install("initiator", "CODE"), code=1)
     assert guide["initiator"], "no command on the coordinator's machine is needed"
+    if not WINDOWS:
+        text = expect(install(code))
+        assert "is registered" in text, "it is a helper"
+        assert "exists and is kept" in text, "and was an initiator before"
+        shutil.rmtree(pathlib.Path.home() / ".config" / "corefarm")
     text = expect(install(code))
     assert "is registered" in text, "it is a helper"
     (settings,) = re.findall(r"^wrote (.*config\.toml)$", text, re.MULTILINE)

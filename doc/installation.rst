@@ -183,6 +183,10 @@ On the coordinator it asks for a **web UI password**. This is optional:
 Forgot it? Put a new one in a file and run
 ``sudo ./setup.sh --yes --password-file FILE``.
 
+On Linux, it also sets up the **initiator** for the user who runs it: the builds
+of this user go to the farm. Another user: ``--initiator USER``. None:
+``--no-initiator``. This needs a join code, or the coordinator on this machine.
+
 On the coordinator it also prints :ref:`join codes <join-codes>`:
 
 * one for further helper machines, Linux or Windows. Run the setup script
@@ -203,9 +207,12 @@ checks it, and joins:
 
 Run it as your own user, without ``sudo``; it asks for the password itself.
 
-* The machine becomes a **helper** (it runs build jobs) and an **initiator** (it
-  sends its builds to the farm). For only one of them, put ``helper`` or
-  ``initiator`` before the code.
+* The machine is set up as **helper** (it runs build jobs) and as **initiator**
+  (it sends its builds to the farm). Uncheck a role in the dialog, and it is
+  switched off at first. Later you switch both in the web UI, without a command
+  on the machine; see :ref:`machine-dialog`.
+* If you have a ``~/.config/corefarm/config.toml`` already, it is kept.
+* To install only one role, put ``helper`` or ``initiator`` before the code.
 * The command already has a code. It is for one machine. Open the dialog again
   for the next one.
 * All initiators added this way share one certificate. For a certificate of its

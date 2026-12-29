@@ -214,7 +214,7 @@ fn check_farm(r: &mut Report, st: &DaemonStatus) {
         check_helper(r, h);
     }
     let remote: u32 = st.helpers.iter().filter(|h| usable(h)).map(|h| h.slots).sum();
-    if remote == 0 && only_own_helper(st) {
+    if remote == 0 && (only_own_helper(st) || st.switched_off) {
         return;
     }
     if remote == 0 {
@@ -239,6 +239,14 @@ fn check_coordinator(r: &mut Report, st: &DaemonStatus) {
     }
     let all = st.coordinators.join(", ");
     match (&st.coordinator, &st.coordinator_error) {
+        (Some(c), _) if st.switched_off => {
+            r.add(
+                FARM,
+                Level::Info,
+                format!("coordinator {c}: this initiator is switched off, so its jobs run locally"),
+            )
+            .fix("to switch it on, click this machine in the coordinator's web UI and check \"Initiator\"");
+        }
         (Some(c), _) if only_own_helper(st) => {
             r.add(FARM, Level::Info, format!("coordinator {c}: only offers the helper on this machine"))
                 .detail("the local slots already use its cores, so every job runs locally for now")
@@ -250,7 +258,7 @@ fn check_coordinator(r: &mut Report, st: &DaemonStatus) {
             let c = r.add(FARM, level, format!("coordinator {c}: {n} helpers offered"));
             if n == 0 {
                 c.detail("no helper of this initiator's pool is registered, enabled and within its schedule")
-                    .fix("check the coordinator's web UI (Helpers table) and the helpers' --coordinator option");
+                    .fix("check the coordinator's web UI (Machines) and the helpers' --coordinator option");
             }
         }
         (None, Some(e)) => {

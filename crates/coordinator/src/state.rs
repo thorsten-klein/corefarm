@@ -101,6 +101,10 @@ pub struct Persisted {
     pub settings: Settings,
     pub helpers: BTreeMap<String, HelperSettings>,
     pub initiators: BTreeMap<String, InitiatorSettings>,
+    /// Helpers and initiators that joined with a code. They stay in the list
+    /// while they are offline.
+    pub joined_helpers: BTreeSet<String>,
+    pub joined_initiators: BTreeSet<String>,
 }
 
 struct Helper {
@@ -612,7 +616,9 @@ impl State {
     }
 
     pub fn has_helper(&self, name: &str) -> bool {
-        self.helpers.contains_key(name) || self.persisted.helpers.contains_key(name)
+        self.helpers.contains_key(name)
+            || self.persisted.helpers.contains_key(name)
+            || self.persisted.joined_helpers.contains(name)
     }
 
     fn helper_pool(&self, name: &str, h: &Helper) -> String {
@@ -714,7 +720,56 @@ impl State {
     }
 
     pub fn has_initiator(&self, name: &str) -> bool {
-        self.initiators.contains_key(name) || self.persisted.initiators.contains_key(name)
+        self.initiators.contains_key(name)
+            || self.persisted.initiators.contains_key(name)
+            || self.persisted.joined_initiators.contains(name)
+    }
+
+    /// A machine joined with a code. `off`: the role is switched off at first.
+    /// A known one keeps its settings.
+    pub fn joined(&mut self, kind: Kind, name: &str, off: bool) {
+        match kind {
+            Kind::Helper => {
+                if off && !self.has_helper(name) {
+                    self.set_helper_settings(name, HelperSettings { enabled: false, ..HelperSettings::default() });
+                }
+                self.persisted.joined_helpers.insert(name.to_owned());
+            }
+            Kind::Initiator => {
+                if off && !self.has_initiator(name) {
+                    let settings = InitiatorSettings { enabled: false, ..InitiatorSettings::default() };
+                    self.set_initiator_settings(name, settings);
+                }
+                self.persisted.joined_initiators.insert(name.to_owned());
+            }
+        }
+    }
+
+    /// Forgets an offline helper or initiator and its settings. If it connects
+    /// again, it is in the list again. Returns whether it was offline.
+    pub fn forget(&mut self, kind: Kind, name: &str) -> bool {
+        let now = Instant::now();
+        let online = match kind {
+            Kind::Helper => self.helpers.get(name).is_some_and(|h| Self::online(h, now)),
+            Kind::Initiator => self.initiators.get(name).is_some_and(|i| Self::initiator_online(i, now)),
+        };
+        if online {
+            return false;
+        }
+        match kind {
+            Kind::Helper => {
+                self.helpers.remove(name);
+                self.persisted.helpers.remove(name);
+                self.persisted.joined_helpers.remove(name);
+            }
+            Kind::Initiator => {
+                self.initiators.remove(name);
+                self.persisted.initiators.remove(name);
+                self.persisted.joined_initiators.remove(name);
+            }
+        }
+        self.machines.remove(&(kind, name.to_owned()));
+        true
     }
 
     fn initiator_online(i: &Initiator, now: Instant) -> bool {
@@ -765,6 +820,10 @@ impl State {
         let cap = self.remote_cap(initiator);
         let bounded = |name: &str, want: u32| self.remote_cap(name).map_or(want, |cap| want.min(cap));
         let (pool, prio) = self.initiator_policy(initiator);
+        let slots = self.offered_slots(&pool);
+        if slots == 0 {
+            return cap; // nothing to share
+        }
         let others: Vec<Claim> = self
             .demands(Instant::now())
             .filter(|(n, want)| n.as_str() != initiator && *want > 0)
@@ -779,7 +838,7 @@ impl State {
         let want = self.initiators.get(initiator).map_or(0, |i| i.demand.total()).max(1);
         let own = Claim { weight: prio, want: bounded(initiator, want) };
         let claims: Vec<Claim> = std::iter::once(own).chain(others).collect();
-        let share = fairshare::shares(self.offered_slots(&pool), &claims, None).first().copied()?;
+        let share = fairshare::shares(slots, &claims, None).first().copied()?;
         Some(bounded(initiator, share))
     }
 
@@ -1191,10 +1250,12 @@ impl State {
     pub fn snapshot(&self) -> Snapshot {
         let now = Instant::now();
         let mut helpers: Vec<HelperView> = self.helpers.iter().map(|(n, h)| self.helper_view(n, h, now)).collect();
-        for (name, s) in self.persisted.helpers.iter().filter(|(n, _)| !self.helpers.contains_key(*n)) {
-            helpers.push(Self::absent_helper_view(name, s));
+        let absent: BTreeSet<&String> = self.persisted.helpers.keys().chain(&self.persisted.joined_helpers).collect();
+        for name in absent.into_iter().filter(|n| !self.helpers.contains_key(*n)) {
+            helpers.push(Self::absent_helper_view(name, &self.helper_settings(name)));
         }
-        let names: BTreeSet<&String> = self.initiators.keys().chain(self.persisted.initiators.keys()).collect();
+        let kept = self.persisted.initiators.keys().chain(&self.persisted.joined_initiators);
+        let names: BTreeSet<&String> = self.initiators.keys().chain(kept).collect();
         let initiators: Vec<InitiatorView> = names.into_iter().map(|n| self.initiator_view(n, now)).collect();
         let pools: BTreeSet<String> = std::iter::once(DEFAULT_POOL.to_owned())
             .chain(helpers.iter().map(|h| h.pool.clone()))
@@ -1455,6 +1516,30 @@ mod tests {
         assert_eq!(b.saved_ms(), 70_000, "no local slots compares with one");
         b.local_slots = 16;
         assert_eq!(b.saved_ms(), 0, "never negative");
+    }
+
+    #[test]
+    fn joined_machines_are_remembered_until_removed() {
+        let mut s = State::new(Persisted::default());
+        s.joined(Kind::Helper, "box", true);
+        s.joined(Kind::Initiator, "me@box", false);
+        // After a restart, before they connect.
+        let mut s = State::new(std::mem::take(&mut s.persisted));
+        assert!(!s.snapshot().helpers[0].settings.enabled);
+        assert!(s.snapshot().initiators[0].settings.enabled);
+
+        // Joining again doesn't change a known one.
+        s.set_helper_settings("box", HelperSettings::default());
+        s.joined(Kind::Helper, "box", true);
+        assert!(s.helper_settings("box").enabled);
+
+        let conn = s.helper_connected("box", "x:1".into(), info(), None);
+        assert!(!s.forget(Kind::Helper, "box"), "it is online");
+        s.helper_disconnected("box", conn);
+        assert!(s.forget(Kind::Helper, "box"));
+        assert!(s.forget(Kind::Initiator, "me@box"));
+        assert_eq!((s.snapshot().helpers.len(), s.snapshot().initiators.len()), (0, 0));
+        assert_eq!(s.persisted, Persisted::default());
     }
 
     #[test]

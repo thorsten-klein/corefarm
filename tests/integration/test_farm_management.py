@@ -299,6 +299,22 @@ def test_join_codes(farm, bin_dir, tmp_path):
         certs("join", answer["code"], "--role", "initiator", "--out", tmp_path / "ui-initiator")
         assert c.addr in (tmp_path / "ui-initiator" / "config.toml").read_text()
         certs("join", answer["code"], "--role", "initiator", "--out", tmp_path / "x", ok=False)
+        # A new machine is set up for both roles, but only starts with the chosen ones.
+        answer = c.api("/api/join-code", {"helper": False})[1]
+        new = dict(os.environ, HOSTNAME="new-box", USER="eve")
+        subprocess.run([corefarm, "certs", "join", answer["code"], "--role", "initiator", "--out", tmp_path / "new"],
+                       env=new, check=True)
+        wait_for(lambda: "eve@new-box" in [i["name"] for i in c.state()["initiators"]], "the new initiator")
+        assert all(i["settings"]["enabled"] for i in c.state()["initiators"])
+        answer = c.api("/api/join-code", {"initiator": False})[1]
+        subprocess.run([corefarm, "certs", "join", answer["code"], "--role", "initiator", "--out", tmp_path / "off"],
+                       env=dict(new, HOSTNAME="off-box"), check=True)
+        wait_for(lambda: [i["name"] for i in c.state()["initiators"] if not i["settings"]["enabled"]]
+                 == ["eve@off-box"], "the initiator that is off")
+        assert c.api("/api/initiators/eve@off-box", {"enabled": True})[0] == 200
+        assert c.api("/api/initiators/eve@off-box/forget", {})[0] == 200
+        assert "eve@off-box" not in [i["name"] for i in c.state()["initiators"]]
+        assert c.api("/api/join-code", {"root": True})[0] == 400
         assert c.api("/api/join-code", {}, headers={"Host": "evil.example"})[0] == 403
         assert c.api("/api/join-code", {}, header=False)[0] == 403
         where = ["--ca", ca, "--coordinator", c.addr, "--join-dir", tmp_path / "coord" / "join"]
@@ -372,6 +388,10 @@ def test_roles_limits_and_charts_of_a_machine(farm, project, reference_output, n
     farm.make(project)
     assert app_output(project) == reference_output
     assert not farm.daemon.lines("remote"), farm.logs()
+    env = dict(os.environ, COREFARM_SOCKET=farm.daemon.endpoint)
+    r = subprocess.run([binary(farm.bin_dir, "corefarm"), "doctor"], env=env, capture_output=True, text=True)
+    assert "this initiator is switched off" in r.stdout, r.stdout
+    assert "every job runs locally" not in r.stdout
 
     # The charts get a point every 10 seconds.
     samples = wait_for(lambda: c.api("/api/helpers/h1/history")[1], "the first point", timeout=20)

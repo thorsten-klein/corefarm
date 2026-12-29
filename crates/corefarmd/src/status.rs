@@ -20,6 +20,8 @@ pub struct Notes {
     coordinator: Mutex<(Option<String>, Option<String>)>,
     /// Whether the coordinator offers the helper on this machine.
     own_helper: AtomicBool,
+    /// Whether this initiator is switched off in the coordinator.
+    switched_off: AtomicBool,
 }
 
 impl Notes {
@@ -29,6 +31,10 @@ impl Notes {
 
     pub fn own_helper(&self, offered: bool) {
         self.own_helper.store(offered, Ordering::Relaxed);
+    }
+
+    pub fn switched_off(&self, off: bool) {
+        self.switched_off.store(off, Ordering::Relaxed);
     }
 
     pub fn helper_ok(&self, addr: &str) {
@@ -85,6 +91,7 @@ pub fn status(
         project: project.as_ref().map(|p| p.display().to_string()).unwrap_or_default(),
         unexported: project.map(|p| unexported(&facts.exports, &p, paths)).unwrap_or_default(),
         own_helper: notes.own_helper.load(Ordering::Relaxed),
+        switched_off: notes.switched_off.load(Ordering::Relaxed),
     }
 }
 
