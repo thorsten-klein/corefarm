@@ -1,5 +1,5 @@
-//! Slot scheduling: local slots first, then the helper with the most free
-//! slots that can run the job in some mode.
+//! Slot scheduling: local slots first, then the helper that fits the job best
+//! (see `Helper::rank`).
 //!
 //! Helpers come from the command line (static) or from a coordinator, which
 //! can add, resize and remove them at any time. Removed helpers keep their
@@ -93,6 +93,13 @@ impl Helper {
         }
     }
 
+    /// How well this helper fits a job in `mode`; the highest wins. The
+    /// sandbox comes first, then the same system, then the most free slots.
+    fn rank(&self, mode: Mode, local: &Platform) -> (bool, bool, usize) {
+        let same_system = self.info.as_ref().is_some_and(|i| i.platform == *local);
+        (mode == Mode::Exec, same_system, self.free())
+    }
+
     /// The mode this helper would run a job in, if any.
     pub fn mode_for(&self, modes: Modes, local: &Platform, now: Instant) -> Option<Mode> {
         if !self.is_up(now) || self.slots == 0 {
@@ -165,8 +172,10 @@ impl Scheduler {
                 .enumerate()
                 .filter(|_| room)
                 .filter(|(_, h)| h.free() > 0)
-                .filter_map(|(i, h)| h.mode_for_need(modes, need, &self.platform, now).map(|m| (i, m, h.free())))
-                .max_by_key(|&(_, _, free)| free);
+                .filter_map(|(i, h)| {
+                    h.mode_for_need(modes, need, &self.platform, now).map(|m| (i, m, h.rank(m, &self.platform)))
+                })
+                .max_by_key(|&(_, _, rank)| rank);
             if let Some((i, mode, _)) = best {
                 st.helpers[i].running += 1;
                 break Slot::Remote(i, mode);
@@ -466,17 +475,34 @@ mod tests {
             ],
             linux(),
         );
-        // Most free slots first; ties go to the last one with equal free count
-        // (max_by_key), so drain and check each assignment's mode.
-        let mut got = vec![s.acquire(BOTH), s.acquire(BOTH), s.acquire(BOTH)];
-        got.sort_by_key(|slot| match slot {
-            Slot::Remote(i, _) => *i,
-            _ => 99,
-        });
+        // Sandbox first, then the same system, then the others.
         assert_eq!(
-            got,
-            vec![Slot::Remote(0, Mode::Exec), Slot::Remote(1, Mode::Compile), Slot::Remote(2, Mode::Compile)]
+            [s.acquire(BOTH), s.acquire(BOTH), s.acquire(BOTH)],
+            [Slot::Remote(0, Mode::Exec), Slot::Remote(1, Mode::Compile), Slot::Remote(2, Mode::Compile)]
         );
+    }
+
+    #[test]
+    fn same_system_wins_over_more_free_slots() {
+        let windows = Platform { os: "windows".into(), arch: "x86_64".into() };
+        let s = Scheduler::new(
+            0,
+            vec![
+                helper(8, Some(info(false, windows))),
+                helper(1, Some(info(false, linux()))),
+                helper(2, Some(info(false, linux()))),
+            ],
+            linux(),
+        );
+        // Linux helpers by free slots, Windows only once they are full.
+        assert_eq!(s.acquire(COMPILE_ONLY), Slot::Remote(2, Mode::Compile));
+        let mut next = [s.acquire(COMPILE_ONLY), s.acquire(COMPILE_ONLY)];
+        next.sort_by_key(|slot| matches!(slot, Slot::Remote(2, _)));
+        assert_eq!(next, [Slot::Remote(1, Mode::Compile), Slot::Remote(2, Mode::Compile)]);
+        assert_eq!(s.acquire(COMPILE_ONLY), Slot::Remote(0, Mode::Compile));
+        // A Linux slot is free again: back to it.
+        s.release(Slot::Remote(1, Mode::Compile));
+        assert_eq!(s.acquire(COMPILE_ONLY), Slot::Remote(1, Mode::Compile));
     }
 
     #[test]

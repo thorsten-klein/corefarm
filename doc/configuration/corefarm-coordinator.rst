@@ -405,6 +405,10 @@ The pool of a helper or initiator can also be changed in the UI (or the
 API) at runtime; that overrides its own setting and is kept in the state
 file. Pool names use letters, digits, ``.``, ``_`` and ``-``.
 
+Builds prefer helpers with their own system without any pool. To use *only*
+those, put the Windows helpers and Windows initiators into a pool of their own,
+for example ``windows``.
+
 .. _fair-share:
 
 Fair share and priorities
