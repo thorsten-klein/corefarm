@@ -78,7 +78,7 @@ An admin creates one with the farm CA, for example:
 
 .. code-block:: console
 
-   $ corefarmd gen-certs farm-tls
+   $ /opt/corefarm/corefarmd gen-certs farm-tls
    $ mkdir bundle && cp farm-tls/{ca.pem,initiator.pem,initiator.key} bundle/
    $ printf '[daemon]\ncoordinator = "coord.example.com:7690"\n' > bundle/config.toml
    $ tar cf farm-bundle.tar bundle
@@ -133,7 +133,7 @@ With a command after ``--``:
 
 .. code-block:: console
 
-   $ corefarm doctor -- arm-none-eabi-gcc -I ../sdk/include -c src/main.c -o build/main.o
+   $ /opt/corefarm/corefarm doctor -- arm-none-eabi-gcc -I ../sdk/include -c src/main.c -o build/main.o
 
    Command
      ✓ arm-none-eabi-gcc src/main.c: recognized, would run on a helper in compile mode

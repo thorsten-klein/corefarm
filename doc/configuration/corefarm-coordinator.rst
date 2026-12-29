@@ -168,8 +168,8 @@ Connecting helpers and initiators
 
 .. code-block:: console
 
-   $ corefarm-helper --listen 0.0.0.0:7700 --coordinator coord:7690
-   $ corefarmd --coordinator coord:7690
+   $ /opt/corefarm/corefarm-helper --listen 0.0.0.0:7700 --coordinator coord:7690
+   $ /opt/corefarm/corefarmd --coordinator coord:7690
 
 * **Helpers** register under a name (:option:`corefarm-helper --name`,
   default: the host name) and a pool (:option:`corefarm-helper --pool`), and
@@ -390,8 +390,8 @@ for the release team, or helpers of one site for initiators of that site:
 
 .. code-block:: console
 
-   $ corefarm-helper --coordinator coord:7690 --pool release
-   $ corefarmd --coordinator coord:7690 --pool release
+   $ /opt/corefarm/corefarm-helper --coordinator coord:7690 --pool release
+   $ /opt/corefarm/corefarmd --coordinator coord:7690 --pool release
 
 The pool of a helper or initiator can also be changed in the UI (or the
 API) at runtime; that overrides its own setting and is kept in the state
@@ -583,8 +583,8 @@ Helpers and initiators accept a list of coordinators:
 
 .. code-block:: console
 
-   $ corefarm-helper --coordinator coord1:7690,coord2:7690
-   $ corefarmd --coordinator coord1:7690 --coordinator coord2:7690
+   $ /opt/corefarm/corefarm-helper --coordinator coord1:7690,coord2:7690
+   $ /opt/corefarm/corefarmd --coordinator coord1:7690 --coordinator coord2:7690
 
 or ``coordinator = ["coord1:7690", "coord2:7690"]`` in the configuration
 file. They connect to the first coordinator that answers, in the order

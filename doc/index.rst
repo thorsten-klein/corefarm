@@ -10,8 +10,8 @@ friends still decide *what* to build and in which order. corefarm only changes
 
 .. code-block:: console
 
-   $ corefarm run -- make -j64                        # Linux: intercepts every compiler call
-   $ make -j64 CC="corefarm gcc" CXX="corefarm g++"   # any OS: explicit wrapper
+   $ /opt/corefarm/corefarm run -- make -j64                        # Linux: intercepts every compiler call
+   $ make -j64 CC="/opt/corefarm/corefarm gcc" CXX="/opt/corefarm/corefarm g++"   # any OS: explicit wrapper
 
 Highlights
 ----------

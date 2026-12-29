@@ -26,8 +26,8 @@ still decide what to build and in what order. corefarm only changes **where**
 each compile runs.
 
 ```sh
-corefarm run -- make -j64                        # Linux: intercepts every compiler call
-make -j64 CC="corefarm gcc" CXX="corefarm g++"   # any OS: explicit wrapper
+/opt/corefarm/corefarm run -- make -j64                        # Linux: intercepts every compiler call
+make -j64 CC="/opt/corefarm/corefarm gcc" CXX="/opt/corefarm/corefarm g++"   # any OS: explicit wrapper
 ```
 
 - **Little to configure.** Tell it once where the helpers (or the coordinator)
@@ -63,22 +63,31 @@ configuration reference and examples.
 
 ## Quick start
 
-On each machine that donates cores: `corefarm-helper --listen 0.0.0.0:7700`. On your machine:
+1. [Download](https://thorsten-klein.github.io/corefarm/installation.html#download)
+   `corefarm-<version>-all-systems.tar.gz` to the machine that will be the
+   coordinator. Unpack it and run `./setup.sh` (Windows: `setup.cmd`). Set a
+   password for the web UI.
+2. Open `http://HOST:7680/`, click *Add a machine* and run the shown command on
+   each other machine. On Linux it looks like this:
 
-```sh
-curl -fsSL https://github.com/thorsten-klein/corefarm/releases/latest/download/install.sh | sh
-corefarm init --helper buildbox1:7700 --helper buildbox2:7700   # or --coordinator HOST:7690, or --join BUNDLE
-corefarm doctor                      # ✓/✗ for daemon, helpers, TLS, cache, each with its fix
-corefarm doctor -- make -j32         # where would the first jobs go, which files aren't exported?
-corefarm run -- make -j32            # Linux; any OS: make -j32 CC="corefarm gcc" CXX="corefarm g++"
-```
+   ```sh
+   curl -fsS http://HOST:7680/install.sh | sh -s CODE
+   ```
+
+3. Build:
+
+   ```sh
+   /opt/corefarm/corefarm doctor                      # ✓/✗ for daemon, helpers, TLS, cache, each with its fix
+   /opt/corefarm/corefarm doctor -- make -j32         # where would the first jobs go, which files aren't exported?
+   /opt/corefarm/corefarm run -- make -j32            # Linux; any OS: make -j32 CC="/opt/corefarm/corefarm gcc" CXX="/opt/corefarm/corefarm g++"
+   ```
 
 `corefarmd` starts in the background when a build needs it (`corefarm init
 --service` makes it a systemd user service instead). The build ends with a
 summary: `[corefarm] build finished in 41.2 s: 412 jobs (380 remote, 32 local, ...)`
 and, if jobs stayed local, the top reasons why. The
 [getting started guide](https://thorsten-klein.github.io/corefarm/getting-started.html)
-walks through it, including a coordinator and TLS.
+walks through it, also without a coordinator.
 
 ## Contents
 
@@ -146,13 +155,15 @@ unchanged. In exec mode the object files are byte-identical to a local build.
 ### Prebuilt binaries
 
 To set up a farm, download `corefarm-<version>-all-systems.tar.gz` from the
-[releases page](https://github.com/thorsten-klein/corefarm/releases). It has
-the packages for all systems and the documentation. Unpack it on the coordinator's machine and run
+[releases page](https://github.com/thorsten-klein/corefarm/releases). There is no
+release yet; until then take it from the newest green run of the
+[Build workflow](https://github.com/thorsten-klein/corefarm/actions/workflows/build.yml?query=branch%3Adevelop)
+(needs a GitHub login). It has the packages for all systems and the documentation. Unpack it on the coordinator's machine and run
 `./setup.sh` (Linux) or `setup.cmd` (Windows). It asks for what it needs,
 creates the certificates and starts the services. For all other machines, open
 the coordinator's web UI, click *Add a machine* and copy the command.
 
-To upgrade a machine later, run `corefarm upgrade corefarm-<version>-all-systems.tar.gz`.
+To upgrade a machine later, run `/opt/corefarm/corefarm upgrade corefarm-<version>-all-systems.tar.gz`.
 
 There is also an archive for each system:
 
@@ -162,15 +173,16 @@ There is also an archive for each system:
 | Linux aarch64 (static) | `corefarm-<version>-aarch64-unknown-linux-musl.tar.gz` |
 | Windows x86_64 | `corefarm-<version>-x86_64-pc-windows-msvc.zip` |
 
-Each archive contains all four binaries. Put them on your `PATH`.
+Each archive contains all four binaries. The setup script puts them into
+`/opt/corefarm` (Windows: `C:\Program Files\corefarm`). The commands here use that path.
 `corefarm-coordinator` is only needed on one machine, and only if you use a
 coordinator. On macOS, build from source.
 
 Releases also contain `.deb` and `.rpm` packages for both Linux
 architectures (binaries, systemd units, example `/etc/corefarm/config.toml`;
-no service is started), an `install.sh` that downloads and verifies the
-archive for your machine, and `install-service.ps1` in the Windows archive
-to run helpers as Windows services:
+no service is started), and an `install.sh` that downloads and verifies the
+archive for your machine. The Windows archive has `install-service.ps1`
+to run helpers as Windows services. After the first release, this works:
 
 ```sh
 curl -fsSL https://github.com/thorsten-klein/corefarm/releases/latest/download/install.sh | sh
@@ -195,7 +207,7 @@ command line options only.
 **1. Start a helper** on each machine that should donate cores:
 
 ```sh
-corefarm-helper --listen 0.0.0.0:7700 --slots 16
+/opt/corefarm/corefarm-helper --listen 0.0.0.0:7700 --slots 16
 ```
 
 On Linux, the helper runs jobs in a sandbox and needs nothing else installed
@@ -206,7 +218,7 @@ Windows, mixed OSes) helpers need the same compiler as the initiator, or clang
 **2. Start the daemon** on your machine:
 
 ```sh
-corefarmd --local-slots 8 \
+/opt/corefarm/corefarmd --local-slots 8 \
           --helper buildbox1:7700=16 \
           --helper buildbox2:7700=16 &
 ```
@@ -217,8 +229,8 @@ replaces the `--helper` list.)
 **3. Build** with a parallelism level that matches all slots combined:
 
 ```sh
-corefarm run -- make -j40                         # Linux
-make -j40 CC="corefarm gcc" CXX="corefarm g++"    # any OS
+/opt/corefarm/corefarm run -- make -j40                         # Linux
+make -j40 CC="/opt/corefarm/corefarm gcc" CXX="/opt/corefarm/corefarm g++"    # any OS
 ```
 
 `corefarmd` logs one line per job, so you can watch where work goes:
@@ -241,16 +253,16 @@ they would run in and which files a sandboxed job could not read.
 
 | Build system | How |
 |---|---|
-| anything (Linux) | `corefarm run -- <build command>` |
-| make | `make -jN CC="corefarm gcc" CXX="corefarm g++"` |
-| CMake | `cmake -DCMAKE_C_COMPILER_LAUNCHER=corefarm -DCMAKE_CXX_COMPILER_LAUNCHER=corefarm ..` |
+| anything (Linux) | `/opt/corefarm/corefarm run -- <build command>` |
+| make | `make -jN CC="/opt/corefarm/corefarm gcc" CXX="/opt/corefarm/corefarm g++"` |
+| CMake | `cmake -DCMAKE_C_COMPILER_LAUNCHER=/opt/corefarm/corefarm -DCMAKE_CXX_COMPILER_LAUNCHER=/opt/corefarm/corefarm ..` |
 | Ninja (via CMake) | as above, then `ninja -jN` |
-| Autotools | `./configure CC="corefarm gcc" CXX="corefarm g++"` |
+| Autotools | `./configure CC="/opt/corefarm/corefarm gcc" CXX="/opt/corefarm/corefarm g++"` |
 
 ### `corefarm run` (Linux)
 
 ```sh
-corefarm run [--intercept PROG,...] [--exec PROG,...] [--export DIR] -- <command> [args...]
+/opt/corefarm/corefarm run [--intercept PROG,...] [--exec PROG,...] [--export DIR] -- <command> [args...]
 ```
 
 Starts the build with a small `LD_PRELOAD` library (embedded in the
@@ -381,9 +393,9 @@ Off by default. Turn it on with `COREFARM_CACHE=1` or `[cache] enabled = true`
 in the config file:
 
 ```sh
-COREFARM_CACHE=1 corefarm run -- make -j64
-corefarm cache stats          # directory, entries, size
-corefarm cache clear
+COREFARM_CACHE=1 /opt/corefarm/corefarm run -- make -j64
+/opt/corefarm/corefarm cache stats          # directory, entries, size
+/opt/corefarm/corefarm cache clear
 ```
 
 Successful `-c` compiles are stored (object file, warnings) under a key in the
@@ -401,7 +413,7 @@ A team can share results through `corefarm cache serve`, a small HTTP(S)
 server with separate read and write tokens: CI uploads, developers download.
 
 ```sh
-corefarm cache serve --listen 0.0.0.0:7710 --dir /var/lib/corefarm/cache \
+/opt/corefarm/corefarm cache serve --listen 0.0.0.0:7710 --dir /var/lib/corefarm/cache \
     --read-token-file read.tokens --write-token-file write.tokens --tls /etc/corefarm/tls
 # CI:         COREFARM_CACHE_REMOTE=https://cache:7710 COREFARM_CACHE_TOKEN=<write token>
 # developers: [cache] remote = "https://cache:7710", remote_token = "<read token>", remote_read_only = true
@@ -441,9 +453,9 @@ Optional. Instead of giving every initiator a list of helpers, run one
 coordinator per farm:
 
 ```sh
-corefarm-coordinator --tls /etc/corefarm/tls                           # helpers and initiators: port 7690
-corefarm-helper --listen 0.0.0.0:7700 --tls DIR --coordinator coord:7690 --schedule 18:00-08:00
-corefarmd --tls DIR --coordinator coord:7690
+/opt/corefarm/corefarm-coordinator --tls /etc/corefarm/tls                           # helpers and initiators: port 7690
+/opt/corefarm/corefarm-helper --listen 0.0.0.0:7700 --tls DIR --coordinator coord:7690 --schedule 18:00-08:00
+/opt/corefarm/corefarmd --tls DIR --coordinator coord:7690
 ```
 
 Helpers register themselves; initiators get the usable helpers of their pool
@@ -535,18 +547,18 @@ helpers with `clang-cl` or the same `cl.exe`) are supported; see the
 **Mutual TLS.** Create certificates once and copy them to each machine:
 
 ```sh
-corefarm certs init ~/corefarm-ca             # ca.pem/.key, helper.pem/.key, initiator.pem/.key
-corefarm-helper --listen 0.0.0.0:7700 --tls DIR # needs ca.pem, helper.pem, helper.key
-corefarmd --helper buildbox1:7700 --tls DIR     # needs ca.pem, initiator.pem, initiator.key
+/opt/corefarm/corefarm certs init ~/corefarm-ca             # ca.pem/.key, helper.pem/.key, initiator.pem/.key
+/opt/corefarm/corefarm-helper --listen 0.0.0.0:7700 --tls DIR # needs ca.pem, helper.pem, helper.key
+/opt/corefarm/corefarmd --helper buildbox1:7700 --tls DIR     # needs ca.pem, initiator.pem, initiator.key
 ```
 
 One certificate per person or CI runner, join bundles and revocation:
 
 ```sh
-corefarm certs issue --ca ~/corefarm-ca --role initiator --name ci   # -> ~/corefarm-ca/ci/
-corefarm certs bundle --ca ~/corefarm-ca --name alice --coordinator coord:7690   # alice.tar
-corefarm certs list ~/corefarm-ca
-corefarm certs revoke --ca ~/corefarm-ca alice   # then copy revoked.txt to helpers/coordinator
+/opt/corefarm/corefarm certs issue --ca ~/corefarm-ca --role initiator --name ci   # -> ~/corefarm-ca/ci/
+/opt/corefarm/corefarm certs bundle --ca ~/corefarm-ca --name alice --coordinator coord:7690   # alice.tar
+/opt/corefarm/corefarm certs list ~/corefarm-ca
+/opt/corefarm/corefarm certs revoke --ca ~/corefarm-ca alice   # then copy revoked.txt to helpers/coordinator
 ```
 
 Both sides verify the other against the farm CA. Keep `ca.key` off the

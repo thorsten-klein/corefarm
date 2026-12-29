@@ -25,7 +25,7 @@ helper, join bundles for newcomers, and revocation.
 
    .. code-block:: console
 
-      $ corefarm certs init ~/corefarm-ca
+      $ /opt/corefarm/corefarm certs init ~/corefarm-ca
       $ ls ~/corefarm-ca
       ca.key  ca.pem  helper.key  helper.pem  initiator.key  initiator.pem  issued
 
@@ -54,9 +54,9 @@ helper, join bundles for newcomers, and revocation.
 
    .. code-block:: console
 
-      $ corefarm-helper --listen 0.0.0.0:7700 --tls /etc/corefarm/tls
-      $ corefarmd --helper buildbox1:7700=16 --tls ~/.config/corefarm/tls
-      $ corefarm-coordinator --tls /etc/corefarm/tls     # if you use one
+      $ /opt/corefarm/corefarm-helper --listen 0.0.0.0:7700 --tls /etc/corefarm/tls
+      $ /opt/corefarm/corefarmd --helper buildbox1:7700=16 --tls ~/.config/corefarm/tls
+      $ /opt/corefarm/corefarm-coordinator --tls /etc/corefarm/tls     # if you use one
 
 A helper started with ``--tls`` only accepts TLS connections whose client
 certificate was issued by the same CA and is not revoked. A daemon started
@@ -83,7 +83,7 @@ per user instead; each has its own name (CN):
 
 .. code-block:: console
 
-   $ corefarm certs issue --ca ~/corefarm-ca --role initiator --name alice
+   $ /opt/corefarm/corefarm certs issue --ca ~/corefarm-ca --role initiator --name alice
    wrote /home/me/corefarm-ca/alice/ca.pem
    wrote /home/me/corefarm-ca/alice/initiator.pem
    wrote /home/me/corefarm-ca/alice/initiator.key
@@ -109,7 +109,7 @@ the cache server or coordinator under its real name:
 
 .. code-block:: console
 
-   $ corefarm certs issue --ca ~/corefarm-ca --role helper --name cache \
+   $ /opt/corefarm/corefarm certs issue --ca ~/corefarm-ca --role helper --name cache \
          --san cache.example.com --san 10.0.0.5
    $ curl --cacert ~/corefarm-ca/ca.pem https://cache.example.com:7710/health
    ok
@@ -207,7 +207,7 @@ configuration.
 
 .. code-block:: console
 
-   $ corefarm certs bundle --ca ~/corefarm-ca --name bob \
+   $ /opt/corefarm/corefarm certs bundle --ca ~/corefarm-ca --name bob \
          --coordinator coord.example.com:7690 --cache https://cache.example.com:7710
    wrote bob.tar (certificate "bob", expires 2029-12-27)
 
@@ -255,7 +255,7 @@ The CA keeps a copy of every certificate it issues in ``CA-DIR/issued``:
 
 .. code-block:: console
 
-   $ corefarm certs list ~/corefarm-ca
+   $ /opt/corefarm/corefarm certs list ~/corefarm-ca
    NAME                     ROLE       EXPIRES     FINGERPRINT        SERIAL               STATUS
    alice                    initiator  2029-12-27  3f9c0a1b2c3d4e5f   5a1f...              valid
    bob                      initiator  2029-12-27  77e1d2c3b4a59687   4c2e...              valid
@@ -266,7 +266,7 @@ When a laptop is lost or someone leaves, revoke their certificates:
 
 .. code-block:: console
 
-   $ corefarm certs revoke --ca ~/corefarm-ca bob
+   $ /opt/corefarm/corefarm certs revoke --ca ~/corefarm-ca bob
 
 This revokes every certificate named ``bob`` (or, given a fingerprint or its
 first 8+ hex digits, just that one) by appending its SHA-256 fingerprint to
@@ -293,9 +293,9 @@ new directory, roll it out, then revoke the old one by its fingerprint:
 
 .. code-block:: console
 
-   $ corefarm certs issue --ca ~/corefarm-ca --role helper --name helper --out helper-2029
+   $ /opt/corefarm/corefarm certs issue --ca ~/corefarm-ca --role helper --name helper --out helper-2029
    $ # ... install helper-2029 on the helpers ...
-   $ corefarm certs revoke --ca ~/corefarm-ca 0b8a7c6d
+   $ /opt/corefarm/corefarm certs revoke --ca ~/corefarm-ca 0b8a7c6d
 
 Replacing the CA itself means a new ``certs init`` in a new directory and new
 certificates for every machine, since certificates of two CAs don't trust
@@ -318,7 +318,7 @@ CA don't trust each other):
 
 .. code-block:: console
 
-   $ corefarm certs init ~/corefarm-tls-new
+   $ /opt/corefarm/corefarm certs init ~/corefarm-tls-new
 
 .. _export-policy:
 

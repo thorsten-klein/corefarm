@@ -11,7 +11,7 @@ is free and on your machine otherwise.
 
 .. code-block:: console
 
-   $ corefarm tasks shaders.toml -j 64
+   $ /opt/corefarm/corefarm tasks shaders.toml -j 64
    [1/3] ok      blur.frag (0.4s)
    [2/3] ok      tonemap.frag (0.4s)
    [3/3] ok      pack (0.1s)
@@ -80,7 +80,7 @@ are errors; nothing runs then:
 
 .. code-block:: console
 
-   $ corefarm tasks broken.toml
+   $ /opt/corefarm/corefarm tasks broken.toml
    corefarm tasks: broken.toml: dependency cycle: link -> compile -> link
 
 Where tasks run
@@ -162,7 +162,7 @@ Generate the task file from the sources, for example in a build step:
 .. code-block:: console
 
    $ mkdir -p build/shaders && python3 gen_shader_tasks.py
-   $ corefarm tasks build/shaders.toml -j 128
+   $ /opt/corefarm/corefarm tasks build/shaders.toml -j 128
 
 ``glslc`` reads only the shader and its includes from the project and
 writes one file, which makes it a good remote task. On the helper it runs

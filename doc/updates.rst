@@ -118,7 +118,8 @@ is one file per version, target and program:
        x86_64-pc-windows-msvc/      corefarm.exe  corefarmd.exe  corefarm-helper.exe  ...
 
 The easiest way to fill it is to download the release archives and
-``SHA256SUMS`` from the release page and drop them into the directory:
+``SHA256SUMS`` from the release page and drop them into the directory. ``v0.3.0`` is only an
+example; there is :ref:`no release yet <download>`:
 
 .. code-block:: console
 

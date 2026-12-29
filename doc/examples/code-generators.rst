@@ -26,7 +26,7 @@ Example: protobuf
 
 .. code-block:: console
 
-   $ corefarm run --exec protoc -- make -j64
+   $ /opt/corefarm/corefarm run --exec protoc -- make -j64
 
 Each ``protoc`` call in the build runs on a helper. ``protoc`` itself and its
 libraries come from your machine through the sandbox; helpers need nothing
@@ -37,7 +37,7 @@ Example: several tools
 
 .. code-block:: console
 
-   $ corefarm run --exec protoc,flatc,glslangValidator -- ninja -C build -j64
+   $ /opt/corefarm/corefarm run --exec protoc,flatc,glslangValidator -- ninja -C build -j64
 
 To allow the same tools for every build, list them once in the
 :doc:`configuration file <../configuration/config-file>` instead
@@ -71,7 +71,7 @@ Scripts work too, as long as everything they call follows the rules above:
 
 .. code-block:: console
 
-   $ COREFARM_EXEC=sh corefarm sh -c './gen-tables.sh > src/tables.c'
+   $ COREFARM_EXEC=sh /opt/corefarm/corefarm sh -c './gen-tables.sh > src/tables.c'
 
 The log line shows where it ran:
 

@@ -17,7 +17,7 @@ Nothing runs remotely
 
    .. code-block:: console
 
-      $ COREFARM_VERBOSE=1 corefarm cc -c x.c -o x.o
+      $ COREFARM_VERBOSE=1 /opt/corefarm/corefarm cc -c x.c -o x.o
       corefarm: corefarmd not reachable at /run/user/1000/corefarm.sock (...); running locally
 
    Start ``corefarmd``, or set :envvar:`COREFARM_SOCKET` to the same value for
@@ -200,7 +200,7 @@ Find out what a job reads
 
    .. code-block:: console
 
-      $ COREFARM_FS_TRACE=/tmp/fs-trace.log corefarm-helper --listen ...
+      $ COREFARM_FS_TRACE=/tmp/fs-trace.log /opt/corefarm/corefarm-helper --listen ...
 
    Every file request of every job is appended to the file:
 

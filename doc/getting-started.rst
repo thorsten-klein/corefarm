@@ -1,89 +1,59 @@
 Getting started
 ===============
 
-This guide takes you from nothing to a distributed build in a few minutes,
-along one path: **install, start helpers, corefarm init, corefarm doctor,
-build**. You need:
+This guide takes you from nothing to a distributed build in a few minutes:
+**set up the coordinator, add your machines, check, build**. You need:
 
-* an **initiator**: the machine where you run your build,
-* one or more **helpers**: machines that donate CPU cores,
+* one machine that is always on, for the **coordinator**. It knows all other
+  machines and has the web UI,
+* the machines that build. Each one can send its builds to the farm
+  (**initiator**) and run jobs for others (**helper**),
 * a C or C++ project that builds with gcc or clang.
 
 To try corefarm on a single machine first, see
-:doc:`examples/single-machine`.
+:doc:`examples/single-machine`. For a farm without a coordinator, see
+:ref:`below <without-coordinator>`.
 
-1. Install
-----------
+1. Set up the coordinator
+-------------------------
 
-On every machine (initiator and helpers):
-
-.. code-block:: console
-
-   $ curl -fsSL https://github.com/thorsten-klein/corefarm/releases/latest/download/install.sh | sh
-   $ corefarm --version
-   corefarm 0.1.0
-
-The script downloads the archive for your machine, checks it and puts the four
-binaries on your ``PATH``. Packages, Windows and building from source are
-covered in :doc:`installation`.
-
-2. Start a helper
------------------
-
-On each machine that should donate cores, as a **normal user** (not root):
+:ref:`Download <download>` ``corefarm-<version>-all-systems.tar.gz``. Unpack it
+on the coordinator's machine and run the setup script:
 
 .. code-block:: console
 
-   $ corefarm-helper --listen 0.0.0.0:7700 --slots 16
-   [corefarm-helper] listening on 0.0.0.0:7700 (slots: 16, sandbox: yes, network: isolated, tls: no)
+   $ tar xf corefarm-<version>-all-systems.tar.gz
+   $ cd corefarm-<version>-all-systems
+   $ ./setup.sh          # Windows: setup.cmd
 
-``--slots`` is the number of jobs this machine accepts at once: usually its
-number of cores, or fewer if someone works on it. ``sandbox: yes`` means the
-helper can run your build's own compiler (exec mode) and needs nothing else
-installed; with ``no``, a preceding ``exec jobs disabled: ...`` line tells you
-why (see :ref:`sandbox-requirements`), and the helper needs the same compiler
-as the initiator (compile mode). To keep it running, see
-:doc:`configuration/services`.
+It asks for what it needs, creates the certificates and starts the services.
+Give it a **password for the web UI**. Only then can other machines open the web
+UI and download corefarm from it.
 
-.. warning::
+2. Add your machines
+--------------------
 
-   Without TLS anyone who can reach port 7700 can submit jobs. That is fine
-   for a first test on a trusted network. Set up TLS before real use, see
-   :doc:`security`.
-
-3. Tell corefarm where the helpers are
---------------------------------------
-
-On your machine:
+Open ``http://HOST:7680/``, where ``HOST`` is the coordinator's machine. Sign in
+as ``admin`` and click *Add a machine*. Copy the command for the system of the new
+machine and run it there. On Linux it looks like this:
 
 .. code-block:: console
 
-   $ corefarm init --helper buildbox1:7700=16 --helper buildbox2:7700=16
-   wrote /home/me/.config/corefarm/config.toml
-   corefarmd is started on demand by builds.
+   $ curl -fsS http://HOST:7680/install.sh | sh -s CODE
 
-   Checking the setup (corefarm doctor):
-   ...
+It downloads corefarm from your coordinator, not from the internet. The machine
+is then a helper and an initiator. You can switch both roles in the web UI.
+Each code is for one machine. Details: :ref:`setup-script`.
 
-``corefarm init`` writes ``~/.config/corefarm/config.toml``. Run without
-options in a terminal, it asks for the helpers (or a coordinator), directories
-outside your project that builds read, and whether to turn on the result
-cache. If your farm has a coordinator, use ``--coordinator HOST:7690``
-instead of ``--helper``; if your admin gave you a bundle with certificates,
-``--join BUNDLE`` sets up TLS as well (see :ref:`init-join`). All options are
-in :doc:`configuration/doctor`.
-
-You don't need to start ``corefarmd`` yourself: the first build that needs it
-starts it in the background, logging to
-``~/.local/state/corefarm/corefarmd.log``. To start it with your login
-session instead, add ``--service`` (systemd user unit).
-
-4. Check the setup
+3. Check the setup
 ------------------
 
+On Linux, the programs are in ``/opt/corefarm``; for other places see
+:ref:`program-path`. Run this on a machine that you added:
+
 .. code-block:: console
 
-   $ corefarm doctor
+   $ /opt/corefarm/corefarm doctor
 
    Configuration
      ✓ config file /home/me/.config/corefarm/config.toml
@@ -105,12 +75,16 @@ session instead, add ``--service`` (systemd user unit).
    ...
    1 problems keep jobs from going to helpers (1 warnings); fixes are above.
 
+You don't need to start ``corefarmd`` yourself: the first build that needs it
+starts it in the background, logging to
+``~/.local/state/corefarm/corefarmd.log``.
+
 Every ``✗`` comes with the fix. Then ask where the jobs of *your* build would go:
 
 .. code-block:: console
 
    $ cd my-project
-   $ corefarm doctor -- make -j24
+   $ /opt/corefarm/corefarm doctor -- make -j24
 
    Command
      · traced `make -j24`: stopped the build after 3 intercepted commands
@@ -128,12 +102,12 @@ In this trace mode the build's compilers run locally and are only recorded;
 the build is stopped after a few compile jobs. Exit code 1 means something
 keeps jobs local.
 
-5. Build
+4. Build
 --------
 
 .. code-block:: console
 
-   $ corefarm run -- make -j24
+   $ /opt/corefarm/corefarm run -- make -j24
    ...
    [corefarm] build finished in 41.2 s: 412 jobs (380 remote, 32 local, 0 cached, 0 fallback), cache hits 0 %
 
@@ -149,7 +123,7 @@ you prefer to be explicit, use the wrapper:
 
 .. code-block:: console
 
-   $ make -j24 CC="corefarm gcc" CXX="corefarm g++"
+   $ make -j24 CC="/opt/corefarm/corefarm gcc" CXX="/opt/corefarm/corefarm g++"
 
 Reading the build summary
 ~~~~~~~~~~~~~~~~~~~~~~~~~
@@ -181,26 +155,50 @@ the reason) in ``~/.local/state/corefarm/corefarmd.log``, or in its terminal
 when you started it yourself. Set ``COREFARM_VERBOSE=1`` to have the wrapper
 print fallback reasons in your build output, too.
 
-Optional: a coordinator
------------------------
+.. _without-coordinator:
 
-With more than a few helpers or several developers, run one coordinator. It
-finds the helpers, shares them fairly and shows every build, labeled with its
-project, directory and command, in a web UI:
+Without a coordinator
+---------------------
+
+For a first test, you can also start everything by hand. Copy the programs of the
+:ref:`archive <archives>` to ``/opt/corefarm`` on all machines.
+
+On each machine that donates cores, as a **normal user** (not root):
 
 .. code-block:: console
 
-   coord$ corefarm-coordinator
-   buildbox1$ corefarm-helper --listen 0.0.0.0:7700 --coordinator coord:7690
-   me$ corefarm init --coordinator coord:7690 --force
+   $ /opt/corefarm/corefarm-helper --listen 0.0.0.0:7700 --slots 16
+   [corefarm-helper] listening on 0.0.0.0:7700 (slots: 16, sandbox: yes, network: isolated, tls: no)
 
-See :doc:`configuration/corefarm-coordinator` and :doc:`examples/team-farm`.
+``--slots`` is the number of jobs this machine accepts at once: usually its
+number of cores, or fewer if someone works on it. ``sandbox: yes`` means the
+helper can run your build's own compiler (exec mode) and needs nothing else
+installed. With ``no``, a line before it tells you why (see
+:ref:`sandbox-requirements`). Then the helper needs the same compiler as the
+initiator (compile mode).
+
+.. warning::
+
+   Without TLS anyone who can reach port 7700 can submit jobs. That is fine
+   for a first test on a trusted network. Set up TLS before real use, see
+   :doc:`security`.
+
+On your machine, tell corefarm where the helpers are:
+
+.. code-block:: console
+
+   $ /opt/corefarm/corefarm init --helper buildbox1:7700=16 --helper buildbox2:7700=16
+   wrote /home/me/.config/corefarm/config.toml
+
+Without options, ``corefarm init`` asks for the values. All options are in
+:doc:`configuration/doctor`.
 
 Next steps
 ----------
 
-* Secure the farm with mutual TLS: :doc:`security`.
-* Run helpers as services: :doc:`configuration/services`.
+* Set up the web UI and the limits of each machine:
+  :doc:`configuration/corefarm-coordinator`.
+* How the certificates and join codes work: :doc:`security`.
 * Reuse results of identical compiles: :doc:`cache`.
 * Keep settings in a file: :doc:`configuration/config-file`.
 * Recipes for CMake, Ninja, autotools and more: :doc:`examples/build-systems`.
