@@ -133,6 +133,8 @@ pub struct DaemonStatus {
     pub project: String,
     /// Paths of the request that sandboxed jobs started in `cwd` could not read.
     pub unexported: Vec<String>,
+    /// The coordinator offers the helper on this machine, which isn't used.
+    pub own_helper: bool,
 }
 
 #[cfg(test)]

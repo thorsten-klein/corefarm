@@ -214,6 +214,9 @@ fn check_farm(r: &mut Report, st: &DaemonStatus) {
         check_helper(r, h);
     }
     let remote: u32 = st.helpers.iter().filter(|h| usable(h)).map(|h| h.slots).sum();
+    if remote == 0 && only_own_helper(st) {
+        return;
+    }
     if remote == 0 {
         r.add(FARM, Level::Fail, "no helper takes jobs right now: every job runs locally");
         return;
@@ -225,12 +228,22 @@ fn check_farm(r: &mut Report, st: &DaemonStatus) {
         .fix(format!("build with at least -j{total} (e.g. corefarm run -- make -j{total})"));
 }
 
+/// Everything works, but the farm has no other machine yet.
+fn only_own_helper(st: &DaemonStatus) -> bool {
+    st.own_helper && st.helpers.iter().all(|h| h.retired)
+}
+
 fn check_coordinator(r: &mut Report, st: &DaemonStatus) {
     if st.coordinators.is_empty() {
         return;
     }
     let all = st.coordinators.join(", ");
     match (&st.coordinator, &st.coordinator_error) {
+        (Some(c), _) if only_own_helper(st) => {
+            r.add(FARM, Level::Info, format!("coordinator {c}: only offers the helper on this machine"))
+                .detail("the local slots already use its cores, so every job runs locally for now")
+                .fix("add another machine to the farm (\"Add a machine\" in the coordinator's web UI)");
+        }
         (Some(c), _) => {
             let n = st.helpers.iter().filter(|h| h.from_coordinator && !h.retired).count();
             let level = if n == 0 { Level::Fail } else { Level::Ok };

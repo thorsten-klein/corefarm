@@ -487,7 +487,7 @@ const linux = {
 };
 const windows = {
   ext: "zip", shell: "in PowerShell", noTls: "-NoTls", and: "\n",
-  corefarm: '& "$env:ProgramFiles\\corefarm\\corefarm.exe"',
+  corefarm: String.raw`& "$env:ProgramFiles\corefarm\corefarm.exe"`,
   install: (web, role, join) => `irm ${web}/install.ps1 | iex; corefarm-join ${role}${join}`,
   manual: (file, join) => {
     const name = file.replace(".zip", "");

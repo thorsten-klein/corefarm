@@ -7,6 +7,22 @@
 # or corefarm-join initiator CODE.
 # OPTIONs go to setup.cmd, or to `corefarm init` for only an initiator.
 # CODE is a join code. In a farm without TLS it is the address of the coordinator.
+function Install-CorefarmInitiator([string]$Unpacked) {
+    # The programs of a helper on this machine are used, too.
+    $programs = Join-Path $env:ProgramFiles 'corefarm'
+    if (-not (Test-Path (Join-Path $programs 'corefarmd.exe'))) {
+        $programs = Join-Path $env:LOCALAPPDATA 'Programs\corefarm'
+        New-Item -ItemType Directory -Force $programs | Out-Null
+        foreach ($f in 'corefarm.exe', 'corefarmd.exe') { Copy-Item (Join-Path $Unpacked $f) $programs -Force }
+    }
+    $path = [Environment]::GetEnvironmentVariable('Path', 'User')
+    if ("$path;$env:Path".Split(';') -notcontains $programs) {
+        [Environment]::SetEnvironmentVariable('Path', "$path;$programs".Trim(';'), 'User')
+        $env:Path += ";$programs"
+    }
+    return Join-Path $programs 'corefarm.exe'
+}
+
 function corefarm-join {
     $ErrorActionPreference = 'Stop'
     $ProgressPreference = 'SilentlyContinue'
@@ -34,21 +50,10 @@ function corefarm-join {
             if ($role -eq 'helper') { return }
             $options = @()
         }
-        # The programs of a helper on this machine are used, too.
-        $programs = Join-Path $env:ProgramFiles 'corefarm'
-        if (-not (Test-Path (Join-Path $programs 'corefarmd.exe'))) {
-            $programs = Join-Path $env:LOCALAPPDATA 'Programs\corefarm'
-            New-Item -ItemType Directory -Force $programs | Out-Null
-            foreach ($f in 'corefarm.exe', 'corefarmd.exe') { Copy-Item (Join-Path $unpacked $f) $programs -Force }
-        }
-        $path = [Environment]::GetEnvironmentVariable('Path', 'User')
-        if ("$path;$env:Path".Split(';') -notcontains $programs) {
-            [Environment]::SetEnvironmentVariable('Path', "$path;$programs".Trim(';'), 'User')
-            $env:Path += ";$programs"
-        }
+        $corefarm = Install-CorefarmInitiator $unpacked
         $from = '--coordinator'
         if ($code.Contains('/')) { $from = '--join' }
-        & (Join-Path $programs 'corefarm.exe') init --yes $from $code @options
+        & $corefarm init --yes $from $code @options
         if ($LASTEXITCODE) { throw 'corefarm init failed, see above' }
     } finally { Remove-Item -Recurse -Force $dir }
 }

@@ -4,6 +4,7 @@
 use std::collections::HashMap;
 use std::path::{Path, PathBuf};
 use std::sync::Mutex;
+use std::sync::atomic::{AtomicBool, Ordering};
 
 use corefarm_proto::status::DaemonStatus;
 
@@ -17,11 +18,17 @@ pub struct Notes {
     helpers: Mutex<HashMap<String, String>>,
     /// Connected coordinator, or the last connection error.
     coordinator: Mutex<(Option<String>, Option<String>)>,
+    /// Whether the coordinator offers the helper on this machine.
+    own_helper: AtomicBool,
 }
 
 impl Notes {
     pub fn helper_failed(&self, addr: &str, why: String) {
         self.helpers.lock().unwrap().insert(addr.to_owned(), why);
+    }
+
+    pub fn own_helper(&self, offered: bool) {
+        self.own_helper.store(offered, Ordering::Relaxed);
     }
 
     pub fn helper_ok(&self, addr: &str) {
@@ -77,6 +84,7 @@ pub fn status(
         system_roots: SYSTEM_ROOTS.iter().map(ToString::to_string).collect(),
         project: project.as_ref().map(|p| p.display().to_string()).unwrap_or_default(),
         unexported: project.map(|p| unexported(&facts.exports, &p, paths)).unwrap_or_default(),
+        own_helper: notes.own_helper.load(Ordering::Relaxed),
     }
 }
 
