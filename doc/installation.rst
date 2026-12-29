@@ -209,11 +209,22 @@ Every answer is also an option, for example for scripts:
 
 .. _upgrade:
 
-To **upgrade**, download the new package and run:
+To **upgrade** a helper or an initiator, run:
+
+.. code-block:: console
+
+   $ /opt/corefarm/corefarm upgrade
+
+It gets the newest version from your coordinator. This uses the certificate of the
+machine. In a farm without TLS, nothing proves who sent the file.
+
+On the coordinator, or without one, download the new package first:
 
 .. code-block:: console
 
    $ /opt/corefarm/corefarm upgrade corefarm-<version>-all-systems.tar.gz
+
+Older versions of ``corefarm`` always need the file.
 
 It replaces the programs and restarts the services. Config, certificates and
 state are kept. It works on every machine with a setup from an archive: the

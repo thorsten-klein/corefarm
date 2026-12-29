@@ -715,14 +715,17 @@ function machineFacts(m) {
 /** The version of one program on a machine, and a button to upgrade it. */
 function versionLine(kind, label, a) {
   let action = "";
+  const program = a.target?.includes("linux") ? "/opt/corefarm/corefarm" : "corefarm";
   if (a.upgrading) {
     action = `Upgrade to ${esc(a.update)} requested. It starts when no job is running. If nothing happens, run on the machine:
-      <code>corefarm upgrade FILE</code>`;
+      <code>${program} upgrade</code>`;
   } else if (a.update) {
     const off = canEdit && a.online ? "" : " disabled";
     action = `<button data-upgrade="${esc(pathOf(kind, a.name))}"${off}>Upgrade to ${esc(a.update)}</button>`;
   }
-  return `<div><dt>${esc(label)}</dt><dd>${esc(a.version ?? "unknown until it connects")} ${action}</dd></div>`;
+  // Older programs only report it every 10 minutes, not when they connect.
+  const missing = a.online ? "not reported yet, this can take 10 minutes" : "unknown until it connects";
+  return `<div><dt>${esc(label)}</dt><dd>${esc(a.version ?? missing)} ${action}</dd></div>`;
 }
 
 function machineVersions(m) {

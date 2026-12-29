@@ -26,8 +26,8 @@ use std::time::{Duration, Instant, SystemTime};
 
 use anyhow::{Context, Result, bail};
 use corefarm_proto::update::{
-    AgentBuild, CHUNK, HELPER, PROGRAMS, UpdateOffer, Version, binary_name, current_target, sha256_file, sha256_hex,
-    target_fit,
+    AgentBuild, CHUNK, HELPER, PACKAGE, PROGRAMS, UpdateOffer, Version, binary_name, current_target, sha256_file,
+    sha256_hex, target_fit,
 };
 use corefarm_proto::{Conn, CoordReply, write_frame};
 use serde::Serialize;
@@ -446,6 +446,11 @@ impl Coordinator {
         build: AgentBuild,
         want: Option<String>,
     ) -> Result<()> {
+        if build.program == PACKAGE {
+            // Somebody runs `corefarm upgrade`; this is no agent.
+            let offer = self.package(&build.target).map(|(offer, _)| offer);
+            return write_frame(conn, &CoordReply::Update(offer));
+        }
         let offer = self.updates.offer(&build.program, &build.target, want.as_deref()).map(|(a, p)| a.offer(p));
         let pending = offer.as_ref().filter(|o| o.applies_to(&build.version)).map(|o| o.version.clone());
         if let Some(v) = &pending {
@@ -476,10 +481,15 @@ impl Coordinator {
 
     /// `UpdateFetch`: streams the file in [`CHUNK`]s, then an empty one.
     pub(crate) fn update_fetch(&self, conn: &mut dyn Conn, program: &str, version: &str, target: &str) -> Result<()> {
-        let Some(a) = self.updates.find(program, version, target) else {
+        let path = if program == PACKAGE {
+            self.package(target).filter(|(offer, _)| offer.version == version).map(|(_, path)| path)
+        } else {
+            self.updates.find(program, version, target).map(|a| a.path)
+        };
+        let Some(path) = path else {
             return write_frame(conn, &CoordReply::Rejected(format!("no {program} {version} for {target}")));
         };
-        let mut f = fs::File::open(&a.path).with_context(|| format!("open {}", a.path.display()))?;
+        let mut f = fs::File::open(&path).with_context(|| format!("open {}", path.display()))?;
         let mut buf = vec![0u8; CHUNK];
         loop {
             let n = f.read(&mut buf)?;
@@ -489,7 +499,7 @@ impl Coordinator {
             write_frame(conn, &CoordReply::UpdateData(buf[..n].to_vec()))?;
         }
         write_frame(conn, &CoordReply::UpdateData(Vec::new()))?;
-        eprintln!("[coordinator] update: sent {program} {} ({})", a.version, a.target);
+        eprintln!("[coordinator] update: sent {program} {version} ({target})");
         Ok(())
     }
 
@@ -750,6 +760,23 @@ mod tests {
         conn.set_position(0);
         assert!(matches!(read_frame(&mut conn).unwrap(), CoordReply::Rejected(_)));
         assert!(!agent_version().is_empty());
+        let _ = fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn serves_packages() {
+        let dir = temp_dir("packages");
+        let c = coordinator(&dir, None);
+        assert!(c.package(LINUX).is_none());
+        fs::create_dir_all(c.download_dir()).unwrap();
+        // Without a version in the name, nobody can tell whether it is newer.
+        fs::write(c.download_dir().join(format!("corefarm-{LINUX}.tar.gz")), b"old").unwrap();
+        assert!(c.package(LINUX).is_none());
+        fs::remove_file(c.download_dir().join(format!("corefarm-{LINUX}.tar.gz"))).unwrap();
+        fs::write(c.download_dir().join(format!("corefarm-v1.2.0-dev.3-{LINUX}.tar.gz")), b"new").unwrap();
+        let (offer, _) = c.package("x86_64-unknown-linux-gnu").unwrap();
+        assert_eq!((offer.version.as_str(), offer.size, offer.sha256), ("1.2.0-dev.3", 3, sha256_hex(b"new")));
+        assert!(c.package("aarch64-unknown-linux-musl").is_none());
         let _ = fs::remove_dir_all(&dir);
     }
 

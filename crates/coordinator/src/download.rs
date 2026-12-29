@@ -15,7 +15,7 @@ use std::ffi::OsStr;
 use std::path::{Path, PathBuf};
 use std::time::SystemTime;
 
-use corefarm_proto::update::sha256_file;
+use corefarm_proto::update::{UpdateOffer, Version, sha256_file, target_fit};
 
 use crate::Coordinator;
 use crate::http::{Request, Response};
@@ -122,6 +122,17 @@ impl Coordinator {
             }
         }
         newest.into_iter().map(|(target, (_, name, path))| (target, (name, path))).collect()
+    }
+
+    /// The archive for a machine with this target, for `corefarm upgrade`.
+    pub fn package(&self, agent: &str) -> Option<(UpdateOffer, PathBuf)> {
+        let found = self.downloads().into_iter().filter_map(|(t, d)| Some((target_fit(t, agent)?, t, d)));
+        let (_, target, (name, path)) = found.max_by_key(|(fit, ..)| *fit)?;
+        let version = name.strip_prefix("corefarm-")?.split_once(&format!("-{target}"))?.0;
+        let version = Version::parse(version)?.to_string();
+        let size = path.metadata().ok()?.len();
+        let sha256 = sha256_file(&path).map_err(|e| eprintln!("[coordinator] package: {e:#}")).ok()?;
+        Some((UpdateOffer { version, sha256, size, pinned: false }, path))
     }
 
     /// `{target: {file, sha256}}` for the dialog.
