@@ -72,8 +72,10 @@ More than compiles
    :caption: User guide
 
    getting-started
+   integration
    concepts
    comparison
+   benchmark
    installation
    cache
    tasks
@@ -99,6 +101,7 @@ More than compiles
 
    examples/single-machine
    examples/build-systems
+   examples/llvm
    examples/team-farm
    examples/mixed-os
    examples/visual-studio

@@ -1,0 +1,11 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 720 150" font-family="Lato, Helvetica, Arial, sans-serif" font-size="15" role="img" aria-label="Build time in seconds: one PC 35.1, PC and one helper 20.6, result cache 2.7">
+<text x="138" y="31" text-anchor="end" fill="#404040">One PC</text>
+<path d="M150 12h506.0a4 4 0 0 1 4 4v20a4 4 0 0 1-4 4h-506.0z" fill="#2a8c3f"/>
+<text x="668.0" y="31" fill="#404040" font-weight="bold">35.1 s</text>
+<text x="138" y="75" text-anchor="end" fill="#404040">PC and one helper</text>
+<path d="M150 56h295.3a4 4 0 0 1 4 4v20a4 4 0 0 1-4 4h-295.3z" fill="#2a8c3f"/>
+<text x="457.3" y="75" fill="#404040" font-weight="bold">20.6 s</text>
+<text x="138" y="119" text-anchor="end" fill="#404040">Result cache</text>
+<path d="M150 100h35.2a4 4 0 0 1 4 4v20a4 4 0 0 1-4 4h-35.2z" fill="#2a8c3f"/>
+<text x="197.2" y="119" fill="#404040" font-weight="bold">2.7 s</text>
+<path d="M150 4V140" stroke="#999" stroke-width="1"/></svg>
