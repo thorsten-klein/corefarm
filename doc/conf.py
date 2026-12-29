@@ -56,21 +56,6 @@ copybutton_prompt_text = r"\$ "
 copybutton_prompt_is_regexp = True
 copybutton_only_copy_prompt_lines = False
 
-# PDF (``sphinx-build -M latexpdf``), attached to every release. XeLaTeX with
-# DejaVu fonts, because the diagrams use box-drawing characters.
-latex_engine = "xelatex"
-latex_use_xindy = False
-latex_documents = [("index", "corefarm.tex", f"corefarm {release} documentation", author, "manual")]
-latex_elements = {
-    "fontpkg": r"""
-\setmainfont{DejaVu Serif}
-\setsansfont{DejaVu Sans}
-\setmonofont{DejaVu Sans Mono}[Scale=0.85]
-""",
-    "papersize": "a4paper",
-    "pointsize": "10pt",
-}
-
 
 def _page_url(app, page):
     """The public address of a page. The start page has the short one."""

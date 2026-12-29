@@ -144,10 +144,9 @@ The version comes from the git tags, not from ``Cargo.toml``. To make a release:
    with ``v``.
 3. Write the notes, or let GitHub generate them. Click *Publish release*.
 
-The *Build* workflow then builds this version and adds the files to the release: the
-archive for all systems (``packaging/bundle.sh``), the archives for each system, the
-documentation PDF and ``SHA256SUMS``. It does not change the notes. This takes some
-minutes.
+The *Build* workflow then builds this version and adds one file to the release: the
+package for all systems (``packaging/bundle.sh``). It does not change the notes. This
+takes some minutes.
 
 A pushed tag alone makes no release. It only changes the version of later builds.
 
@@ -172,10 +171,6 @@ prints it:
 commits since the tag. The version after a release is higher than the release, so
 helpers install these builds, too.
 
-To build the assets again for an existing tag (for example after a failed
-run), start the *Build* workflow manually and enter the tag; the files of the
-release are replaced.
-
-The PDF is built with ``sphinx-build -M latexpdf doc doc/_build`` and needs
-XeLaTeX and the DejaVu fonts (``texlive-xetex``, ``texlive-latex-extra``,
-``fonts-dejavu`` on Debian and Ubuntu).
+To build the package again for an existing tag (for example after a failed
+run), start the *Build* workflow manually and enter the tag. The package of the
+release is replaced.

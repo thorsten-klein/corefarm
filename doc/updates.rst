@@ -148,21 +148,18 @@ is one file per version, target and program:
        aarch64-unknown-linux-musl/  ...
        x86_64-pc-windows-msvc/      corefarm.exe  corefarmd.exe  corefarm-helper.exe  ...
 
-The easiest way to fill it is to download the release archives and
-``SHA256SUMS`` from the release page and drop them into the directory. ``v0.3.0`` is only an
-example; there is :ref:`no release yet <download>`:
+The easiest way is the upgrade in the web UI. To fill the directory by hand, unpack
+the package of the release and copy its archives into the directory:
 
 .. code-block:: console
 
-   $ cd /var/lib/corefarm/updates
-   $ curl -LO https://github.com/thorsten-klein/corefarm/releases/download/v0.3.0/SHA256SUMS
-   $ curl -LO https://github.com/thorsten-klein/corefarm/releases/download/v0.3.0/corefarm-v0.3.0-x86_64-unknown-linux-musl.tar.gz
-   $ curl -LO https://github.com/thorsten-klein/corefarm/releases/download/v0.3.0/corefarm-v0.3.0-x86_64-pc-windows-msvc.zip
+   $ tar xf corefarm-v0.3.0-all-systems.tar.gz
+   $ cp corefarm-v0.3.0-all-systems/packages/* /var/lib/corefarm/updates/
 
-Within 10 seconds the coordinator checks each archive against
-``SHA256SUMS`` (when it lists the archive) and unpacks its programs into
-``0.3.0/<target>/``. An archive that fails the check is not offered, and the
-coordinator logs why. Archive names follow the release convention
+Within 10 seconds the coordinator unpacks the programs into
+``0.3.0/<target>/``. If you put a ``SHA256SUMS`` file next to the archives, it checks
+them first. An archive that fails the check is not offered, and the
+coordinator logs why. Archive names are
 ``corefarm-<version>-<target>.tar.gz`` (or ``.zip``); a leading ``v`` in the
 version is fine.
 
