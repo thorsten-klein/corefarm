@@ -3,6 +3,7 @@
 # Sets up corefarm services from the unpacked Linux archive, all in one
 # directory (default: /opt/corefarm). Asks for what it needs; every answer can
 # also be given as an option. Run it again to upgrade.
+# Other machines run it with the command of the web UI ("Add a machine").
 #
 #   ./setup.sh
 #
@@ -24,18 +25,14 @@ Asks for every value that is not given as an option.
   --prefix DIR       where to install (default: /opt/corefarm)
   --address HOST     name or IP under which other machines reach this one
                      (default: this machine's main IP)
-  --join CODE        join code from the coordinator: gives its address and the certificates.
-                     Or just HOST:PORT, with --tls or --no-tls
-  --password-file FILE              file with the password (first line).
-                     Coordinator: login of the web UI, as user admin; the UI is then open to
-                     the network. Without a password, only this machine can open it.
-                     Helper with --join HOST:PORT: gets the certificates with this password
+  --join CODE        for all other machines: join code from the coordinator's web UI. It gives
+                     the address and the certificates. Or just HOST:PORT, with --tls or --no-tls
+  --password-file FILE              file with the password (first line) for the web UI, user admin.
+                     Other machines can only open the web UI, and be added, if it has a password
   --slots N          jobs the helper runs at once (default: number of CPUs)
   --tls DIR          use existing certificates: ca.pem, helper.pem and helper.key in DIR
   --new-certs        create new certificates (default with --coordinator)
   --no-tls           no certificates: anyone on the network can run jobs here
-  --user NAME        create a join code for a developer machine
-  --no-user          don't create one
   --firewall, --no-firewall         open the ports in ufw?
   --no-start         install only, don't enable or start the services
   -y, --yes          don't ask, use the defaults
@@ -78,11 +75,10 @@ join=
 slots=
 tls=
 code=
-certs= # path, code, password, new, none or keep
+certs= # path, code, new, none or keep
 password=
-user=
-want_user=
 initiator= # a user, or - for none
+initiator_given=
 firewall=
 start=yes
 uninstall=no
@@ -92,7 +88,7 @@ interactive=no
 
 while [ $# -gt 0 ]; do
     case $1 in
-        --prefix | --address | --join | --slots | --tls | --user | --initiator | --password-file)
+        --prefix | --address | --join | --slots | --tls | --initiator | --password-file)
             [ -n "${2:-}" ] || die "$1 needs a value"
             case $1 in
                 --prefix) prefix=${2%/} ;;
@@ -100,8 +96,7 @@ while [ $# -gt 0 ]; do
                 --join) join=$2 ;;
                 --slots) slots=$2 ;;
                 --tls) tls=$2 certs=path ;;
-                --user) user=$2 want_user=yes ;;
-                --initiator) initiator=$2 ;;
+                --initiator) initiator=$2 initiator_given=yes ;;
                 --password-file)
                     [ -r "$2" ] || die "can't read $2"
                     password=$(head -n 1 "$2" | tr -d '\r')
@@ -118,7 +113,6 @@ while [ $# -gt 0 ]; do
         --no-initiator) initiator=- ;;
         --new-certs) certs=new ;;
         --no-tls) certs=none ;;
-        --no-user) want_user=no ;;
         --firewall) firewall=yes ;;
         --no-firewall) firewall=no ;;
         --no-start) start=no ;;
@@ -162,17 +156,6 @@ ok_slots() {
         *) return 0 ;;
     esac
     return 1
-}
-ok_user() {
-    case $1 in
-        '' | [.-]* | *[!A-Za-z0-9._-]*) echo "only letters, digits and . _ - are allowed" ;;
-        *) return 0 ;;
-    esac
-    return 1
-}
-ok_user_or_none() {
-    local name="$1"
-    [ "$name" = "-" ] || ok_user "$name"
 }
 ok_account_or_none() {
     local name="$1"
@@ -247,7 +230,6 @@ check --address "$address" ok_host
 check --join "$join" ok_join
 check --slots "$slots" ok_slots
 check --tls "$tls" ok_tls
-check --user "$user" ok_user
 check --initiator "$initiator" ok_account_or_none
 [ "$upgrade" = yes ] || command -v systemctl >/dev/null 2>&1 || die "needs systemd"
 
@@ -309,7 +291,6 @@ version=${version:-$(version_of "$src")}
 old_version=
 if [ "$upgrade" = yes ]; then
     interactive=no
-    want_user=no
     initiator=-
     prefix=${prefix:-/opt/corefarm}
     [ -x "$prefix/corefarm" ] || die "there is no corefarm in $prefix"
@@ -352,6 +333,9 @@ installed() {
 default=$(installed corefarm-coordinator)
 [ "$interactive" = no ] || [ -e "$config" ] || default=yes
 ask_yes_no coordinator "Run the coordinator here? One machine per farm (yes/no)" "$default"
+if [ "$coordinator" = no ] && [ -z "$join" ] && ! has_section helper; then
+    die "to add this machine to a farm, open the web UI of its coordinator and click \"Add a machine\""
+fi
 default=$(installed corefarm-helper)
 [ "$interactive" = no ] || [ -e "$config" ] || default=yes
 ask_yes_no helper "Run build jobs here, as a helper? (yes/no)" "$default"
@@ -375,7 +359,7 @@ if [ "$coordinator" = yes ]; then
 
     users_file=$(setting users)
     if [ -z "$password$users_file" ] && [ "$interactive" = yes ]; then
-        echo "The web UI can have a password. Then the whole network can open it, and helpers can join with it."
+        echo "The web UI needs a password, so that other machines can open it and join the farm."
         while :; do
             password=$(read_hidden "Web UI password (empty: none, only this machine can open the web UI)")
             [ -n "$password" ] || break
@@ -390,19 +374,16 @@ if [ "$coordinator" = yes ]; then
     fi
     [ -z "$password" ] || why=$(ok_password "$password") || die "the password $why"
 fi
-# use_code: takes a join code apart.
-use_code() {
-    case $join in
-        */*)
-            [ -z "$certs" ] || die "a join code brings the certificates; leave out --tls, --new-certs and --no-tls"
-            code=$join
-            join=${join%/*}
-            certs=code
-            ;;
-        *) ;;
-    esac
-}
-use_code
+# A join code has the address and a secret.
+case $join in
+    */*)
+        [ -z "$certs" ] || die "a join code brings the certificates; leave out --tls, --new-certs and --no-tls"
+        code=$join
+        join=${join%/*}
+        certs=code
+        ;;
+    *) ;;
+esac
 [ -z "$code" ] || [ "$coordinator" = no ] || die "a join code is for helpers of another coordinator"
 if [ "$helper" = yes ]; then
     if has_section helper; then
@@ -411,18 +392,12 @@ if [ "$helper" = yes ]; then
         # Over 127.0.0.1 the coordinator does not see our real address, so the
         # helper must announce it (advertise, below).
         [ "$coordinator" = no ] || join=${join:-127.0.0.1:7690}
-        if [ -z "$join" ]; then
-            ask join "Join code from the coordinator (or its HOST:PORT)" "" ok_join
-            use_code
-        fi
         ask slots "Jobs to run at once" "$(getconf _NPROCESSORS_ONLN)" ok_slots
     fi
 fi
 
 if [ -z "$certs" ]; then
-    if [ -n "$password" ] && [ "$coordinator" = no ] && [ -n "$join" ]; then
-        certs=password
-    elif [ -f "$prefix/tls/helper.key" ]; then
+    if [ -f "$prefix/tls/helper.key" ]; then
         certs=keep
     elif [ -f "$config" ] && ! grep -q '^[[:space:]]*tls' "$config"; then
         certs=none # set up with --no-tls before
@@ -431,14 +406,7 @@ if [ -z "$certs" ]; then
         certs=path
         [ "$tls" != new ] || certs=new
     else
-        [ "$interactive" = no ] ||
-            password=$(read_hidden "Web UI password of the coordinator (empty: use existing certificates)")
-        if [ -n "$password" ]; then
-            certs=password
-        else
-            ask tls "Directory with ca.pem, helper.pem and helper.key" "" ok_tls
-            certs=path
-        fi
+        die "--join HOST:PORT needs --tls DIR or --no-tls; a join code brings the certificates"
     fi
 fi
 if [ "$certs" = new ]; then
@@ -446,21 +414,7 @@ if [ "$certs" = new ]; then
     [ ! -e "$prefix/ca" ] || die "$prefix/ca exists already; leave out --new-certs to keep the certificates"
 fi
 
-# Join codes need the CA, which only --new-certs leaves on this machine.
-if [ "$certs" != new ] && [ ! -f "$prefix/ca/ca.key" ]; then
-    [ "$want_user" != yes ] || die "--user needs the coordinator and its CA in $prefix/ca"
-    want_user=no
-elif [ "$coordinator" = no ]; then
-    want_user=no
-fi
-if [ -z "$want_user" ] && [ "$interactive" = yes ]; then
-    default=-
-    [ "$certs" != new ] || default=${SUDO_USER:-developer}
-    ask user "Create a join code for a developer: name (- for none)" "$default" ok_user_or_none
-    [ "$user" != "-" ] || user=
-fi
-
-# How an initiator joins: with the code, with one from the CA here, or without certificates.
+# How an initiator joins: with the code, a certificate from the CA here, or without certificates.
 can_initiate=no
 if [ "$start" = yes ]; then
     case $certs in
@@ -519,29 +473,15 @@ if [ "$certs" = new ]; then
     "$prefix/corefarm" certs init "$prefix/ca" >/dev/null
     tls=$prefix/ca
 fi
-if [ "$certs" = code ] || [ "$certs" = password ]; then
+if [ "$certs" = code ]; then
     tls=$(mktemp -d)
     temp_dirs="$temp_dirs $tls"
-fi
-if [ "$certs" = password ]; then
-    printf '%s\n' "$password" | "$prefix/corefarm" certs join "$join" --password-file - --out "$tls" >/dev/null ||
-        die "can't join with this password"
-fi
-if [ "$certs" = code ]; then
     "$prefix/corefarm" certs join "$code" --role helper --out "$tls" >/dev/null || die "can't join with this code"
 fi
-if [ "$certs" = new ] || [ "$certs" = path ] || [ "$certs" = code ] || [ "$certs" = password ]; then
+if [ "$certs" = new ] || [ "$certs" = path ] || [ "$certs" = code ]; then
     for f in ca.pem helper.pem helper.key revoked.txt; do
         [ ! -f "$tls/$f" ] || put 0600 corefarm "$tls/$f" "$prefix/tls/$f"
     done
-fi
-# What `corefarm certs invite` needs to know, now and later.
-if [ "$coordinator" = yes ] && [ -d "$prefix/ca" ]; then
-    {
-        echo "coordinator = \"$address:7690\""
-        echo "join_dir = \"$prefix/state/join\""
-        [ "$ui" != 0.0.0.0:7680 ] || echo "web = \"http://$address:7680\"" # NOSONAR: the web UI has no HTTPS
-    } >"$prefix/ca/invite.toml"
 fi
 # For the join codes of the web UI: one certificate for all initiators added there.
 # The service can hand it out, but can't make others: only root reads the CA key.
@@ -552,15 +492,6 @@ if [ "$coordinator" = yes ] && [ -f "$prefix/ca/ca.key" ] && ! grep -qsF "\"$add
     chown -R corefarm:corefarm "$bundle"
     chmod 0700 "$bundle"
 fi
-# invite OPTION...: prints a join code.
-invite() {
-    "$prefix/corefarm" certs invite --ca "$prefix/ca" "$@"
-}
-helper_code=
-user_code=
-if [ "$certs" = new ]; then helper_code=$(invite --helper-machine); fi
-if [ -n "$user" ]; then user_code=$(invite --name "$user"); fi
-
 if [ "$coordinator" = yes ] && [ -d "$docs" ]; then
     # Served by the web UI.
     rm -rf "$prefix/docs.new"
@@ -719,7 +650,13 @@ if [ "$initiator" != "-" ]; then
         how=--coordinator
         from=${join:-$address:7690}
     elif [ "$coordinator" = yes ]; then
-        from=$(invite --name "$initiator" --initiator-only)
+        # Its own certificate, in a directory that this user can read.
+        own=$(mktemp -d)
+        temp_dirs="$temp_dirs $own"
+        from=$own/bundle
+        "$prefix/corefarm" certs bundle --ca "$prefix/ca" --name "$initiator" --coordinator "$address:7690" \
+            -o "$from" >/dev/null
+        chown -R "$initiator" "$own"
     fi
     uid=$(id -u "$initiator")
     # With this directory, corefarmd uses the same socket as in a login.
@@ -732,6 +669,7 @@ if [ "$initiator" != "-" ]; then
         echo "the builds of $initiator use the farm"
     else
         echo "note: the builds of $initiator don't use the farm yet, see above" >&2
+        [ -z "$initiator_given" ] || exit 1
     fi
 fi
 echo
@@ -743,24 +681,12 @@ if [ "$coordinator" = yes ] && [ "$ui" = 0.0.0.0:7680 ]; then
 elif [ "$coordinator" = yes ]; then
     echo "Web UI: ssh -L 7680:127.0.0.1:7680 $address, then open http://127.0.0.1:7680/"
 fi
-if [ -n "$helper_code" ]; then
-    echo
-    echo "More helpers: run setup there and paste this join code (valid for 24 hours):"
-    echo "  $helper_code"
-fi
-if [ -n "$user_code" ]; then
-    echo
-    echo "Machine of $user, as helper and initiator (once, within 24 hours):"
+if [ "$coordinator" = yes ]; then
     if [ "$ui" = 0.0.0.0:7680 ]; then
-        echo "  curl -fsS http://$address:7680/install.sh | sh -s $user_code" # NOSONAR
+        echo "To add other machines, click \"Add a machine\" there."
     else
-        echo "  run setup there and paste $user_code, then: corefarm init --join $user_code"
+        echo "To add other machines, the web UI needs a password: sudo $0 --yes --password-file FILE"
     fi
-fi
-if [ "$coordinator" = yes ] && [ -f "$prefix/ca/ca.key" ]; then
-    echo
-    echo "New codes: sudo $prefix/corefarm certs invite --helper-machine   (or --name DEVELOPER)"
-    echo "Codes are secret, like passwords."
 fi
 if [ "$certs" = new ]; then
     echo "$prefix/ca/ca.key signs new certificates: make a backup and keep it secret."

@@ -11,10 +11,10 @@
 # tls = "/etc/corefarm/tls"
 
 [helper]
-# The packaged corefarm-helper.service sets --workdir and --control itself.
+# corefarm-helper.service sets --workdir and --control itself.
 # listen = "0.0.0.0:7700"           # default 127.0.0.1:7700 only serves this machine
 # slots = 16                        # default: number of CPUs
-# tls = "/etc/corefarm/tls"         # ca.pem, helper.pem, helper.key (see corefarmd gen-certs)
+# tls = "/etc/corefarm/tls"         # ca.pem, helper.pem, helper.key (see corefarm certs init)
 # coordinator = "coord.example.com:7690"
 # schedule = ["18:00-08:00"]        # only take jobs in these daily windows
 # max_load = 0.8                    # pause while the machine is busy with other work
@@ -24,7 +24,7 @@
 # size_mb = 5120
 
 [coordinator]
-# The packaged corefarm-coordinator.service sets --state itself.
+# corefarm-coordinator.service sets --state itself.
 # listen = "0.0.0.0:7690"
 # ui = "127.0.0.1:7680"             # no login: keep on loopback, tunnel with ssh -L
 # tls = "/etc/corefarm/tls"

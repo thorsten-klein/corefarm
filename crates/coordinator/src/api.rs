@@ -168,38 +168,39 @@ impl Coordinator {
     }
 
     /// Creates a join code for the "Add a machine" dialog. The coordinator doesn't
-    /// have the CA key. So all these initiators get the same certificate, which the
-    /// setup made. Without it, the code is only for helpers.
+    /// have the CA key. So all initiators get the same certificate, which the
+    /// setup made.
     fn create_join_code(&self, req: &Request, who: &Identity) -> Response {
         if !allowed_without_login(self, req) {
-            return Response::error(
-                403,
-                "without a login (--users), join codes can only be created over 127.0.0.1; \
-                 or run `corefarm certs invite --helper-machine` on the coordinator's machine",
-            );
+            return Response::error(403, "without a login (--users), machines can only be added over 127.0.0.1");
         }
-        let exe = format!("corefarm{}", std::env::consts::EXE_SUFFIX);
-        let program = upgrade::installed_program().map_or_else(|| exe.clone().into(), |p| p.with_file_name(&exe));
         let mut answer = serde_json::json!({
-            "address": self.address, "code": null, "initiator": false, "hours": JOIN_CODE_HOURS,
-            "corefarm": program, "windows": cfg!(windows),
-            "ui": self.ui_url, "downloads": self.downloads_json(), "download_dir": self.download_dir(),
+            "address": self.address, "code": null, "hours": JOIN_CODE_HOURS,
+            "ui": self.ui_url, "downloads": self.downloads_json(),
         });
         if let Some(tls) = &self.tls {
             let dir = self.state_file.with_file_name(join::JOIN_DIR);
             let valid = Duration::from_secs(JOIN_CODE_HOURS * 3600);
             let bundle = tls.files.ca.with_file_name(join::INITIATOR_DIR);
-            let initiator = bundle.is_dir();
-            let issued = initiator.then_some(("web UI", bundle.as_path()));
-            answer["initiator"] = initiator.into();
-            match join::invite(&dir, &self.address, &tls.files.ca, issued, true, valid) {
+            if !bundle.is_dir() {
+                return Response::error(
+                    409,
+                    format!(
+                        "the certificate for new machines is missing. Create it on the coordinator's machine: \
+                         {} certs bundle --ca CA-DIR --name web-ui --coordinator {} -o {}",
+                        upgrade::installed_program().unwrap_or_default().with_file_name("corefarm").display(),
+                        self.address,
+                        bundle.display()
+                    ),
+                );
+            }
+            match join::invite(&dir, &self.address, &tls.files.ca, "web UI", &bundle, valid) {
                 Ok(code) => answer["code"] = code.to_string().into(),
                 Err(e) => return Response::error(500, format!("can't create a join code: {e:#}")),
             }
-            let what = if initiator { "for one machine" } else { "for helpers" };
-            eprintln!("[coordinator] new join code {what} (by {})", who.user);
+            eprintln!("[coordinator] new join code (by {})", who.user);
             let mut st = self.state.lock().unwrap();
-            st.audit(&who.user, "join code", format!("{what}, valid for {JOIN_CODE_HOURS} hours"));
+            st.audit(&who.user, "join code", format!("for one machine, valid for {JOIN_CODE_HOURS} hours"));
             self.save(&st);
         }
         Response::json(&answer)

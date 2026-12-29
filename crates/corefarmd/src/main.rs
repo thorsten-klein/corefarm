@@ -50,7 +50,6 @@ use corefarm_proto::gcc::MatchMode;
 
 const USAGE: &str = "\
 usage: corefarmd [OPTIONS]
-       corefarmd gen-certs DIR
 
   --socket ENDPOINT    where stubs connect. Unix: socket path (default: $COREFARM_SOCKET,
                        $XDG_RUNTIME_DIR/corefarm.sock or /tmp/corefarm-<uid>.sock).
@@ -77,10 +76,7 @@ usage: corefarmd [OPTIONS]
                        (target, version, --version banner; default) or \"exact\" (also
                        identical binaries, i.e. the same install on the same OS)
   --config FILE        config file (default: $COREFARM_CONFIG, ~/.config/corefarm/config.toml,
-                       /etc/corefarm/config.toml); options override it
-
-gen-certs DIR          create a farm CA and certificates for helpers and initiators in DIR
-                       (same as `corefarm certs init DIR`; see `corefarm certs --help`)";
+                       /etc/corefarm/config.toml); options override it";
 
 const CONNECT_TIMEOUT: Duration = Duration::from_secs(5);
 
@@ -1003,28 +999,6 @@ fn session_id() -> u64 {
     nanos ^ (u64::from(std::process::id()) << 32)
 }
 
-/// `corefarmd gen-certs DIR`: same as `corefarm certs init DIR`.
-fn gen_certs(dir: Option<String>) -> Result<()> {
-    if dir.as_deref().is_some_and(corefarm_proto::cli::is_help) {
-        println!(
-            "usage: corefarmd gen-certs DIR\n\nSame as `corefarm certs init DIR`: creates a farm CA plus a helper and an\ninitiator certificate in DIR. See `corefarm certs --help` for issuing more."
-        );
-        return Ok(());
-    }
-    let dir = corefarm_proto::cli::positional("directory", dir.as_deref())?;
-    let written = corefarm_proto::pki::init(Path::new(dir), &[], corefarm_proto::pki::DEFAULT_DAYS)?;
-    for p in &written {
-        println!("wrote {}", p.display());
-    }
-    println!(
-        "\nHelpers need ca.pem, helper.pem and helper.key   (corefarm-helper --tls DIR)\n\
-         Initiators need ca.pem, initiator.pem and initiator.key   (corefarmd --tls DIR)\n\
-         More certificates: corefarm certs issue --ca {dir} --role initiator --name NAME\n\
-         Keep ca.key offline; it can issue certificates the whole farm trusts."
-    );
-    Ok(())
-}
-
 /// Keeps a session with a coordinator, reconnecting every 5 s.
 fn spawn_coordinator(d: Arc<Daemon>, link: CoordLink) {
     thread::spawn(move || {
@@ -1072,11 +1046,7 @@ fn start_probes(daemon: &Arc<Daemon>) {
 }
 
 fn run() -> Result<()> {
-    let mut args = std::env::args().skip(1).peekable();
-    if args.peek().map(String::as_str) == Some("gen-certs") {
-        return gen_certs(args.nth(1));
-    }
-    let cfg = parse_args(args.collect())?;
+    let cfg = parse_args(std::env::args().skip(1).collect())?;
     let tls = match &cfg.tls {
         Some(dir) => {
             Some(corefarm_proto::tls::client_config(&corefarm_proto::tls::TlsFiles::in_dir(dir, "initiator"))?)

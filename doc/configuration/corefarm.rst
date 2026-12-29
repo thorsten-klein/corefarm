@@ -317,10 +317,7 @@ logs one line per request on stderr.
    corefarm certs issue --ca DIR --role initiator|helper --name NAME [--out DIR] [--days N] [--san HOST]...
    corefarm certs bundle --ca DIR --name NAME [-o OUT] [--coordinator HOST:PORT]... [--helper HOST:PORT[=SLOTS]]...
                          [--cache URL] [--days N]
-   corefarm certs invite --name NAME [--initiator-only] | --helper-machine [--ca DIR] [--coordinator HOST:PORT]
-                         [--join-dir DIR] [--hours N] [--cache URL] [--days N]
    corefarm certs join CODE --role initiator|helper --out DIR
-   corefarm certs join HOST:PORT --password-file FILE [--name USER] --out DIR
    corefarm certs list DIR
    corefarm certs revoke --ca DIR NAME|FINGERPRINT
    corefarm certs show FILE
@@ -330,7 +327,7 @@ lifecycle.
 
 ``init``
    Creates a CA in ``DIR`` plus a first helper and a first initiator
-   certificate. ``corefarmd gen-certs DIR`` does the same.
+   certificate.
 ``issue``
    Issues a certificate from the CA in ``--ca``: one per developer, CI
    runner or helper, each with its own name. Writes ``ca.pem``,
@@ -339,15 +336,9 @@ lifecycle.
 ``bundle``
    Issues an initiator certificate and packs it with ``ca.pem`` and a
    ``config.toml`` into a :ref:`join bundle <join-bundle>`.
-``invite``
-   Prints a :ref:`join code <join-codes>` and the command for the new machine. Run
-   it on the coordinator's machine. A code with ``--name`` is for one machine, as
-   initiator and helper, or with ``--initiator-only`` only as initiator.
 ``join``
-   Gets the files for a join code from the coordinator into ``--out``. The
-   setup script and ``corefarm init --join CODE`` do this for you. With
-   ``--password-file``, a helper :ref:`joins with the password <join-password>`
-   of an admin. ``-`` reads it from stdin.
+   Gets the files for a :ref:`join code <join-codes>` from the coordinator into
+   ``--out``. The command of *Add a machine* does this for you.
 ``list``
    Lists the certificates the CA issued: name, role, expiry, fingerprint,
    status.

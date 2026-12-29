@@ -6,6 +6,7 @@ Sets up corefarm services from the unpacked Windows archive.
 Run setup.cmd in the unpacked archive. It asks for every value that is not
 given as an option, creates the certificates, starts the services and checks
 that they work. Run it again to upgrade: config and certificates are kept.
+Other machines run it with the command of the web UI ("Add a machine").
 
 Programs go to -InstallDir, settings and logs to C:\ProgramData\corefarm. The
 services are installed by install-service.ps1.
@@ -23,13 +24,12 @@ Where to put the programs (default: C:\Program Files\corefarm).
 Name or IP under which other machines reach this one (default: its main IP).
 
 .PARAMETER Join
-Join code from the coordinator: gives its address and the certificates. Or just
-HOST:PORT, with -Tls or -NoTls.
+For all other machines: join code from the coordinator's web UI. It gives the
+address and the certificates. Or just HOST:PORT, with -Tls or -NoTls.
 
 .PARAMETER PasswordFile
-File with the password (first line). Coordinator: login of the web UI, as user
-admin; the UI is then open to the network. Without a password, only this
-machine can open it. Helper with -Join HOST:PORT: gets the certificates with it.
+File with the password (first line) for the web UI, user admin. Other machines
+can only open the web UI, and be added, if it has a password.
 
 .PARAMETER Slots
 Jobs the helper runs at once (default: number of CPUs).
@@ -42,9 +42,6 @@ Create new certificates (default with -Coordinator).
 
 .PARAMETER NoTls
 No certificates: anyone on the network can run jobs here.
-
-.PARAMETER User
-Create a join code for a developer machine (-NoUser: don't).
 
 .PARAMETER Firewall
 Open the ports in Windows Firewall (-NoFirewall: don't).
@@ -72,7 +69,6 @@ param(
     [string]$PasswordFile,
     [string]$Slots,
     [string]$Tls, [switch]$NewCerts, [switch]$NoTls,
-    [string]$User, [switch]$NoUser,
     [switch]$Firewall, [switch]$NoFirewall,
     [switch]$NoStart,
     [switch]$Yes,
@@ -137,7 +133,6 @@ if (-not $version) { $version = Get-Version $source }
 if ($Upgrade) {
     if (-not (Test-Path (Join-Path $InstallDir 'corefarm.exe'))) { throw "there is no corefarm in $InstallDir" }
     $Yes = [switch]$true
-    $NoUser = [switch]$true
     $oldVersion = Get-Version $InstallDir
     $installed = @(Get-CimInstance Win32_Service -Filter "Name LIKE 'corefarm-%'" | Where-Object { $_.PathName -like "*$InstallDir\*" })
     if (-not $installed) {
@@ -180,8 +175,6 @@ $checkJoin = { param($v)
     elseif ($v -notmatch '^[A-Za-z0-9._-]+:[0-9]+(/.*)?$') { 'must be a join code, or HOST:PORT like buildbox1:7690' } }
 $checkSlots = { param($v) if ($v -notmatch '^[1-9][0-9]{0,4}$') { 'must be a number above 0' } }
 $checkYesNo = { param($v) if ($v -notmatch '^(yes|no|y|n)$') { 'please answer yes or no' } }
-$checkUser = { param($v)
-    if ($v -ne '-' -and $v -notmatch '^[A-Za-z0-9_][A-Za-z0-9._-]*$') { 'only letters, digits and . _ - are allowed' } }
 $certFiles = @('ca.pem', 'helper.pem', 'helper.key')
 $checkTls = { param($v)
     if (-not $v) { 'a directory is needed'; return }
@@ -266,6 +259,9 @@ $InstallDir = (Get-Answer $InstallDir 'Install directory' (Join-Path $env:Progra
 $caDir = Join-Path $InstallDir 'ca'
 $fresh = -not (Test-Service 'corefarm-helper') -and -not (Test-Service 'corefarm-coordinator') -and -not $Yes
 $isCoordinator = Get-YesNo $Coordinator $NoCoordinator 'Run the coordinator here? One machine per farm' ($fresh -or (Test-Service 'corefarm-coordinator'))
+if (-not $isCoordinator -and -not $Join -and -not (Test-Configured 'helper')) {
+    throw 'to add this machine to a farm, open the web UI of its coordinator and click "Add a machine"'
+}
 $isHelper = Get-YesNo $Helper $NoHelper 'Run build jobs here, as a helper?' ($fresh -or (Test-Service 'corefarm-helper'))
 if (-not $isCoordinator -and -not $isHelper) { throw 'nothing to do: choose the coordinator, a helper or both' }
 
@@ -291,7 +287,7 @@ if ($isCoordinator) {
     $Address = Get-Answer $Address 'Name or IP under which other machines reach this one' $ip $checkHost
     $usersFile = Get-CoordinatorSetting 'users'
     if (-not $password -and -not $usersFile -and -not $Yes) {
-        Write-Host 'The web UI can have a password. Then the whole network can open it, and helpers can join with it.'
+        Write-Host 'The web UI needs a password, so that other machines can open it and join the farm.'
         for ($i = 0; $i -lt 10; $i++) {
             $password = Read-Hidden 'Web UI password (empty: none, only this machine can open the web UI)'
             if (-not $password) { break }
@@ -309,7 +305,7 @@ if ($askHelper) {
     # Over 127.0.0.1 the coordinator can't see our real address, so the helper
     # must announce it (advertise, below).
     if ($isCoordinator -and -not $Join) { $Join = '127.0.0.1:7690' }
-    $Join = Get-Answer $Join 'Join code from the coordinator (or its HOST:PORT)' '' $checkJoin
+    $Join = Get-Answer $Join '' '' $checkJoin
     $Slots = Get-Answer $Slots 'Jobs to run at once' $env:NUMBER_OF_PROCESSORS $checkSlots
 } elseif ($isHelper -and ($Join -or $Slots)) {
     if ($Join) { $Join = Get-Answer $Join '' '' $checkJoin }
@@ -329,33 +325,16 @@ if ($code) { $certs = 'code' }
 elseif ($NoTls) { $certs = 'none' }
 elseif ($NewCerts) { $certs = 'new' }
 elseif ($Tls) { $Tls = Get-Answer $Tls '' '' $checkTls }
-elseif ($password -and $Join -and -not $isCoordinator) { $certs = 'password' }
 elseif (Test-Path (Join-Path $tlsDir 'helper.key')) { $certs = 'keep' }
 elseif ((Test-Configured 'helper') -or (Test-Configured 'coordinator')) { $certs = 'none' }   # set up with -NoTls before
 elseif ($isCoordinator) {
     $Tls = Get-Answer '' "Certificates: 'new' to create them, or the directory of existing ones" 'new' $checkTlsOrNew
     if ($Tls -eq 'new') { $certs = 'new' }
-} else {
-    if (-not $Yes) { $password = Read-Hidden 'Web UI password of the coordinator (empty: use existing certificates)' }
-    if ($password) { $certs = 'password' }
-    else { $Tls = Get-Answer '' 'Directory with ca.pem, helper.pem and helper.key' '' $checkTls }
-}
+} else { throw '-Join HOST:PORT needs -Tls or -NoTls; a join code brings the certificates' }
 if ($certs -eq 'new') {
     if (-not $isCoordinator) { throw '-NewCerts is for the coordinator; use a join code here' }
     if (Test-Path $caDir) { throw "$caDir exists already; leave out -NewCerts to keep the certificates" }
 }
-
-# Join codes need the CA, which only -NewCerts leaves on this machine.
-$canIssue = $isCoordinator -and ($certs -eq 'new' -or (Test-Path (Join-Path $caDir 'ca.key')))
-if ($User) {
-    if (-not $canIssue) { throw "-User needs the coordinator and its CA in $caDir" }
-    $User = Get-Answer $User '' '' $checkUser
-} elseif ($canIssue -and -not $NoUser -and -not $Yes) {
-    $default = '-'
-    if ($certs -eq 'new' -and -not (& $checkUser $env:USERNAME)) { $default = $env:USERNAME }
-    $User = Get-Answer '' 'Create a join code for a developer: name (- for none)' $default $checkUser
-}
-if ($User -eq '-') { $User = '' }
 
 $ports = @()
 $roles = @{}
@@ -407,29 +386,21 @@ if ($certs -eq 'new') {
     $Tls = $caDir
 }
 $joined = Join-Path $data 'tls.new'
-$joining = $certs -eq 'code' -or $certs -eq 'password'
-if ($joining) {
+if ($code) {
     if (Test-Path $joined) { Remove-Item -Recurse -Force $joined }
-    if ($code) { & $corefarm certs join $code --role helper --out $joined | Out-Null }
-    else { Invoke-WithInput $password $corefarm @('certs', 'join', $Join, '--password-file', '-', '--out', $joined) | Write-Host }
-    if ($LASTEXITCODE -ne 0) { throw "can't join with this $certs" }
+    & $corefarm certs join $code --role helper --out $joined | Out-Null
+    if ($LASTEXITCODE -ne 0) { throw "can't join with this code" }
     $Tls = $joined
 }
-if (@('new', 'path', 'code', 'password') -contains $certs) {
+if (@('new', 'path', 'code') -contains $certs) {
     New-Item -ItemType Directory -Force -Path $tlsDir | Out-Null
     foreach ($f in $certFiles + 'revoked.txt') {
         $from = Join-Path $Tls $f
         if (Test-Path -LiteralPath $from) { Copy-Item -Force -LiteralPath $from -Destination $tlsDir }
     }
 }
-if ($joining) { Remove-Item -Recurse -Force $joined }
+if ($code) { Remove-Item -Recurse -Force $joined }
 
-# What `corefarm certs invite` needs to know, now and later.
-if ($isCoordinator -and (Test-Path $caDir)) {
-    $invite = @("coordinator = `"${Address}:7690`"", "join_dir = '$(Join-Path $data 'join')'")
-    if ($ui -eq '0.0.0.0:7680') { $invite += "web = `"http://${Address}:7680`"" }
-    Set-Content -Path (Join-Path $caDir 'invite.toml') -Encoding ascii -Value $invite
-}
 # For the join codes of the web UI: one certificate for all initiators added there.
 # The service can hand it out, but can't make others: only administrators read the CA key.
 $bundle = Join-Path $tlsDir 'initiator'
@@ -439,17 +410,6 @@ if ($isCoordinator -and (Test-Path (Join-Path $caDir 'ca.key')) -and
     if (Test-Path $bundle) { Remove-Item -Recurse -Force $bundle }
     Invoke-Checked $corefarm @('certs', 'bundle', '--ca', $caDir, '--name', 'web-ui', '--coordinator', "${Address}:7690", '-o', $bundle)
 }
-# Returns a join code.
-function New-JoinCode([string[]]$for) {
-    $new = & $corefarm certs invite --ca $caDir @for
-    if ($LASTEXITCODE -ne 0) { throw "can't create a join code" }
-    return "$new".Trim()
-}
-$helperCode = ''
-$userCode = ''
-if ($certs -eq 'new') { $helperCode = New-JoinCode @('--helper-machine') }
-if ($User) { $userCode = New-JoinCode @('--name', $User) }
-
 $docs = Join-Path $PSScriptRoot 'docs'
 if ($isCoordinator -and (Test-Path $docs)) {
     # Served by the web UI.
@@ -578,18 +538,9 @@ if ($isCoordinator -and $ui -eq '0.0.0.0:7680') {
     if ($password) { Write-Host 'Its user is: admin' }
     Write-Host "It is not encrypted. In a network you don't trust, put an HTTPS proxy in front of it."
 } elseif ($isCoordinator) { Write-Host 'Web UI, on this machine: http://127.0.0.1:7680/' }
-if ($helperCode) {
-    Write-Host "`nMore helpers: run setup there and paste this join code (valid for 24 hours):"
-    Write-Host "  $helperCode"
-}
-if ($userCode) {
-    Write-Host "`nMachine of ${User}, as helper and initiator (once, within 24 hours):"
-    if ($ui -eq '0.0.0.0:7680') { Write-Host "  irm http://${Address}:7680/install.ps1 | iex; corefarm-join $userCode" }
-    else { Write-Host "  run setup there and paste $userCode, then: corefarm init --join $userCode" }
-}
-if ($canIssue) {
-    Write-Host "`nNew codes, as administrator: corefarm certs invite --helper-machine   (or --name DEVELOPER)"
-    Write-Host 'Codes are secret, like passwords.'
+if ($isCoordinator) {
+    if ($ui -eq '0.0.0.0:7680') { Write-Host 'To add other machines, click "Add a machine" there.' }
+    else { Write-Host 'To add other machines, the web UI needs a password: setup.cmd -Yes -PasswordFile FILE' }
 }
 if ($certs -eq 'new') { Write-Host "$caDir\ca.key signs new certificates: make a backup and keep it secret." }
 if ($Elevated) { Read-Host 'Press Enter to close' | Out-Null }

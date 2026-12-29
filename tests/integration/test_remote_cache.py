@@ -152,7 +152,7 @@ def test_server_down_does_not_break_the_build(local_farm, project, reference_out
 
 def test_https_server(bin_dir, local_farm, project, tmp_path):
     certs = tmp_path / "certs"
-    subprocess.run([binary(bin_dir, "corefarmd"), "gen-certs", str(certs)], check=True, capture_output=True)
+    subprocess.run([binary(bin_dir, "corefarm"), "certs", "init", str(certs)], check=True, capture_output=True)
     s = CacheServer(bin_dir, tmp_path / "tls-srv", tls=certs)
     try:
         assert "tls: yes" in s.text()
@@ -165,7 +165,7 @@ def test_https_server(bin_dir, local_farm, project, tmp_path):
 
         # A CA that didn't sign the server: no connection, plain local build.
         other = tmp_path / "other"
-        subprocess.run([binary(bin_dir, "corefarmd"), "gen-certs", str(other)], check=True, capture_output=True)
+        subprocess.run([binary(bin_dir, "corefarm"), "certs", "init", str(other)], check=True, capture_output=True)
         foreign = dict(client_env(tmp_path, "f", s.url, READ_TOKEN, True), COREFARM_CACHE_REMOTE_CA=str(other / "ca.pem"))
         rebuild(local_farm, project, **foreign)
         assert "hits:      0 local, 0 shared" in stats(local_farm, project, foreign)

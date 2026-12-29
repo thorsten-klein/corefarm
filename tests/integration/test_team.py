@@ -13,7 +13,6 @@ from conftest import NSRC, app_output, binary, copy_sample
 from test_remote_cache import CacheServer
 
 HELP_COMMANDS = [
-    ["corefarmd", "gen-certs", "--help"],
     ["corefarm", "certs", "init", "--help"],
     ["corefarm", "certs", "issue", "--help"],
     ["corefarm", "certs", "bundle", "--help"],
@@ -48,7 +47,7 @@ def test_help_creates_no_files(bin_dir, tmp_path, argv):
 
 
 def test_option_is_not_a_directory(bin_dir, tmp_path):
-    r = subprocess.run([binary(bin_dir, "corefarmd"), "gen-certs", "-x"], cwd=tmp_path, capture_output=True,
+    r = subprocess.run([binary(bin_dir, "corefarm"), "certs", "init", "-x"], cwd=tmp_path, capture_output=True,
                        text=True)
     assert r.returncode != 0
     assert not list(tmp_path.iterdir())

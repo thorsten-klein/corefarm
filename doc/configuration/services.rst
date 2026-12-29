@@ -5,25 +5,21 @@ For daily use, run helpers and the coordinator as system services and
 ``corefarmd`` as a user service, so they start with the machine and the login
 session.
 
-The :ref:`packages and the install script <prebuilt-binaries>` ship
-ready-made units for all three. They live in the source tree under
-``packaging/linux/systemd/``; this page shows them and how to set them up by
-hand. Settings go into ``/etc/corefarm/config.toml`` (see
-:doc:`config-file`) rather than into the units, so package upgrades don't
-overwrite them.
+The :ref:`setup script <setup-script>` does this for you. This page shows how to
+do it by hand. The units are in the ``systemd/`` directory of the Linux archives, and
+in ``packaging/linux/systemd/`` of the source tree. They expect the programs in
+``/usr/bin``; for another place, change ``ExecStart``. Settings go into
+``/etc/corefarm/config.toml`` (see :doc:`config-file`), not into the units.
 
 Helper (systemd system service)
 -------------------------------
 
-``/usr/lib/systemd/system/corefarm-helper.service`` (packages) or
-``/etc/systemd/system/corefarm-helper.service`` (``install.sh --helper``):
+``/etc/systemd/system/corefarm-helper.service``:
 
 .. literalinclude:: ../../packaging/linux/systemd/corefarm-helper.service
    :language: ini
 
-The packages and ``install.sh --helper`` create the ``corefarm`` user. To set
-it up by hand, create the user, copy the unit from the source tree, and put
-the certificates in place:
+Create the user, copy the unit, and put the certificates in place:
 
 .. code-block:: console
 
@@ -154,8 +150,7 @@ update the clients, then remove the old line and restart again.
 Daemon (systemd user service)
 -----------------------------
 
-The packages install this unit to ``/usr/lib/systemd/user/``;
-``install.sh --daemon`` puts it into ``~/.config/systemd/user/``:
+``~/.config/systemd/user/corefarmd.service``:
 
 .. literalinclude:: ../../packaging/linux/systemd/corefarmd.service
    :language: ini

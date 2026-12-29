@@ -8,7 +8,6 @@ Set COREFARM_BIN to a directory with prebuilt binaries to skip `cargo build`.
 
 import os
 import pathlib
-import platform
 import re
 import shutil
 import socket

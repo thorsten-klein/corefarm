@@ -1,5 +1,5 @@
 # corefarm helper: donates this machine's CPU cores to corefarm builds.
-# Installed by the corefarm packages and packaging/install.sh --helper.
+# setup.sh installs it and changes the paths to those of the installation.
 # Settings go into /etc/corefarm/config.toml ([helper] section); at least set
 # `listen` (the default only accepts connections from this machine) and `tls`.
 #

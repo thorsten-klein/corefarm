@@ -186,7 +186,7 @@ def test_init_force_replaces_and_keeps_backup(bin_dir, tmp_path):
 
 def test_init_joins_a_bundle(bin_dir, tmp_path):
     bundle = tmp_path / "bundle"
-    subprocess.run([binary(bin_dir, "corefarmd"), "gen-certs", str(bundle)], check=True, capture_output=True)
+    subprocess.run([binary(bin_dir, "corefarm"), "certs", "init", str(bundle)], check=True, capture_output=True)
     (bundle / "config.toml").write_text('[daemon]\ncoordinator = "farm.example:7690"\n')
     env = init_env(tmp_path)
     r = corefarm(bin_dir, ["init", "--join", str(bundle), "--yes", "--no-doctor"], env)

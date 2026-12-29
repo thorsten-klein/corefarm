@@ -25,7 +25,7 @@ import urllib.request
 WINDOWS = os.name == "nt"
 # What to answer, by a part of the question; everything else gets the default.
 PASSWORD = "open sesame 1"
-ANSWERS = [("assword", PASSWORD), ("Jobs to run at once", "2"), ("Create a join code", "alice")]
+ANSWERS = [("assword", PASSWORD), ("Jobs to run at once", "2")]
 
 
 def interactive_unix(argv, cwd):
@@ -115,8 +115,8 @@ def main():
         script = ["cmd", "/c", str(archive / "setup.cmd")]
         yes, uninstall, no_coordinator = ["-Yes"], ["-Uninstall"], ["-NoCoordinator", "-Helper"]
         join, tls = "-Join", "-Tls"
-        # Directory, coordinator, helper, address, password (twice), slots, certificates, user, firewall.
-        first = run(script, out, f"\n\n\n\n{PASSWORD}\n{PASSWORD}\n2\n\nalice\nno\n")
+        # Directory, coordinator, helper, address, password (twice), slots, certificates, firewall.
+        first = run(script, out, f"\n\n\n\n{PASSWORD}\n{PASSWORD}\n2\n\nno\n")
         installed = pathlib.Path(os.environ["ProgramFiles"]) / "corefarm"
         data = pathlib.Path(os.environ["ProgramData"]) / "corefarm"
     else:
@@ -129,7 +129,7 @@ def main():
     print("=== first install")
     text = expect(first)
     check_farm()
-    helper_code, user_code = re.findall(r"\S+:7690/[0-9a-f]{32}-[0-9a-f]{32}", text)
+    assert "Add a machine" in text
     assert not list(out.iterdir()), "no files are left behind"
     if WINDOWS:
         acl = subprocess.run(["icacls", str(installed / "ca")], capture_output=True, text=True).stdout
@@ -149,22 +149,17 @@ def main():
     print("=== join codes")
     corefarm = str(installed / ("corefarm.exe" if WINDOWS else "corefarm"))
     redeem = [corefarm, "certs", "join"]
-    expect(run(redeem + [helper_code, "--role", "helper", "--out", "tls"], out))
-    assert (out / "tls" / "helper.key").is_file()
-    expect(run(redeem + [user_code, "--role", "initiator", "--out", "alice"], out))
-    assert "7690" in (out / "alice" / "config.toml").read_text()
-    expect(run(redeem + [user_code, "--role", "initiator", "--out", "again"], out), code=1)
-    # The service must not have needed or seen the CA key; new codes work later, too.
-    admin = [] if WINDOWS else ["sudo"]
-    code = expect(run(admin + [corefarm, "certs", "invite", "--helper-machine"], out)).strip()
-    expect(run(redeem + [code, "--role", "helper", "--out", "later"], out))
-
-    address = helper_code.split("/")[0]
     cookie = login()
     guide = api("/api/join-code", {}, cookie)[0]
     code = guide["code"]
-    assert code.split("/")[0] == helper_code.split("/")[0], "the web UI must use the same address"
-    expect(run(redeem + [code, "--role", "helper", "--out", "from-ui"], out))
+    address = code.split("/")[0]
+    assert guide["ui"] == f"http://{address.split(':')[0]}:7680"
+    expect(run(redeem + [code, "--role", "helper", "--out", "helper"], out))
+    assert (out / "helper" / "helper.key").is_file()
+    expect(run(redeem + [code, "--role", "initiator", "--out", "initiator"], out))
+    assert address in (out / "initiator" / "config.toml").read_text()
+    expect(run(redeem + [code, "--role", "initiator", "--out", "again"], out), code=1)
+    code = api("/api/join-code", {}, cookie)[0]["code"]
 
     print("=== the archive for other machines")
     machine = {"AMD64": "x86_64-pc-windows", "x86_64": "x86_64-unknown-linux"}.get(platform.machine(), "aarch64")
@@ -194,14 +189,12 @@ def main():
         with urllib.request.urlopen(f"{guide['ui']}/install.sh", timeout=10) as r:  # no login
             return run(["sh", "-s", *args], out, r.read().decode())
 
-    expect(install("helper", code))
-    check_farm()
-    expect(install("initiator", "CODE"), code=1)
-    assert guide["initiator"], "no command on the coordinator's machine is needed"
+    expect(install("CODE"), code=1)
     if not WINDOWS:
         text = expect(install(code))
         assert "is registered" in text, "it is a helper"
         assert "exists and is kept" in text, "and was an initiator before"
+        check_farm()
         shutil.rmtree(pathlib.Path.home() / ".config" / "corefarm")
     text = expect(install(code))
     assert "is registered" in text, "it is a helper"
@@ -210,13 +203,8 @@ def main():
     expect(run(redeem + [code, "--role", "initiator", "--out", "twice"], out), code=1)
 
     print("=== password")
-    join_password = redeem + [address, "--password-file", "-", "--out"]
-    expect(run(join_password + ["by-password"], out, PASSWORD + "\n"))
-    assert (out / "by-password" / "helper.key").is_file()
-    expect(run(join_password + ["wrong"], out, "something else\n"), code=1)
     new_password = PASSWORD + " new"
     api("/api/password", {"old": PASSWORD, "new": new_password}, cookie)
-    expect(run(join_password + ["old"], out, PASSWORD + "\n"), code=1)
     host = address.split(":")[0]
     with urllib.request.urlopen(f"http://{host}:7680/login", timeout=10) as r:
         assert r.status == 200, "the web UI must be open to the network"
@@ -290,7 +278,7 @@ def main():
             shutil.rmtree(d)
         else:
             subprocess.run(["sudo", "rm", "-r", str(d)], check=True)
-    text = expect(run(script + yes + no_coordinator + [join, "127.0.0.1:9", tls, "tls"], out), code=1)
+    text = expect(run(script + yes + no_coordinator + [join, "127.0.0.1:9", tls, "helper"], out), code=1)
     assert "can't reach its coordinator" in text
     expect(run(script + uninstall, out))
     print("setup works")

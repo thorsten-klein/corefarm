@@ -2,11 +2,10 @@ name: Build
 
 # Builds corefarmd, corefarm (initiator), corefarm-helper and corefarm-coordinator for every platform.
 # All builds speak the same wire protocol (see crates/proto), so any initiator
-# works with any helper. The Linux builds are also packaged as .deb and .rpm
-# (packaging/linux), and the documentation is built as PDF and HTML. One archive
+# works with any helper. The documentation is built as PDF and HTML. One archive
 # holds the packages for all systems and the HTML (packaging/bundle.sh). Tags matching v* (pushed,
 # or created with a release in the GitHub UI) publish all of it as release
-# assets, with a SHA256SUMS file that packaging/install.sh verifies.
+# assets, with a SHA256SUMS file.
 
 on:
   push:
@@ -122,7 +121,7 @@ jobs:
             cp packaging/windows/install-service.ps1 packaging/windows/setup.ps1 packaging/windows/setup.cmd "dist/$name/"
           else
             cp packaging/linux/setup.sh "dist/$name/"
-            # For setup.sh and packaging/install.sh --helper / --coordinator.
+            # For setup.sh.
             mkdir "dist/$name/systemd"
             cp packaging/linux/systemd/*.service "dist/$name/systemd/"
             cp packaging/linux/config.toml "dist/$name/config.toml.example"
@@ -144,17 +143,6 @@ jobs:
           python=python3
           [[ "$RUNNER_OS" == Windows ]] && python=python
           "$python" tests/setup_test.py "$RUNNER_TEMP/unpacked"
-
-      # Same script as for local builds; downloads a pinned, checksummed nfpm.
-      - name: Linux packages (.deb, .rpm)
-        if: contains(matrix.target, 'musl')
-        env:
-          TARGET: ${{ matrix.target }}
-        run: |
-          # In a package version, `~` marks what comes before the release.
-          version=${VERSION#v}
-          export COREFARM_VERSION="${version/-dev./~dev.}"
-          packaging/linux/build-packages.sh "$TARGET" dist
 
       - uses: actions/upload-artifact@v7
         with:
@@ -277,11 +265,8 @@ jobs:
           path: dist
           merge-multiple: true
 
-      # install.sh is published with each release so that a pinned version
-      # installs with the matching script.
       - name: Checksums
         run: |
-          cp packaging/install.sh dist/
           cd dist && sha256sum -- ./* > SHA256SUMS && cat SHA256SUMS
 
       - uses: softprops/action-gh-release@4b16ca36ffa01f3b44351ceb81325d21f48602d5 # v3.1.1

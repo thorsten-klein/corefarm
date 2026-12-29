@@ -25,7 +25,7 @@ values when run in a terminal.
 
   --coordinator HOST:PORT  get helpers from a coordinator (repeatable: standbys)
   --helper HOST:PORT[=N]   a helper and its slots (repeatable)
-  --join CODE|BUNDLE       join code from the admin (`corefarm certs invite`), or a farm bundle:
+  --join CODE|BUNDLE       join code from the web UI (*Add a machine*), or a farm bundle:
                            directory, .tar, .tar.gz, .tgz or .zip with ca.pem, initiator.pem,
                            initiator.key and an optional config.toml
   --tls DIR                use the TLS files in DIR (ca.pem, initiator.pem, initiator.key)

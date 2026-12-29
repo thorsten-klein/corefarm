@@ -72,8 +72,8 @@ How it works
      setting (made by ``service install``) starts the new version 10 seconds
      later.
 
-   If the executable's directory isn't writable by the agent's user (a
-   Linux package installs to ``/usr/bin``), the new version is kept in a
+   If the executable's directory isn't writable by the agent's user (for
+   example ``/opt/corefarm``), the new version is kept in a
    staging directory instead and started from there: ``update`` in the
    helper's :option:`--workdir <corefarm-helper --workdir>`, or
    ``~/.local/state/corefarm/update`` for ``corefarmd``. After a restart by
@@ -106,7 +106,7 @@ Publishing a release
 The coordinator keeps the builds it offers in its update directory:
 :option:`--update-dir <corefarm-coordinator --update-dir>` or
 ``[coordinator] update_dir``, by default ``updates`` next to the state file
-(``/var/lib/corefarm/updates`` with the packaged systemd unit). Inside, there
+(``/var/lib/corefarm/updates`` with the systemd unit). Inside, there
 is one file per version, target and program:
 
 .. code-block:: text
