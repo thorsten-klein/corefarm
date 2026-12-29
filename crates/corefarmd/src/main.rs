@@ -349,9 +349,11 @@ impl Daemon {
             write_frame(&mut c, &CoordRequest::DaemonReport { reports, demand: self.sched.demand() })?;
             match read_frame(&mut c)? {
                 CoordReply::Helpers { mut helpers, max_remote } => {
+                    let offered = helpers.len();
                     for line in own.iter_mut().flat_map(|o| o.remove(&mut helpers)) {
                         eprintln!("[corefarmd] {line}");
                     }
+                    self.notes.own_helper(helpers.len() < offered);
                     for line in self.sched.sync_coordinator(&helpers, max_remote) {
                         eprintln!("[corefarmd] {line}");
                     }

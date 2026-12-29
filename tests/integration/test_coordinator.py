@@ -1,5 +1,6 @@
 """Coordinator: helper discovery, runtime settings, schedules and the build monitor."""
 
+import os
 import subprocess
 
 import pytest
@@ -60,6 +61,7 @@ def test_changing_donated_slots_at_runtime(coord_farm):
     wait_for(lambda: helper(c.state(), "beta")["slots"] == 1, "beta to offer 1 slot")
     wait_for(lambda: "slots: 1" in coord_farm.helpers[1].text(), "helper to apply")
     assert c.api("/api/helpers/beta", {"slots": None})[0] == 200
+    assert c.api("/api/helpers/beta", {"comment": "4th floor"})[1]["comment"] == "4th floor"
     wait_for(lambda: helper(c.state(), "beta")["slots"] == 2, "beta back to its own 2 slots")
 
 
@@ -159,6 +161,11 @@ def test_own_helper_is_only_used_without_local_slots(farm):
     wait_for(lambda: "helper own " in farm.daemon.text(), "daemon to get the helper")
     assert "runs on this machine: not used" in farm.daemon.text()
     assert "(from coordinator)" not in farm.daemon.text()
+    # The first machine of a farm: no problem, only nobody else there yet.
+    r = subprocess.run([binary(farm.bin_dir, "corefarm"), "doctor"], capture_output=True, text=True, timeout=60,
+                       env=dict(os.environ, COREFARM_SOCKET=farm.daemon.endpoint))
+    assert "only offers the helper on this machine" in r.stdout, r.stdout
+    assert "every job runs locally\n" not in r.stdout
     farm.daemon.stop()
 
     farm.start(static_helpers=False, coordinator=c.addr, local_slots=0)

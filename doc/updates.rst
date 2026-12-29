@@ -7,6 +7,8 @@ the coordinator once; every helper downloads it, waits until it has no jobs
 running and restarts with the new version. Nothing needs internet access but
 the machine you download the release on: the coordinator hosts the files.
 
+To upgrade one machine by hand, use :ref:`corefarm upgrade <upgrade>`.
+
 How it works
 ------------
 

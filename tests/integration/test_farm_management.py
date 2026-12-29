@@ -298,8 +298,8 @@ def test_join_codes(farm, bin_dir, tmp_path):
         wait_for(lambda: [h["name"] for h in c.state()["helpers"] if h["online"]] == ["joined"], "helper to register")
 
         # The address and the directory are remembered.
-        code = certs("invite", "--name", "alice", "--ca", ca)
-        assert "for a developer" in certs("join", code, "--role", "helper", "--out", tmp_path / "x", ok=False)
+        code = certs("invite", "--name", "alice", "--initiator-only", "--ca", ca)
+        assert "for an initiator" in certs("join", code, "--role", "helper", "--out", tmp_path / "x", ok=False)
         home = tmp_path / "home"
         env = {"PATH": os.environ["PATH"], "HOME": str(home), "XDG_CONFIG_HOME": str(home / ".config")}
         init = [corefarm, "init", "--join", code, "--yes", "--no-doctor"]

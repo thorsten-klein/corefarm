@@ -29,7 +29,7 @@
   header h1 { margin: 0; font-size: 18px; font-weight: 650; }
   header h1 b { color: var(--accent); }
   header .meta { color: var(--muted); font-size: 12px; margin-left: auto; }
-  main { max-width: 1280px; margin: 0 auto; padding: 20px 24px 48px; display: grid; gap: 20px; }
+  main { max-width: 1600px; margin: 0 auto; padding: 20px 24px 48px; display: grid; gap: 20px; }
   .tiles { display: grid; grid-template-columns: repeat(auto-fit, minmax(150px, 1fr)); gap: 12px; }
   .tile { background: var(--panel); border: 1px solid var(--line); border-radius: 10px; padding: 12px 14px; }
   .tile .v { font-size: 24px; font-weight: 650; font-variant-numeric: tabular-nums; }
@@ -59,6 +59,7 @@
   input[type=number], input[type=text] { width: 72px; padding: 4px 6px; border: 1px solid var(--line); border-radius: 6px;
                        background: var(--bg); color: var(--text); font: inherit; }
   input[type=text] { width: 96px; }
+  input.comment { width: 180px; }
   button { padding: 4px 10px; border: 1px solid var(--line); border-radius: 6px; background: var(--bg);
            color: var(--text); font: inherit; cursor: pointer; }
   button:hover { border-color: var(--accent); }
@@ -81,6 +82,7 @@
   dialog h2 button { margin-left: auto; }
   dialog p { margin: 12px 0 6px; }
   dialog summary { cursor: pointer; margin-top: 14px; }
+  dialog h3 { margin: 18px 0 4px; font-size: 14px; }
   .copy { display: flex; align-items: start; gap: 8px; padding: 8px; background: var(--bg);
           border: 1px solid var(--line); border-radius: 8px; }
   .copy pre { flex: 1; min-width: 0; margin: 0; padding: 4px; font-size: 12px; white-space: pre-wrap;
@@ -117,7 +119,7 @@
   <span class="meta" id="meta">connecting…</span>
   <span class="meta" id="who" hidden></span>
   <a href="/docs/" target="_blank" rel="noopener">Documentation</a>
-  <button id="add" class="primary">Add cores</button>
+  <button id="add" class="primary">Add a machine</button>
   <button id="password" hidden>Change password</button>
   <button id="logout" hidden>Sign out</button>
 </header>
@@ -129,7 +131,7 @@
     <div class="scroll"><table>
       <thead><tr><th>Name</th><th>Address</th><th>Platform, version</th><th>Status</th><th>Busy</th>
     <th class="num">Load/CPU</th><th class="num">Free mem</th><th class="num">Jobs</th>
-    <th>Donated slots</th><th>Pool</th><th>Enabled</th></tr></thead>
+    <th>Donated slots</th><th>Pool</th><th>Enabled</th><th>Comment</th></tr></thead>
       <tbody id="helpers"></tbody>
     </table></div>
   </section>
@@ -139,7 +141,7 @@
     <div class="scroll"><table>
       <thead><tr><th>Initiator</th><th>Status</th><th class="num">Local slots</th><th class="num">Demand</th>
     <th class="num">Remote limit</th><th>Pool</th><th>Priority</th><th class="num">Jobs</th><th class="num">Builds</th>
-    <th class="num">Time saved</th></tr></thead>
+    <th class="num">Time saved</th><th>Comment</th></tr></thead>
       <tbody id="initiators"></tbody>
     </table></div>
   </section>
@@ -148,7 +150,7 @@
     <h2>Farm settings</h2>
     <form class="settings" id="settings">
       <label>Max remote jobs per initiator<input type="number" min="1" name="max_remote_per_initiator" placeholder="no limit"></label>
-      <label>Max load per CPU on helpers<input type="number" min="0.05" step="0.05" name="max_load" placeholder="no limit"></label>
+      <label>Max load per CPU on helpers, in %<input type="number" min="5" step="5" name="max_load" placeholder="no limit"></label>
       <label>Min free memory on helpers (MB)<input type="number" min="1" name="min_free_mem_mb" placeholder="no limit"></label>
       <button class="primary" type="submit">Save</button>
       <span id="settings-msg" class="muted"></span>
@@ -213,28 +215,36 @@
   </section>
 </main>
 <dialog id="add-dialog" aria-labelledby="add-title">
-  <h2><span id="add-title">Add cores</span><button id="add-close">Close</button></h2>
+  <h2><span id="add-title">Add a machine</span><button id="add-close">Close</button></h2>
   <div>
     <p id="add-error" class="err" hidden></p>
     <div id="add-body" hidden>
-      <p id="add-code-label"></p>
-      <div class="copy"><pre id="add-code"></pre><button data-copy="add-code">Copy</button></div>
-      <p class="muted" id="add-code-note"></p>
       <div class="tabs" role="tablist" id="add-tabs"></div>
       <div role="tabpanel" id="add-panel">
-        <p><span id="add-get"></span> <a id="add-link" href="/" target="_blank" rel="noopener">archive</a></p>
-        <p id="add-run"></p>
-        <div class="copy"><pre id="add-commands"></pre><button data-copy="add-commands">Copy</button></div>
+        <p id="add-get"><span id="add-get-text"></span> <a id="add-link" href="/" target="_blank" rel="noopener">archive</a></p>
+        <p>The machine runs build jobs for others (helper) and sends its own builds to the farm (initiator).</p>
+        <div id="add-admin">
+          <p>1. Create a code on the coordinator's machine<span id="add-admin-shell"></span>. NAME is the name of the developer:</p>
+          <div class="copy"><pre id="add-invite"></pre><button data-copy="add-invite">Copy</button></div>
+        </div>
+        <p><span id="add-step"></span>un this on the new machine, <span class="add-shell"></span>:</p>
+        <div class="copy"><pre id="add-both"></pre><button data-copy="add-both">Copy</button></div>
+        <details>
+          <summary>Only a helper</summary>
+          <p>Run this on the new machine, <span class="add-shell"></span>:</p>
+          <div class="copy"><pre id="add-helper"></pre><button data-copy="add-helper">Copy</button></div>
+          <p class="muted" id="add-code-note"></p>
+          <p id="add-code-label"></p>
+          <div class="copy"><pre id="add-code"></pre><button data-copy="add-code">Copy</button></div>
+        </details>
+        <details>
+          <summary>Only an initiator</summary>
+          <p>Run this on the new machine, <span class="add-shell"></span><span id="add-replace"></span>:</p>
+          <div class="copy"><pre id="add-initiator"></pre><button data-copy="add-initiator">Copy</button></div>
+        </details>
       </div>
-      <p class="muted">Other machines must reach TCP port 7700 of the new machine.</p>
+      <p class="muted">Other machines must reach TCP port 7700 of a helper.</p>
       <p><output id="add-status"></output></p>
-      <details id="add-developer">
-        <summary>Add a developer machine, which sends jobs</summary>
-        <p>1. Create a code for it on the coordinator's machine<span id="add-admin"></span>:</p>
-        <div class="copy"><pre id="add-invite"></pre><button data-copy="add-invite">Copy</button></div>
-        <p>2. On the developer's machine, with that code:</p>
-        <div class="copy"><pre id="add-init">corefarm init --join CODE</pre><button data-copy="add-init">Copy</button></div>
-      </details>
     </div>
   </div>
 </dialog>
@@ -338,6 +348,13 @@ function offeredText(u) {
   return versions.length ? ` · offering ${versions.join(", ")}` : "";
 }
 
+/** Free text about a machine; the tooltip shows all of a long one. */
+function commentCell(settings) {
+  const text = esc(settings.comment ?? "");
+  return `<td><input type="text" class="comment" maxlength="200" aria-label="Comment" value="${text}" title="${text}"${disabled()}>
+        <button class="set-comment"${disabled()}>Set</button></td>`;
+}
+
 function helperRow(h) {
   const pct = h.slots ? Math.min(100, (100 * h.running) / h.slots) : 0;
   const mem = h.free_mem_mb == null ? "" : (h.free_mem_mb / 1024).toFixed(1) + " GiB";
@@ -347,7 +364,7 @@ function helperRow(h) {
     <td>${esc(h.platform)}${h.sandbox ? ' <span class="pill ok" title="exec mode">sandbox</span>' : ""}${versionCell(h)}</td>
     <td>${statusPill(h)}${warningButton(h)}</td>
     <td><span class="bar"><i style="width:${pct}%"></i></span>${h.running}/${h.slots}</td>
-    <td class="num">${h.online ? h.load.toFixed(2) : ""}</td>
+    <td class="num">${h.online ? `${Math.round(h.load * 100)} %` : ""}</td>
     <td class="num">${mem}</td>
     <td class="num">${h.jobs_done}</td>
     <td><input type="number" min="0" class="slots" value="${h.settings.slots ?? ""}" placeholder="${h.own_slots || ""}"${disabled()}>
@@ -355,14 +372,15 @@ function helperRow(h) {
     <td><input type="text" class="pool" value="${esc(h.settings.pool ?? "")}" placeholder="${esc(h.own_pool || h.pool)}"${disabled()}>
         <button class="set-pool"${disabled()}>Set</button></td>
     <td><label class="switch"><input type="checkbox" class="enabled" ${h.settings.enabled ? "checked" : ""}${disabled()}>
-        ${h.settings.enabled ? "yes" : "no"}</label></td></tr>`;
+        ${h.settings.enabled ? "yes" : "no"}</label></td>
+    ${commentCell(h.settings)}</tr>`;
 }
 
 function renderHelpers(helpers) {
   if (editing) return;
   const t = $("helpers");
   if (!helpers.length) {
-    t.innerHTML = '<tr><td class="empty" colspan="11">No helpers yet. Start one with <code>corefarm-helper --coordinator HOST:7690</code>.</td></tr>';
+    t.innerHTML = '<tr><td class="empty" colspan="12">No helpers yet. Start one with <code>corefarm-helper --coordinator HOST:7690</code>.</td></tr>';
     return;
   }
   t.innerHTML = helpers.map(helperRow).join("");
@@ -381,14 +399,15 @@ function initiatorRow(i, tally) {
     <td><input type="number" min="1" max="1000" class="priority" value="${i.settings.priority ?? ""}" placeholder="${i.own_priority}"${disabled()}>
         <button class="set-priority"${disabled()}>Set</button></td>
     <td class="num">${tally ? tally.jobs : i.jobs}</td><td class="num">${tally ? tally.builds : 0}</td>
-    <td class="num">${tally ? fmtDur(tally.saved_ms) : ""}</td></tr>`;
+    <td class="num">${tally ? fmtDur(tally.saved_ms) : ""}</td>
+    ${commentCell(i.settings)}</tr>`;
 }
 
 function renderInitiators(list) {
   if (editing) return;
   const t = $("initiators");
   if (!list.length) {
-    t.innerHTML = '<tr><td class="empty" colspan="10">No initiators yet. Start <code>corefarmd --coordinator HOST:7690</code>.</td></tr>';
+    t.innerHTML = '<tr><td class="empty" colspan="11">No initiators yet. Start <code>corefarmd --coordinator HOST:7690</code>.</td></tr>';
     return;
   }
   const tallies = new Map((stats?.initiators ?? []).map((x) => [x.name, x]));
@@ -439,7 +458,8 @@ function renderSettings(s) {
   const f = $("settings");
   for (const el of f.elements) el.disabled = !canEdit;
   if (f.contains(document.activeElement)) return;
-  for (const k of ["max_remote_per_initiator", "max_load", "min_free_mem_mb"]) f.elements[k].value = s[k] ?? "";
+  for (const k of ["max_remote_per_initiator", "min_free_mem_mb"]) f.elements[k].value = s[k] ?? "";
+  f.elements.max_load.value = s.max_load == null ? "" : Math.round(s.max_load * 100);
 }
 
 function renderTiles(st) {
@@ -453,29 +473,31 @@ function renderTiles(st) {
   ].map(([v, k]) => `<div class="tile"><div class="v">${esc(v)}</div><div class="k">${k}</div></div>`).join("");
 }
 
-// --- "Add cores" dialog -----------------------------------------------------
+// --- "Add a machine" dialog --------------------------------------------------
 
-// `get`: the download commands, if the new machine can reach this web UI.
-const linuxCommands = (g, file, url, sha256) => {
-  const name = file.replace(".tar.gz", "");
-  const get = url ? [`(curl -fO ${url} || wget -nv -O ${file} ${url}) &&`, `echo "${sha256}  ${file}" | sha256sum -c &&`] : [];
-  return [...get, `tar xzf ${file} &&`,
-    `sudo ./${name}/setup.sh --yes --no-coordinator --helper --join ${g.code ?? g.address + " --no-tls"}`];
+// `install`: one command, if the new machine can reach this web UI. `manual`: from the copied archive.
+const linux = {
+  ext: "tar.gz", shell: "in a terminal", noTls: "--no-tls", and: " &&\n",
+  corefarm: "/opt/corefarm/corefarm",
+  install: (web, role, join) => `curl -fsS ${web}/install.sh | sh -s ${role}${join}`,
+  manual: (file, join) => {
+    const name = file.replace(".tar.gz", "");
+    return `tar xzf ${file} && ./${name}/setup.sh --yes --no-coordinator --helper --join ${join}`;
+  },
 };
-const windowsCommands = (g, file, url, sha256) => {
-  const name = file.replace(".zip", "");
-  const get = url ? [
-    `  [Net.ServicePointManager]::SecurityProtocol = "Tls12"`,
-    `  Invoke-WebRequest ${url} -OutFile ${file} -UseBasicParsing`,
-    `  if ((Get-FileHash ${file}).Hash -ne "${sha256}") { throw "wrong checksum" }`] : [];
-  return ["& {", `  $ErrorActionPreference = "Stop"; $ProgressPreference = "SilentlyContinue"`, ...get,
-    `  Expand-Archive ${file} . -Force`,
-    `  ./${name}/setup.cmd -Yes -NoCoordinator -Helper -Join ${g.code ?? g.address + " -NoTls"}`, "}"];
+const windows = {
+  ext: "zip", shell: "in PowerShell", noTls: "-NoTls", and: "\n",
+  corefarm: String.raw`& "$env:ProgramFiles\corefarm\corefarm.exe"`,
+  install: (web, role, join) => `irm ${web}/install.ps1 | iex; corefarm-join ${role}${join}`,
+  manual: (file, join) => {
+    const name = file.replace(".zip", "");
+    return `Expand-Archive ${file} . -Force; ./${name}/setup.cmd -Yes -NoCoordinator -Helper -Join ${join}`;
+  },
 };
 const SYSTEMS = [
-  { name: "Linux x86-64", target: "x86_64-unknown-linux-musl", ext: "tar.gz", shell: "in a terminal", commands: linuxCommands },
-  { name: "Linux ARM64", target: "aarch64-unknown-linux-musl", ext: "tar.gz", shell: "in a terminal", commands: linuxCommands },
-  { name: "Windows x86-64", target: "x86_64-pc-windows-msvc", ext: "zip", shell: "in PowerShell", commands: windowsCommands },
+  { name: "Linux x86-64", target: "x86_64-unknown-linux-musl", ...linux },
+  { name: "Linux ARM64", target: "aarch64-unknown-linux-musl", ...linux },
+  { name: "Windows x86-64", target: "x86_64-pc-windows-msvc", ...windows },
 ];
 let hasLogin = false;
 let addGuide = null; // answer of /api/join-code
@@ -497,24 +519,31 @@ function markTab(id, index) {
 }
 
 function selectSystem(index) {
-  const s = SYSTEMS[index];
+  const s = SYSTEMS[index], g = addGuide;
   markTab("add", index);
-  const archive = addGuide.downloads[s.target];
-  const url = archive && webAddress() ? `${webAddress()}/download/${archive.file}` : null;
+  const archive = g.downloads[s.target];
+  const web = archive && webAddress();
   const file = archive?.file ?? `corefarm-VERSION-${s.target}.${s.ext}`;
   const link = $("add-link");
+  $("add-get").hidden = Boolean(web);
   if (archive) {
-    $("add-get").textContent = url ? "Archive:" : "1. Download this file and copy it to the new machine:";
+    $("add-get-text").textContent = "First copy this file to the new machine:";
     link.textContent = file;
     link.href = `/download/${file}`;
   } else {
-    $("add-get").textContent = `1. The coordinator has no package for this system. Run its setup from the archive with all` +
-      ` systems, or put the package into ${addGuide.download_dir}. You find both on the`;
+    $("add-get-text").textContent = `The coordinator has no package for this system. Run its setup from the archive with all` +
+      ` systems, or put the package into ${g.download_dir}. You find both on the`;
     link.textContent = "releases page";
     link.href = "https://github.com/thorsten-klein/corefarm/releases";
   }
-  $("add-run").textContent = `${url ? "Run" : "2. Run"} this on the new machine, ${s.shell}:`;
-  $("add-commands").textContent = s.commands(addGuide, file, url, archive?.sha256).join("\n");
+  document.querySelectorAll(".add-shell").forEach((e) => { e.textContent = s.shell; });
+  const helper = g.code ?? `${g.address} ${s.noTls}`;
+  $("add-helper").textContent = web ? s.install(web, "helper ", helper) : s.manual(file, helper);
+  const initiator = g.code ? "CODE" : g.address;
+  const init = `${s.corefarm} init ${g.code ? "--join" : "--coordinator"} ${initiator}`;
+  const both = g.code ? "CODE" : helper;
+  $("add-both").textContent = web ? s.install(web, "", both) : `${s.manual(file, both)}${s.and}${init}`;
+  $("add-initiator").textContent = web ? s.install(web, "initiator ", initiator) : init;
 }
 
 function renderAddStatus() {
@@ -539,16 +568,18 @@ async function openAddDialog() {
     return;
   }
   const g = addGuide;
-  $("add-code-label").textContent = g.code ? "Join code" : "Address of the coordinator";
+  $("add-code-label").textContent = g.code ? "Join code for helpers" : "Address of the coordinator";
   $("add-code").textContent = g.code ?? g.address;
   const orPassword = hasLogin ? ` Or give the setup ${g.address} and the password of the user admin.` : "";
   $("add-code-note").textContent = g.code
     ? `Works for ${g.hours} hours, on any number of machines. Keep it secret, like a password.${orPassword}`
     : "This coordinator runs without TLS, so machines need no code.";
   const program = g.windows ? `& "${g.corefarm}"` : `sudo ${g.corefarm}`;
-  $("add-admin").textContent = g.windows ? ", in PowerShell as administrator" : "";
+  $("add-admin-shell").textContent = g.windows ? ", in PowerShell as administrator" : "";
   $("add-invite").textContent = `${program} certs invite --name NAME`;
-  $("add-developer").hidden = !g.code;
+  $("add-admin").hidden = !g.code;
+  $("add-step").textContent = g.code ? "2. Put the code in and r" : "R";
+  $("add-replace").textContent = g.code ? ", with a code from step 1" : "";
   selectSystem(0);
   renderAddStatus();
   $("add-body").hidden = false;
@@ -810,6 +841,8 @@ $("helpers").addEventListener("click", (e) => {
     apply(path, { slots: v === null ? null : Number(v) });
   } else if (e.target.matches("button.set-pool")) {
     apply(path, { pool: valueOrNull(row.querySelector("input.pool").value) });
+  } else if (e.target.matches("button.set-comment")) {
+    apply(path, { comment: valueOrNull(row.querySelector("input.comment").value) });
   } else if (e.target.matches("button.fix")) {
     openFixDialog(lastState.helpers.find((h) => h.name === row.dataset.name));
   }
@@ -827,6 +860,8 @@ $("initiators").addEventListener("click", (e) => {
   } else if (e.target.matches("button.set-priority")) {
     const v = valueOrNull(row.querySelector("input.priority").value);
     apply(path, { priority: v === null ? null : Number(v) });
+  } else if (e.target.matches("button.set-comment")) {
+    apply(path, { comment: valueOrNull(row.querySelector("input.comment").value) });
   }
 });
 $("builds").addEventListener("click", (e) => {
@@ -841,7 +876,7 @@ $("settings").addEventListener("submit", async (e) => {
   const f = e.target, num = (k) => f.elements[k].value.trim() === "" ? null : Number(f.elements[k].value);
   try {
     await post("/api/settings", {
-      max_remote_per_initiator: num("max_remote_per_initiator"), max_load: num("max_load"), min_free_mem_mb: num("min_free_mem_mb"),
+      max_remote_per_initiator: num("max_remote_per_initiator"), max_load: num("max_load") && num("max_load") / 100, min_free_mem_mb: num("min_free_mem_mb"),
     });
     $("settings-msg").textContent = "saved";
     setTimeout(() => ($("settings-msg").textContent = ""), 2000);

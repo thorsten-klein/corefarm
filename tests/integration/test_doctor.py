@@ -225,6 +225,26 @@ def test_run_starts_the_daemon(farm, bin_dir, project, tmp_path, needs_linux, ne
         kill_daemon(bin_dir, env)
 
 
+def test_additional_config_files(farm, bin_dir, project, tmp_path, needs_linux, needs_make):
+    """A project brings its own settings. The user's file has the helpers."""
+    h = farm.helper(sandbox=False)
+    (project / "corefarm.toml").write_text('[daemon]\nlocal_slots = 9\nhelpers = ["127.0.0.1:1=1"]\n')
+    env = autostart_env(tmp_path, h.addr, COREFARM_AUTOSTART="1", COREFARM_CONFIGS="corefarm.toml")
+    try:
+        r = corefarm(bin_dir, ["run", "--", "make", "-s", "-j8"], env, cwd=project)
+        assert r.returncode == 0, r.stderr
+        assert f"{NSRC} remote" in r.stderr, r.stderr
+        log = (tmp_path / "home" / ".state" / "corefarm" / "corefarmd.log").read_text()
+        assert f"local slots: 0, helpers: {h.addr}=4, 127.0.0.1:1=1" in log
+        r = corefarm(bin_dir, ["doctor"], env, cwd=project)
+        assert "additional config file corefarm.toml" in r.stdout
+        r = corefarm(bin_dir, ["doctor"], dict(env, COREFARM_CONFIGS="nope.toml"), cwd=project)
+        assert r.returncode != 0
+        assert "additional config file nope.toml is missing or invalid" in r.stdout
+    finally:
+        kill_daemon(bin_dir, env)
+
+
 def test_autostart_off_runs_locally_and_says_why(farm, bin_dir, project, tmp_path, needs_linux, needs_make):
     h = farm.helper(sandbox=False)
     env = autostart_env(tmp_path, h.addr, COREFARM_AUTOSTART="0")

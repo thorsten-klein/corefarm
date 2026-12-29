@@ -207,10 +207,16 @@ fn spawn(endpoint: &str, log: &Path) -> Result<Child, String> {
     // Nothing of the build: no preload shim, no wrapper state.
     for (k, _) in std::env::vars_os() {
         let k = k.to_string_lossy();
-        let keep = matches!(k.as_ref(), "COREFARM_SOCKET" | "COREFARM_CONFIG");
+        let keep = matches!(k.as_ref(), "COREFARM_SOCKET" | "COREFARM_CONFIG" | "COREFARM_CONFIGS");
         if k == "LD_PRELOAD" || (k.starts_with("COREFARM_") && !keep) {
             cmd.env_remove(k.as_ref());
         }
+    }
+    // The daemon runs in another directory.
+    let files = corefarm_proto::config::Config::additional();
+    let files = files.iter().map(|p| std::path::absolute(p).unwrap_or_else(|_| p.clone()));
+    if let Some(list) = std::env::join_paths(files).ok().filter(|l| !l.is_empty()) {
+        cmd.env("COREFARM_CONFIGS", list);
     }
     cmd.current_dir(std::env::temp_dir());
     detach(&mut cmd);
@@ -235,9 +241,22 @@ fn detach(cmd: &mut Command) {
     }
 }
 
+/// The daemon must not keep the caller's pipes open here either: who reads the
+/// output of this program would wait for the end of the daemon.
 #[cfg(windows)]
 fn detach(cmd: &mut Command) {
     use std::os::windows::process::CommandExt;
+    #[link(name = "kernel32")]
+    unsafe extern "system" {
+        fn SetHandleInformation(handle: *mut std::ffi::c_void, mask: u32, flags: u32) -> i32;
+    }
+    const HANDLE_FLAG_INHERIT: u32 = 1;
+    // Handles are small multiples of 4. Other values are refused. The standard
+    // library makes the handles that a child process needs inheritable again.
+    for handle in (4..0x1_0000_usize).step_by(4) {
+        // SAFETY: only changes whether child processes inherit the handle.
+        unsafe { SetHandleInformation(std::ptr::without_provenance_mut(handle), HANDLE_FLAG_INHERIT, 0) };
+    }
     const DETACHED_PROCESS: u32 = 0x0000_0008;
     const CREATE_NEW_PROCESS_GROUP: u32 = 0x0000_0200;
     const CREATE_NO_WINDOW: u32 = 0x0800_0000;

@@ -36,7 +36,7 @@ shared cache's CA, ``[daemon] tls``.
 Where it is read from
 ---------------------
 
-The first file that exists wins; corefarm never merges several files:
+The first file that exists wins:
 
 1. the file named by :envvar:`COREFARM_CONFIG`. If it is set, no other file
    is considered,
@@ -45,7 +45,41 @@ The first file that exists wins; corefarm never merges several files:
 3. ``/etc/corefarm/config.toml`` (Unix only).
 
 ``corefarmd``, ``corefarm-helper`` and ``corefarm-coordinator`` also accept
-``--config FILE``, which replaces this lookup.
+``--config FILE``. Then they read only that file.
+
+.. _additional-config-files:
+
+Additional files
+----------------
+
+:envvar:`COREFARM_CONFIGS` names more files, separated by ``:`` (Windows:
+``;``). They are merged with the file found above. For example, a project can
+keep its own settings in its repository:
+
+.. code-block:: toml
+
+   # my-project/corefarm.toml
+   [daemon]
+   exports = ["$HOME/sdk-1.0"]
+   remote_tools = ["protoc"]
+
+.. code-block:: console
+
+   $ export COREFARM_CONFIGS=$PWD/corefarm.toml
+   $ corefarm run -- make -j64
+
+* **Lists add up**, for example ``exports``, ``remote_tools``, ``helpers`` and
+  ``project_markers``.
+* **For all other settings, the first file wins**: your own file, then the
+  additional files in their order. So a project can give defaults, and you can
+  override them. This is also true for ``coordinator``: a project can't add its
+  coordinator to yours.
+* Each file must exist and be valid, see `Errors`_.
+* A running ``corefarmd`` keeps the settings it started with. Restart it after a
+  change. For projects with different settings, give each its own
+  :envvar:`COREFARM_SOCKET`.
+
+``corefarm doctor`` shows the files in use.
 
 Precedence
 ----------
@@ -73,8 +107,9 @@ silently ignored.
 
 * ``corefarmd``, ``corefarm-helper`` and ``corefarm-coordinator`` refuse to
   start if the file can't be read or is invalid, or if
-  :envvar:`COREFARM_CONFIG` names a file that doesn't exist.
-* ``corefarm`` (the wrapper) ignores a broken file and uses its defaults, so
+  :envvar:`COREFARM_CONFIG` or :envvar:`COREFARM_CONFIGS` names a file that
+  doesn't exist.
+* ``corefarm`` (the wrapper) uses its defaults if one of the files is broken, so
   a bad file never breaks a build.
 
 In every path setting (``exports``, ``tls``, ``socket``, ``workdir``,

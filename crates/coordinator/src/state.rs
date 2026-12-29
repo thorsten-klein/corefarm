@@ -42,11 +42,13 @@ pub struct HelperSettings {
     pub slots: Option<u32>,
     /// Overrides the helper's own pool.
     pub pool: Option<String>,
+    /// Free text, only shown in the web UI.
+    pub comment: Option<String>,
 }
 
 impl Default for HelperSettings {
     fn default() -> Self {
-        HelperSettings { enabled: true, slots: None, pool: None }
+        HelperSettings { enabled: true, slots: None, pool: None, comment: None }
     }
 }
 
@@ -58,6 +60,8 @@ pub struct InitiatorSettings {
     pub pool: Option<String>,
     /// Overrides the initiator's own `--priority`.
     pub priority: Option<u32>,
+    /// Free text, only shown in the web UI.
+    pub comment: Option<String>,
 }
 
 /// Farm-wide settings.
@@ -1217,7 +1221,7 @@ mod tests {
         let mut s = State::new(Persisted::default());
         s.helper_connected("a", "x:1".into(), info(), None);
         assert_eq!(s.helper_status("a", status(8, 0.0)), HelperSettings::default());
-        let off = HelperSettings { enabled: false, slots: Some(2), pool: None };
+        let off = HelperSettings { enabled: false, slots: Some(2), ..HelperSettings::default() };
         s.set_helper_settings("a", off.clone());
         assert_eq!(s.helper_status("a", status(2, 0.0)), off);
         assert!(s.offered(None).is_empty());
@@ -1227,8 +1231,16 @@ mod tests {
 
         let dir = std::env::temp_dir().join(format!("corefarm-coord-{}", std::process::id()));
         let path = dir.join("state.json");
-        s.set_helper_settings("b", HelperSettings { enabled: true, slots: Some(1), pool: Some("gpu".into()) });
-        s.set_initiator_settings("me@box", InitiatorSettings { pool: None, priority: Some(3) });
+        s.set_helper_settings(
+            "b",
+            HelperSettings {
+                slots: Some(1),
+                pool: Some("gpu".into()),
+                comment: Some("4th floor".into()),
+                ..HelperSettings::default()
+            },
+        );
+        s.set_initiator_settings("me@box", InitiatorSettings { priority: Some(3), ..InitiatorSettings::default() });
         s.persisted.settings.max_remote_per_initiator = Some(64);
         save_persisted(&path, &s.persisted).unwrap();
         assert_eq!(load_persisted(&path).unwrap(), s.persisted);
@@ -1396,7 +1408,7 @@ mod tests {
         s.set_helper_settings("cpu", HelperSettings { pool: Some("gpu".into()), ..HelperSettings::default() });
         assert!(s.offered_to("me").is_empty());
         assert_eq!(s.offered_to("ml").len(), 2);
-        s.set_initiator_settings("me", InitiatorSettings { pool: Some("gpu".into()), priority: None });
+        s.set_initiator_settings("me", InitiatorSettings { pool: Some("gpu".into()), ..InitiatorSettings::default() });
         assert_eq!(s.offered_to("me").len(), 2);
         assert_eq!(s.snapshot().pools, ["default", "gpu"]);
     }
@@ -1418,10 +1430,10 @@ mod tests {
         s.initiator_seen("b", Demand { remote: 0, waiting: 50 });
         assert_eq!((s.max_remote_for("a"), s.max_remote_for("b")), (Some(9), Some(3)));
         // Priority changed in the UI.
-        s.set_initiator_settings("b", InitiatorSettings { pool: None, priority: Some(3) });
+        s.set_initiator_settings("b", InitiatorSettings { priority: Some(3), ..InitiatorSettings::default() });
         assert_eq!((s.max_remote_for("a"), s.max_remote_for("b")), (Some(6), Some(6)));
         // Other pools don't count.
-        s.set_initiator_settings("b", InitiatorSettings { pool: Some("other".into()), priority: None });
+        s.set_initiator_settings("b", InitiatorSettings { pool: Some("other".into()), ..InitiatorSettings::default() });
         assert_eq!(s.max_remote_for("a"), None);
         assert_eq!(s.pool_loads().len(), 2);
     }

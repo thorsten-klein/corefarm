@@ -5,29 +5,29 @@
 #   packaging/bundle.sh VERSION DIR
 #
 # DIR has the archives corefarm-VERSION-TARGET.tar.gz / .zip and
-# corefarm-VERSION-docs-html.tar.gz, and gets corefarm-VERSION.tar.gz.
+# corefarm-VERSION-docs-html.tar.gz, and gets corefarm-VERSION-all-systems.tar.gz.
 set -eu
 
 version=$1
 cd "$2"
-name=corefarm-$version
-packages=$name/packages
-mkdir -p "$packages"
+from=corefarm-$version
+name=$from-all-systems
+mkdir -p "$name/packages"
 for target in x86_64-unknown-linux-musl aarch64-unknown-linux-musl; do
-    tar xzf "$name-$target.tar.gz"
-    mv "$name-$target" "corefarm-$target"
-    cp "corefarm-$target/setup.sh" "corefarm-$target/README.md" "$name/"
-    tar czf "$packages/corefarm-$target.tar.gz" --owner=0 --group=0 "corefarm-$target"
-    rm -r "corefarm-$target"
+    cp "$from-$target.tar.gz" "$name/packages/"
 done
-target=x86_64-pc-windows-msvc
-unzip -q "$name-$target.zip"
-mv "$name-$target" "corefarm-$target"
-cp "corefarm-$target/setup.cmd" "corefarm-$target/setup.ps1" "$name/"
-zip -qr "$packages/corefarm-$target.zip" "corefarm-$target"
-rm -r "corefarm-$target"
-tar xzf "$name-docs-html.tar.gz"
-mv "$name-docs-html" "$name/docs"
+cp "$from-x86_64-pc-windows-msvc.zip" "$name/packages/"
+
+package=$from-x86_64-unknown-linux-musl
+tar xzf "$package.tar.gz"
+cp "$package/setup.sh" "$package/README.md" "$package/VERSION" "$name/"
+rm -r "$package"
+package=$from-x86_64-pc-windows-msvc
+unzip -q "$package.zip"
+cp "$package/setup.cmd" "$package/setup.ps1" "$name/"
+rm -r "$package"
+tar xzf "$from-docs-html.tar.gz"
+mv "$from-docs-html" "$name/docs"
 chmod 0755 "$name/setup.sh"
 tar czf "$name.tar.gz" --owner=0 --group=0 "$name"
 rm -r "$name"

@@ -19,6 +19,8 @@ const CHART_POINTS: usize = 360;
 /// Slows down password guessing.
 const FAILED_LOGIN_DELAY: Duration = Duration::from_secs(1);
 const MAX_PRIORITY: u32 = 1000;
+/// Most characters in the comment of a helper or initiator.
+const MAX_COMMENT: usize = 200;
 const JOIN_CODE_HOURS: u64 = 24;
 
 /// Distinguishes a missing field from an explicit `null`.
@@ -52,6 +54,17 @@ pub fn percent_decode(s: &str) -> String {
 /// Pool names: short, no spaces or markup.
 fn valid_pool(p: &str) -> bool {
     !p.is_empty() && p.len() <= 64 && p.chars().all(|c| c.is_ascii_alphanumeric() || "._-".contains(c))
+}
+
+/// Trims a comment. An empty one is none.
+fn clean_comment(text: Option<String>) -> Result<Option<String>, Response> {
+    let text = text.map(|t| t.trim().to_owned()).filter(|t| !t.is_empty());
+    match &text {
+        Some(t) if t.chars().count() > MAX_COMMENT || t.chars().any(char::is_control) => {
+            Err(Response::error(400, format!("a comment is one line with at most {MAX_COMMENT} characters")))
+        }
+        _ => Ok(text),
+    }
 }
 
 fn parse<'a, T: Deserialize<'a>>(body: &'a [u8]) -> Result<T, Response> {
@@ -91,6 +104,8 @@ impl Coordinator {
         let path = req.path.split('?').next().unwrap_or("");
         match (req.method.as_str(), path) {
             ("GET", "/login") => return Response::html(LOGIN_HTML),
+            ("GET", "/install.sh") => return self.install_script(req, false),
+            ("GET", "/install.ps1") => return self.install_script(req, true),
             ("POST", "/api/login") => return self.login(req),
             ("POST", "/api/logout") => return self.logout(req),
             _ => {}
@@ -129,7 +144,7 @@ impl Coordinator {
         self.sessions.lookup(token, Instant::now())
     }
 
-    /// Creates a join code for helpers, for the "Add cores" dialog. Codes for
+    /// Creates a join code for helpers, for the "Add a machine" dialog. Codes for
     /// developers need the CA key, which the coordinator doesn't have.
     fn create_join_code(&self, req: &Request, who: &Identity) -> Response {
         if self.users.is_none() && !(self.ui_local && local_host(req.header("host"))) {
@@ -149,7 +164,7 @@ impl Coordinator {
         if let Some(tls) = &self.tls {
             let dir = self.state_file.with_file_name(join::JOIN_DIR);
             let valid = Duration::from_secs(JOIN_CODE_HOURS * 3600);
-            match join::invite(&dir, &self.address, &tls.files.ca, None, valid) {
+            match join::invite(&dir, &self.address, &tls.files.ca, None, true, valid) {
                 Ok(code) => answer["code"] = code.to_string().into(),
                 Err(e) => return Response::error(500, format!("can't create a join code: {e:#}")),
             }
@@ -294,6 +309,8 @@ impl Coordinator {
             slots: Option<Option<u32>>,
             #[serde(default, with = "double_option")]
             pool: Option<Option<String>>,
+            #[serde(default, with = "double_option")]
+            comment: Option<Option<String>>,
         }
         let u: Update = match parse(body) {
             Ok(u) => u,
@@ -302,6 +319,10 @@ impl Coordinator {
         if u.pool.as_ref().is_some_and(|p| p.as_deref().is_some_and(|p| !valid_pool(p))) {
             return Response::error(400, "pool names use letters, digits, '.', '_' and '-' (at most 64)");
         }
+        let comment = match u.comment.map(clean_comment).transpose() {
+            Ok(c) => c,
+            Err(r) => return r,
+        };
         let mut st = self.state.lock().unwrap();
         if !st.has_helper(name) {
             return Response::error(404, format!("no helper named {name}"));
@@ -315,6 +336,9 @@ impl Coordinator {
         }
         if let Some(pool) = u.pool {
             s.pool = pool;
+        }
+        if let Some(comment) = comment {
+            s.comment = comment;
         }
         eprintln!(
             "[coordinator] helper {name}: {}, slots: {}, pool: {} (by {})",
@@ -338,6 +362,8 @@ impl Coordinator {
             #[serde(default, with = "double_option")]
             pool: Option<Option<String>>,
             #[serde(default, with = "double_option")]
+            comment: Option<Option<String>>,
+            #[serde(default, with = "double_option")]
             priority: Option<Option<u32>>,
         }
         let u: Update = match parse(body) {
@@ -347,6 +373,10 @@ impl Coordinator {
         if u.pool.as_ref().is_some_and(|p| p.as_deref().is_some_and(|p| !valid_pool(p))) {
             return Response::error(400, "pool names use letters, digits, '.', '_' and '-' (at most 64)");
         }
+        let comment = match u.comment.map(clean_comment).transpose() {
+            Ok(c) => c,
+            Err(r) => return r,
+        };
         if u.priority.flatten().is_some_and(|p| p == 0 || p > MAX_PRIORITY) {
             return Response::error(400, format!("priority must be 1 to {MAX_PRIORITY}"));
         }
@@ -357,6 +387,9 @@ impl Coordinator {
         let mut s: InitiatorSettings = st.initiator_settings(name);
         if let Some(pool) = u.pool {
             s.pool = pool;
+        }
+        if let Some(comment) = comment {
+            s.comment = comment;
         }
         if let Some(priority) = u.priority {
             s.priority = priority;
@@ -502,7 +535,7 @@ mod tests {
         assert_eq!(c.state.lock().unwrap().helper_settings("h1").slots, Some(2));
         // `null` clears the override; a missing field leaves it alone.
         assert_eq!(c.handle_http(&post("/api/helpers/h1", r#"{"enabled": false}"#, true)).status, 200);
-        let off = HelperSettings { enabled: false, slots: Some(2), pool: None };
+        let off = HelperSettings { enabled: false, slots: Some(2), ..HelperSettings::default() };
         assert_eq!(c.state.lock().unwrap().helper_settings("h1"), off);
         assert_eq!(c.handle_http(&post("/api/helpers/h1", r#"{"slots": null}"#, true)).status, 200);
         assert_eq!(c.state.lock().unwrap().helper_settings("h1").slots, None);
@@ -516,6 +549,15 @@ mod tests {
         assert_eq!(c.state.lock().unwrap().initiator_settings("me@box").priority, Some(5));
         assert_eq!(c.handle_http(&post("/api/initiators/me@box", r#"{"priority": 0}"#, true)).status, 400);
         assert_eq!(c.handle_http(&post("/api/initiators/nobody", r#"{"priority": 2}"#, true)).status, 404);
+
+        for path in ["/api/helpers/h1", "/api/initiators/me@box"] {
+            let set =
+                |text: &str| c.handle_http(&post(path, &serde_json::json!({ "comment": text }).to_string(), true));
+            assert_eq!(set(&"x".repeat(201)).status, 400);
+            assert_eq!(set("two\nlines").status, 400);
+            assert!(String::from_utf8(set(" Bürö <2> ").body).unwrap().contains("\"comment\":\"Bürö <2>\""));
+            assert!(String::from_utf8(set(" ").body).unwrap().contains("\"comment\":null"));
+        }
 
         let audit = c.state.lock().unwrap().audit_log();
         assert_eq!(audit[0].action, "initiator me@box");

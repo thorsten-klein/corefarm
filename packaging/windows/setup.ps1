@@ -55,6 +55,10 @@ Install only, don't start the services.
 .PARAMETER Yes
 Don't ask, use the defaults.
 
+.PARAMETER Upgrade
+Replace the programs of the installation in -InstallDir. Services, settings and
+certificates are kept. Used by: corefarm upgrade FILE
+
 .PARAMETER Uninstall
 Stop and remove the services. Files are kept.
 #>
@@ -73,6 +77,7 @@ param(
     [switch]$NoStart,
     [switch]$Yes,
     [switch]$Uninstall,
+    [switch]$Upgrade,
     [switch]$Elevated   # set when the script restarts itself as administrator
 )
 
@@ -88,8 +93,11 @@ trap { Stop-Setup $_.Exception.Message }
 if ($PasswordFile) { $PasswordFile = $ExecutionContext.SessionState.Path.GetUnresolvedProviderPathFromPSPath($PasswordFile) }
 if ($Tls) { $Tls = $ExecutionContext.SessionState.Path.GetUnresolvedProviderPathFromPSPath($Tls) }
 
+if (-not $InstallDir -and $Upgrade) { $InstallDir = Join-Path $env:ProgramFiles 'corefarm' }
+# An initiator can be installed for one user only.
+$ownDir = $Upgrade -and $InstallDir -like "$env:LOCALAPPDATA\*"
 $principal = New-Object Security.Principal.WindowsPrincipal([Security.Principal.WindowsIdentity]::GetCurrent())
-if (-not $principal.IsInRole([Security.Principal.WindowsBuiltInRole]::Administrator)) {
+if (-not $ownDir -and -not $principal.IsInRole([Security.Principal.WindowsBuiltInRole]::Administrator)) {
     Write-Host 'corefarm setup needs administrator rights, it continues in a new window'
     $PSBoundParameters['Elevated'] = [switch]$true
     if ($Tls) { $PSBoundParameters['Tls'] = $Tls }
@@ -107,13 +115,44 @@ if (-not $principal.IsInRole([Security.Principal.WindowsBuiltInRole]::Administra
 # The archive for all systems has one package for each.
 $source = $PSScriptRoot
 $packages = Join-Path $PSScriptRoot 'packages'
-$package = 'corefarm-x86_64-pc-windows-msvc'
+$target = 'x86_64-pc-windows-msvc.zip'
+$version = ''
+$versionFile = Join-Path $PSScriptRoot 'VERSION'
+if (Test-Path $versionFile) { $version = "$(Get-Content $versionFile -TotalCount 1)".Trim() }
 if (Test-Path $packages) {
     $ProgressPreference = 'SilentlyContinue'
     $unpacked = Join-Path $env:TEMP 'corefarm-setup'
     if (Test-Path $unpacked) { Remove-Item -Recurse -Force $unpacked }
-    Expand-Archive -Path (Join-Path $packages "$package.zip") -DestinationPath $unpacked
-    $source = Join-Path $unpacked $package
+    $package = Get-ChildItem (Join-Path $packages "corefarm-*$target") | Select-Object -Last 1
+    if (-not $package) { throw 'there is no package for Windows' }
+    Expand-Archive -Path $package.FullName -DestinationPath $unpacked
+    $source = Join-Path $unpacked $package.BaseName
+}
+function Get-Version([string]$dir) {
+    $file = Join-Path $dir 'VERSION'
+    if (Test-Path $file) { return "$(Get-Content $file -TotalCount 1)".Trim() }
+    return "$(& (Join-Path $dir 'corefarm.exe') --version)".Split(' ')[-1]
+}
+if (-not $version) { $version = Get-Version $source }
+if ($Upgrade) {
+    if (-not (Test-Path (Join-Path $InstallDir 'corefarm.exe'))) { throw "there is no corefarm in $InstallDir" }
+    $Yes = [switch]$true
+    $NoUser = [switch]$true
+    $oldVersion = Get-Version $InstallDir
+    $installed = @(Get-CimInstance Win32_Service -Filter "Name LIKE 'corefarm-%'" | Where-Object { $_.PathName -like "*$InstallDir\*" })
+    if (-not $installed) {
+        # Only programs. A running one can't be overwritten, but renamed.
+        foreach ($exe in Get-ChildItem (Join-Path $source '*.exe')) {
+            $to = Join-Path $InstallDir $exe.Name
+            if (-not (Test-Path $to)) { continue }
+            Move-Item -Path $to -Destination "$to.$([Guid]::NewGuid().ToString('N')).old"
+            Copy-Item -Path $exe.FullName -Destination $to
+        }
+        Get-ChildItem (Join-Path $InstallDir '*.exe.*.old') | Remove-Item -Force -ErrorAction SilentlyContinue
+        Set-Content -Path (Join-Path $InstallDir 'VERSION') -Value $version -Encoding ascii
+        Write-Host "Upgraded corefarm in ${InstallDir}: $oldVersion -> $version"
+        exit 0
+    }
 }
 $installer = Join-Path $source 'install-service.ps1'
 if (-not $InstallDir -and $Uninstall) { $InstallDir = Join-Path $env:ProgramFiles 'corefarm' }
@@ -241,9 +280,10 @@ if ($PasswordFile) {
     if (-not $password) { throw "$PasswordFile is empty" }
 }
 if ($isCoordinator) {
-    $ip = ''
-    $route = Get-NetRoute -DestinationPrefix '0.0.0.0/0' -ErrorAction SilentlyContinue |
-        Sort-Object { $_.RouteMetric + $_.InterfaceMetric } | Select-Object -First 1
+    $ip = (Get-CoordinatorSetting 'advertise') -replace ':\d+$'   # keep the name that was chosen before
+    $route = $null
+    if (-not $ip) { $route = Get-NetRoute -DestinationPrefix '0.0.0.0/0' -ErrorAction SilentlyContinue |
+        Sort-Object { $_.RouteMetric + $_.InterfaceMetric } | Select-Object -First 1 }
     if ($route) {
         $ip = Get-NetIPAddress -InterfaceIndex $route.InterfaceIndex -AddressFamily IPv4 -ErrorAction SilentlyContinue |
             Select-Object -First 1 -ExpandProperty IPAddress
@@ -357,6 +397,7 @@ Write-Host ''
 # Programs, protected data directory, config template and services.
 & $installer @roles -InstallDir $InstallDir -OpenFirewall:$openFirewall -NoStart
 $corefarm = Join-Path $InstallDir 'corefarm.exe'
+Set-Content -Path (Join-Path $InstallDir 'VERSION') -Value $version -Encoding ascii
 
 if ($certs -eq 'new') {
     # Outside $data, which the services can read: they must not see the CA key.
@@ -385,8 +426,9 @@ if ($joining) { Remove-Item -Recurse -Force $joined }
 
 # What `corefarm certs invite` needs to know, now and later.
 if ($isCoordinator -and (Test-Path $caDir)) {
-    Set-Content -Path (Join-Path $caDir 'invite.toml') -Encoding ascii `
-        -Value @("coordinator = `"${Address}:7690`"", "join_dir = '$(Join-Path $data 'join')'")
+    $invite = @("coordinator = `"${Address}:7690`"", "join_dir = '$(Join-Path $data 'join')'")
+    if ($ui -eq '0.0.0.0:7680') { $invite += "web = `"http://${Address}:7680`"" }
+    Set-Content -Path (Join-Path $caDir 'invite.toml') -Encoding ascii -Value $invite
 }
 # Returns a join code.
 function New-JoinCode([string[]]$for) {
@@ -402,23 +444,27 @@ if ($User) { $userCode = New-JoinCode @('--name', $User) }
 $docs = Join-Path $PSScriptRoot 'docs'
 if ($isCoordinator -and (Test-Path $docs)) {
     # Served by the web UI.
-    $target = Join-Path $InstallDir 'docs'
-    if (Test-Path $target) { Remove-Item -Recurse -Force $target }
-    Copy-Item -Recurse -Path $docs -Destination $target
+    $served = Join-Path $InstallDir 'docs'
+    if (Test-Path $served) { Remove-Item -Recurse -Force $served }
+    Copy-Item -Recurse -Path $docs -Destination $served
 }
 
-# Packages for the "Add cores" dialog of the web UI: all, or this one again.
+# Packages for the "Add a machine" dialog of the web UI: all, or this one again.
 if ($isCoordinator) {
     $downloads = Join-Path $data 'downloads'
     New-Item -ItemType Directory -Force -Path $downloads | Out-Null
+    $before = @(Get-ChildItem (Join-Path $downloads 'corefarm-*'))
     if (Test-Path $packages) {
+        $before | Remove-Item -Force
         Copy-Item -Force -Path (Join-Path $packages 'corefarm-*') -Destination $downloads
     } else {
+        $before | Where-Object { $_.Name -like "*$target" } | Remove-Item -Force
+        $package = "corefarm-$version-$($target -replace '\.zip$')"
         $pack = Join-Path $data 'downloads.new'
         if (Test-Path $pack) { Remove-Item -Recurse -Force $pack }
         New-Item -ItemType Directory -Force -Path (Join-Path $pack $package) | Out-Null
         foreach ($f in 'corefarm.exe', 'corefarmd.exe', 'corefarm-helper.exe', 'corefarm-coordinator.exe',
-            'setup.cmd', 'setup.ps1', 'install-service.ps1', 'README.md') {
+            'setup.cmd', 'setup.ps1', 'install-service.ps1', 'README.md', 'VERSION') {
             $from = Join-Path $source $f
             if (Test-Path -LiteralPath $from) { Copy-Item -LiteralPath $from -Destination (Join-Path $pack $package) }
         }
@@ -458,7 +504,8 @@ if ($askHelper) {
     if ($Address) { $settings += "advertise = `"${Address}:7700`"" }
     Add-Settings 'helper' ($settings + $tlsLine)
 }
-Write-Host "Installed corefarm to $InstallDir"
+if ($Upgrade) { Write-Host "Upgraded corefarm in ${InstallDir}: $oldVersion -> $version" }
+else { Write-Host "Installed corefarm $version to $InstallDir" }
 
 # --- 3. Start, and check that it works ---
 function Read-Log([string]$name, [long]$from) {
@@ -514,6 +561,7 @@ if ($NoStart) {
     }
 }
 
+if ($Upgrade) { exit 0 }
 Write-Host ''
 if (-not $openFirewall) { Write-Host "If there is a firewall, open TCP port(s) $($ports -join ', ')." }
 if ($isCoordinator -and $ui -eq '0.0.0.0:7680') {
@@ -526,8 +574,9 @@ if ($helperCode) {
     Write-Host "  $helperCode"
 }
 if ($userCode) {
-    Write-Host "`nDeveloper machine of ${User}: install corefarm there and run (once, within 24 hours):"
-    Write-Host "  corefarm init --join $userCode"
+    Write-Host "`nMachine of ${User}, as helper and initiator (once, within 24 hours):"
+    if ($ui -eq '0.0.0.0:7680') { Write-Host "  irm http://${Address}:7680/install.ps1 | iex; corefarm-join $userCode" }
+    else { Write-Host "  run setup there and paste $userCode, then: corefarm init --join $userCode" }
 }
 if ($canIssue) {
     Write-Host "`nNew codes, as administrator: corefarm certs invite --helper-machine   (or --name DEVELOPER)"

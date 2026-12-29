@@ -6,6 +6,7 @@ For throwaway machines (CI): it installs system services, checks them, runs
 the setup again as an upgrade and uninstalls. Linux and Windows.
 """
 
+import contextlib
 import hashlib
 import json
 import os
@@ -15,7 +16,9 @@ import re
 import shutil
 import subprocess
 import sys
+import tarfile
 import tempfile
+import threading
 import time
 import urllib.request
 
@@ -51,9 +54,22 @@ def interactive_unix(argv, cwd):
 
 
 def run(argv, cwd, stdin=""):
-    r = subprocess.run(argv, cwd=cwd, input=stdin, stdout=subprocess.PIPE, stderr=subprocess.STDOUT, text=True,
-                       timeout=180)
-    return r.returncode, r.stdout
+    p = subprocess.Popen(argv, cwd=cwd, stdin=subprocess.PIPE, stdout=subprocess.PIPE, stderr=subprocess.STDOUT,
+                         text=True)
+    lines = []
+    reader = threading.Thread(target=lambda: lines.extend(iter(p.stdout.readline, "")), daemon=True)
+    reader.start()
+    with contextlib.suppress(OSError):  # it may end without reading
+        p.stdin.write(stdin)
+        p.stdin.close()
+    try:
+        code = p.wait(timeout=180)
+    except subprocess.TimeoutExpired:
+        p.kill()
+        raise AssertionError(f"{argv} takes too long:\n{''.join(lines)}") from None
+    reader.join(timeout=20)
+    assert not reader.is_alive(), f"something started by {argv} keeps the output open:\n{''.join(lines)}"
+    return code, "".join(lines)
 
 
 def expect(result, code=0):
@@ -137,6 +153,7 @@ def main():
     code = expect(run(admin + [corefarm, "certs", "invite", "--helper-machine"], out)).strip()
     expect(run(redeem + [code, "--role", "helper", "--out", "later"], out))
 
+    address = helper_code.split("/")[0]
     cookie = login()
     guide = api("/api/join-code", {}, cookie)[0]
     code = guide["code"]
@@ -162,8 +179,24 @@ def main():
     assert script[-1].endswith(tuple(names)), "the setup script is in it"
     assert bundle or names == {p.name for p in archive.iterdir()}
 
+    print("=== the commands of the web UI")
+
+    def install(*args):
+        if WINDOWS:
+            command = f"irm {guide['ui']}/install.ps1 | iex; corefarm-join {' '.join(args)}"
+            return run(["powershell", "-NoProfile", "-ExecutionPolicy", "Bypass", "-Command", command], out)
+        with urllib.request.urlopen(f"{guide['ui']}/install.sh", timeout=10) as r:  # no login
+            return run(["sh", "-s", *args], out, r.read().decode())
+
+    expect(install("helper", code))
+    check_farm()
+    expect(install("initiator", "CODE"), code=1)
+    text = expect(install(expect(run(admin + [corefarm, "certs", "invite", "--name", "bob"], out)).strip()))
+    assert "is registered" in text, "it is a helper"
+    (settings,) = re.findall(r"^wrote (.*config\.toml)$", text, re.MULTILINE)
+    assert address in pathlib.Path(settings).read_text(), "and an initiator"
+
     print("=== password")
-    address = helper_code.split("/")[0]
     join_password = redeem + [address, "--password-file", "-", "--out"]
     expect(run(join_password + ["by-password"], out, PASSWORD + "\n"))
     assert (out / "by-password" / "helper.key").is_file()
@@ -181,6 +214,40 @@ def main():
     expect(run(script + yes, out))
     check_farm(new_password)
     assert (data / "config.toml").read_text() == config
+
+    print("=== corefarm upgrade")
+    # The same package again, as another version.
+    new = out / "corefarm-9.9.9-all-systems.tar.gz"
+    (out / "VERSION").write_text("9.9.9\n")
+    with tarfile.open(new, "w:gz") as tar:
+        tar.add(archive, "corefarm-9.9.9", filter=lambda f: None if f.name == "corefarm-9.9.9/VERSION" else f)
+        tar.add(out / "VERSION", "corefarm-9.9.9/VERSION")
+    old_version = (installed / "VERSION").read_text().strip()
+    text = expect(run([corefarm, "upgrade", str(new)], out))
+    assert f"{old_version} -> 9.9.9" in text
+    assert "stopped the old corefarmd" in text
+    assert (installed / "VERSION").read_text().strip() == "9.9.9"
+    check_farm(new_password)
+    assert (data / "config.toml").read_text() == config
+    downloads = api("/api/join-code", {}, login(new_password))[0]["downloads"]
+    assert len(downloads) == (3 if bundle else 1)
+    if WINDOWS:
+        offered = os.listdir(data / "downloads")
+    else:
+        offered = expect(run(["sudo", "ls", "/opt/corefarm/state/downloads"], out)).split()
+    assert sorted(offered) == sorted(d["file"] for d in downloads.values())
+
+    print("=== corefarm upgrade, only programs")
+    only = out / "only programs"
+    only.mkdir()
+    names = [pathlib.Path(corefarm).name, pathlib.Path(corefarm).name.replace("corefarm", "corefarmd")]
+    for name in names:
+        shutil.copy(installed / name, only)
+    text = expect(run([str(only / names[0]), "upgrade", str(new)], out))
+    assert (only / "VERSION").read_text().strip() == "9.9.9"
+    assert {p.name for p in only.iterdir() if p.suffix != ".old"} == {*names, "VERSION"}
+    expect(run([str(only / names[0]), "--version"], out))
+    expect(run([corefarm, "upgrade", str(out / "VERSION")], out), code=1)
 
     print("=== reset the password")
     (out / "password.txt").write_text(PASSWORD + "\n")

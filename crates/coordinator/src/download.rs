@@ -1,6 +1,7 @@
 //! Files served without a login: release archives and the documentation.
 //!
-//! The archives are for the commands in the "Add cores" dialog. The setup scripts put their own archive into `downloads` next to
+//! The install scripts are for the commands in the "Add a machine" dialog. They
+//! download an archive, check it and set the machine up. The setup scripts put their own archive into `downloads` next to
 //! the state file. Archives in the update directory are served as well.
 //!
 //! No login is needed: a new machine has none, and the archives hold no
@@ -17,7 +18,7 @@ use std::time::SystemTime;
 use corefarm_proto::update::sha256_file;
 
 use crate::Coordinator;
-use crate::http::Response;
+use crate::http::{Request, Response};
 
 /// Where they are served.
 pub const PATH: &str = "/download/";
@@ -30,6 +31,18 @@ const TARGETS: [(&str, &str); 3] = [
     ("aarch64-unknown-linux-musl", ".tar.gz"),
     ("x86_64-pc-windows-msvc", ".zip"),
 ];
+
+const INSTALL_SH: &str = include_str!("install.sh");
+const INSTALL_PS1: &str = include_str!("install.ps1");
+
+/// Where the request found this web UI. The address becomes part of a script,
+/// so only plain ones are accepted.
+fn base_url(req: &Request) -> Option<String> {
+    let host = req.header("host")?;
+    let plain = !host.is_empty() && host.chars().all(|c| c.is_ascii_alphanumeric() || ".-:[]".contains(c));
+    let https = req.header("x-forwarded-proto") == Some("https");
+    plain.then(|| format!("{}://{host}", if https { "https" } else { "http" }))
+}
 
 /// The target of `corefarm-<target>.tar.gz` or `corefarm-<version>-<target>.tar.gz`.
 fn target_of(name: &str) -> Option<&'static str> {
@@ -120,6 +133,27 @@ impl Coordinator {
         serde_json::Value::Object(list.collect())
     }
 
+    /// Serves `/install.sh` or `/install.ps1`, for this address and its archives.
+    pub fn install_script(&self, req: &Request, windows: bool) -> Response {
+        let Some(base) = base_url(req) else { return Response::error(400, "bad Host header") };
+        let downloads = self.downloads_json();
+        let package = |target: &str| {
+            let d = &downloads[target];
+            Some(format!("{} {}", d["file"].as_str()?, d["sha256"].as_str()?))
+        };
+        let script = if windows {
+            INSTALL_PS1.replace("@WINDOWS@", &package(TARGETS[2].0).unwrap_or_default())
+        } else {
+            let line = |(target, _): &(&str, &str)| {
+                let machine = target.split('-').next()?;
+                Some(format!("        {machine}) echo \"{}\" ;;", package(target)?))
+            };
+            let lines: Vec<String> = TARGETS[..2].iter().filter_map(line).collect();
+            INSTALL_SH.replace("@PACKAGES@", &lines.join("\n"))
+        };
+        Response::new(200, "text/plain; charset=utf-8", script.replace("@BASE@", &base).into_bytes())
+    }
+
     /// Serves an archive from the listing, never a path from the request.
     pub fn download(&self, name: &str) -> Response {
         match self.downloads().into_values().find(|(file, _)| file == name) {
@@ -134,6 +168,20 @@ impl Coordinator {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn install_scripts_only_take_plain_addresses() {
+        let base = |host: &str, proto: &str| {
+            let headers = vec![("Host".into(), host.into()), ("X-Forwarded-Proto".into(), proto.into())];
+            base_url(&Request { method: "GET".into(), path: "/install.sh".into(), headers, body: Vec::new() })
+        };
+        assert_eq!(base("dev-s5:7680", "").unwrap(), "http://dev-s5:7680");
+        assert_eq!(base("[fd00::1]:7680", "").unwrap(), "http://[fd00::1]:7680");
+        assert_eq!(base("farm.example.com", "https").unwrap(), "https://farm.example.com");
+        for bad in ["", "a$(id)", "a;b", "a\"b", "a'b", "a b", "a`b"] {
+            assert_eq!(base(bad, ""), None, "{bad}");
+        }
+    }
 
     #[test]
     fn docs_stay_in_their_directory() {
