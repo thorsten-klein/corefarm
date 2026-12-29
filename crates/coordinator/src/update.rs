@@ -457,8 +457,21 @@ impl Coordinator {
                 build.version
             );
         }
-        self.state.lock().unwrap().agent_seen(&build, pending);
+        self.state.lock().unwrap().agent_seen(&build, want, pending);
         write_frame(conn, &CoordReply::Update(offer))
+    }
+
+    /// Finds new builds for the known agents, so the web UI shows them at once.
+    pub(crate) fn refresh_agents(&self) {
+        let agents = self.state.lock().unwrap().agents();
+        for ((program, name), a) in agents {
+            let (Some(version), Some(target)) = (a.version, a.target) else { continue };
+            let offer = self.updates.offer(&program, &target, a.want.as_deref()).map(|(a, p)| a.offer(p));
+            let pending = offer.filter(|o| o.applies_to(&version)).map(|o| o.version);
+            if pending != a.update {
+                self.state.lock().unwrap().agent_offer(&program, &name, &version, pending);
+            }
+        }
     }
 
     /// `UpdateFetch`: streams the file in [`CHUNK`]s, then an empty one.

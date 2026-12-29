@@ -501,6 +501,7 @@ fn session(control: &Control, link: &CoordinatorLink, logged: &mut bool) -> Resu
     let standby = if idx > 0 { " (standby)" } else { "" };
     eprintln!("[corefarm-helper] registered with coordinator {}{standby} as {}", link.addrs[idx], link.name);
     control.set_link(&link.addrs[idx], true, None);
+    corefarm_proto::updater::check_soon();
     *logged = false;
     let since = Instant::now();
     loop {
@@ -513,6 +514,7 @@ fn session(control: &Control, link: &CoordinatorLink, logged: &mut bool) -> Resu
                 control.apply(enabled, slots);
                 control.tick();
             }
+            CoordReply::UpdateNow => corefarm_proto::updater::install_now(),
             other => bail!("unexpected reply {other:?}"),
         }
         thread::sleep(TICK);

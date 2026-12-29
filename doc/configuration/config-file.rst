@@ -251,7 +251,8 @@ Reference
    * - ``auto_update``
      - boolean
      - Install newer builds the coordinator offers and restart when idle.
-       Default: ``false``. See :doc:`../updates`.
+       Default: only when an admin :ref:`asks for it <upgrade-button>`.
+       ``false``: never. See :doc:`../updates`.
    * - ``update_version``
      - string
      - Only run this version, if the coordinator has it (pin or roll back).

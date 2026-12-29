@@ -4,6 +4,7 @@
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1">
 <title>corefarm coordinator</title>
+<link rel="icon" type="image/svg+xml" href="/favicon.svg">
 <style>
   :root {
     --bg: #f6f7f9; --panel: #ffffff; --text: #1d2330; --muted: #5d6677; --line: #e2e5ea;
@@ -271,6 +272,7 @@
       <div class="scroll"><table><thead><tr id="machine-values-head"><th>Time</th></tr></thead><tbody id="machine-values"></tbody></table></div>
     </details>
     <dl class="facts" id="machine-facts"></dl>
+    <dl class="facts" id="machine-versions"></dl>
     <form id="machine-form"></form>
     <div id="machine-builds"></div>
   </div>
@@ -382,7 +384,7 @@ function statusPill(h) {
 /** Version an agent reported in its last update check, and a pending update. */
 function versionText(a) {
   if (!a?.version) return "";
-  const pending = a.update ? ` <span class="pill warn" title="will install once idle">→ ${esc(a.update)}</span>` : "";
+  const pending = a.update ? ` <span class="pill warn" title="newer version">→ ${esc(a.update)}</span>` : "";
   return `<span title="${esc(a.target ?? "")}">${esc(a.version)}</span>${pending}`;
 }
 
@@ -707,8 +709,39 @@ function machineFacts(m) {
       ["Time saved", tally ? fmtDur(tally.saved_ms) : "–"]);
   }
   const html = facts.map(([k, v]) => `<div><dt>${k}</dt><dd>${esc(v)}</dd></div>`);
-  if (agentOf(m)) html.push(`<div><dt>Version</dt><dd>${versionText(agentOf(m))}</dd></div>`);
   return html.join("");
+}
+
+/** The version of one program on a machine, and a button to upgrade it. */
+function versionLine(kind, label, a) {
+  let action = "";
+  if (a.upgrading) {
+    action = `Upgrade to ${esc(a.update)} requested. It starts when no job is running. If nothing happens, run on the machine:
+      <code>corefarm upgrade FILE</code>`;
+  } else if (a.update) {
+    const off = canEdit && a.online ? "" : " disabled";
+    action = `<button data-upgrade="${esc(pathOf(kind, a.name))}"${off}>Upgrade to ${esc(a.update)}</button>`;
+  }
+  return `<div><dt>${esc(label)}</dt><dd>${esc(a.version ?? "unknown until it connects")} ${action}</dd></div>`;
+}
+
+function machineVersions(m) {
+  const lines = m.initiators.map((i) =>
+    versionLine("initiator", m.initiators.length > 1 ? `Version of initiator ${i.name}` : "Version of the initiator", i));
+  if (m.helper) lines.unshift(versionLine("helper", "Version of the helper", m.helper));
+  return lines.join("");
+}
+
+async function upgradeMachine(button) {
+  button.disabled = true;
+  try {
+    await post(`${button.dataset.upgrade}/upgrade`, {});
+    await refresh();
+  } catch (err) {
+    button.disabled = false;
+    $("machine-msg").textContent = err.message;
+    $("machine-msg").className = "err";
+  }
 }
 
 /** The parts that change by themselves; the form keeps what the user types. */
@@ -720,6 +753,8 @@ function renderMachineDialog() {
   const status = `${machineStatus(m)} ${rolePills(m)}${fix}`;
   if ($("machine-status").shown !== status) $("machine-status").innerHTML = $("machine-status").shown = status;
   $("machine-facts").innerHTML = machineFacts(m);
+  const versions = machineVersions(m);
+  if ($("machine-versions").shown !== versions) $("machine-versions").innerHTML = $("machine-versions").shown = versions;
   const names = new Set(m.initiators.map((i) => i.name));
   const builds = lastState.builds.filter((b) => names.has(b.initiator)).slice(0, 5);
   const html = builds.map((b) => `<li><button class="link" data-build="${b.id}">Build ${b.id}</button> ${esc(b.label)}
@@ -1271,6 +1306,7 @@ $("machine-form").addEventListener("change", (e) => {
 });
 $("machine-dialog").addEventListener("click", (e) => {
   if (e.target.id === "machine-remove") removeMachine(shownMachine());
+  if (e.target.dataset.upgrade) upgradeMachine(e.target);
   if (e.target.matches("button.fix")) openFixDialog(shownMachine().helper);
   if (e.target.dataset.build) openBuild(Number(e.target.dataset.build));
 });

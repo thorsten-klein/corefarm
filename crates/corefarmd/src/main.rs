@@ -144,10 +144,11 @@ fn parse_args(args: Vec<String>) -> Result<Config> {
             Some(i) => args.get(i + 1).map(PathBuf::from),
             None => corefarm_proto::config::Config::path(),
         },
-        update: corefarm_proto::updater::Policy {
-            enabled: file.auto_update.unwrap_or(false),
-            pin: file.update_version,
-        },
+        update: corefarm_proto::updater::Policy::new(
+            file.auto_update,
+            corefarm_proto::updater::Install::OnRequest,
+            file.update_version,
+        ),
     };
     let (mut cli_helpers, mut cli_exports, mut cli_coords) = (Vec::new(), Vec::new(), Vec::new());
     let mut it = args.into_iter();
@@ -329,6 +330,7 @@ impl Daemon {
         let (idx, mut c) = failover::first_reachable(&link.addrs, |a| self.register(a, link))?;
         let addr = &link.addrs[idx];
         self.notes.coordinator_connected(addr);
+        corefarm_proto::updater::check_soon();
         if idx == 0 {
             eprintln!("[corefarmd] connected to coordinator {addr}");
         } else {
@@ -356,6 +358,7 @@ impl Daemon {
                         eprintln!("[corefarmd] {line}");
                     }
                 }
+                CoordReply::UpdateNow => corefarm_proto::updater::install_now(),
                 other => bail!("unexpected reply {other:?}"),
             }
             thread::sleep(Duration::from_secs(2));

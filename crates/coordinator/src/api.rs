@@ -15,6 +15,8 @@ use crate::upgrade;
 
 const UI_HTML: &str = include_str!("ui.html");
 const LOGIN_HTML: &str = include_str!("login.html");
+/// Also the icon of the documentation.
+const ICON: &str = include_str!("../../../docs/icon.svg");
 /// Points in the utilization chart.
 const CHART_POINTS: usize = 360;
 /// Slows down password guessing.
@@ -127,6 +129,7 @@ impl Coordinator {
         let path = req.path.split('?').next().unwrap_or("");
         match (req.method.as_str(), path) {
             ("GET", "/login") => return Response::html(LOGIN_HTML),
+            ("GET", "/favicon.svg") => return Response::new(200, "image/svg+xml", ICON.into()),
             ("GET", "/install.sh") => return self.install_script(req, false),
             ("GET", "/install.ps1") => return self.install_script(req, true),
             ("POST", "/api/login") => return self.login(req),
@@ -250,6 +253,8 @@ impl Coordinator {
         }
         if let Some(machine) = path.strip_suffix("/forget") {
             self.forget(machine, who)
+        } else if let Some(machine) = path.strip_suffix("/upgrade").filter(|p| machine_in(p).is_some()) {
+            self.upgrade_machine(machine, who)
         } else if let Some(name) = path.strip_prefix("/api/helpers/") {
             self.update_helper(&percent_decode(name), &req.body, who)
         } else if let Some(name) = path.strip_prefix("/api/initiators/") {
@@ -477,6 +482,20 @@ impl Coordinator {
         Response::json(&serde_json::json!({ "removed": name }))
     }
 
+    /// Asks a helper or initiator to install the newest version now.
+    fn upgrade_machine(&self, path: &str, who: &Identity) -> Response {
+        let Some((kind, name)) = machine_in(path) else { return Response::error(404, "not found") };
+        let mut st = self.state.lock().unwrap();
+        let version = match st.ask_upgrade(kind, &name) {
+            Ok(version) => version,
+            Err(why) => return Response::error(409, why),
+        };
+        eprintln!("[coordinator] {kind:?} {name}: upgrade to {version} (by {})", who.user);
+        st.audit(&who.user, &format!("{kind:?} {name}").to_lowercase(), format!("upgrade to {version}"));
+        self.save(&st);
+        Response::json(&serde_json::json!({ "version": version }))
+    }
+
     fn update_settings(&self, body: &[u8], who: &Identity) -> Response {
         /// Missing fields keep their value; `null` clears a limit.
         #[derive(Deserialize)]
@@ -673,6 +692,7 @@ mod tests {
         assert_eq!(c.handle_http(&get("/api/state", &[])).status, 401);
         assert_eq!(c.handle_http(&get("/", &[])).status, 302);
         assert_eq!(c.handle_http(&get("/login", &[])).status, 200);
+        assert_eq!(c.handle_http(&get("/favicon.svg", &[])).status, 200);
         assert_eq!(c.handle_http(&post("/api/settings", "{}", true)).status, 401);
         assert_eq!(c.handle_http(&get("/api/state", &[("Cookie", "cf_session=forged")])).status, 401);
 

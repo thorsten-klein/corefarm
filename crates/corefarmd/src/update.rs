@@ -1,5 +1,5 @@
-//! Automatic updates of `corefarmd` through the coordinator (off by
-//! default; `[daemon] auto_update = true`). See `corefarm_proto::updater`.
+//! Updates of `corefarmd` through the coordinator: when an admin asks for it, or
+//! on its own with `[daemon] auto_update = true`. See `corefarm_proto::updater`.
 
 use std::sync::Arc;
 

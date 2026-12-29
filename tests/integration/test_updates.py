@@ -4,6 +4,7 @@ import functools
 import http.server
 import io
 import json
+import os
 import platform
 import shutil
 import subprocess
@@ -14,7 +15,7 @@ import urllib.request
 
 import pytest
 
-from conftest import IS_LINUX, Coordinator, Helper, binary, free_port, wait_for
+from conftest import IS_LINUX, Coordinator, Daemon, Helper, binary, free_port, wait_for
 
 pytestmark = pytest.mark.skipif(not IS_LINUX, reason="self-update by exec is tested on Linux")
 
@@ -30,18 +31,23 @@ def reported_version(coordinator, name):
     return h and h["version"]
 
 
-def test_helper_updates_itself(farm, bin_dir, tmp_path):
-    real = binary(bin_dir, "corefarm-helper")
-    # The "new release": the same helper, reporting a higher version
-    # (COREFARM_VERSION_OVERRIDE exists for this test only).
+def add_release(bin_dir, tmp_path, program):
+    """Offers a "new release": the same program, reporting a higher version."""
+    # COREFARM_VERSION_OVERRIDE exists for these tests only.
     release = tmp_path / "release"
-    release.mkdir()
-    new = release / "corefarm-helper"
-    new.write_text(f'#!/bin/sh\nCOREFARM_VERSION_OVERRIDE={NEW_VERSION} exec "{real}" "$@"\n')
+    release.mkdir(exist_ok=True)
+    new = release / program
+    new.write_text(f'#!/bin/sh\nCOREFARM_VERSION_OVERRIDE={NEW_VERSION} exec "{binary(bin_dir, program)}" "$@"\n')
     new.chmod(0o755)
     updates = tmp_path / "updates"
     subprocess.run([binary(bin_dir, "corefarm-coordinator"), "update", "add", str(new), "--version", NEW_VERSION,
                     "--update-dir", str(updates)], check=True, capture_output=True, text=True)
+    return updates
+
+
+def test_helper_updates_itself(farm, bin_dir, tmp_path):
+    real = binary(bin_dir, "corefarm-helper")
+    updates = add_release(bin_dir, tmp_path, "corefarm-helper")
 
     c = farm.coord(extra=["--update-dir", str(updates)])
     latest = c.api("/api/update/latest")
@@ -63,6 +69,51 @@ def test_helper_updates_itself(farm, bin_dir, tmp_path):
     assert h.alive
     assert helper_view(c, "upd")["update"] is None, "nothing left to install"
     assert c.state()["update"]["offered"][0]["version"] == NEW_VERSION
+
+
+def test_upgrade_button(farm, bin_dir, tmp_path):
+    """Initiators upgrade when an admin asks for it, unless their config forbids it."""
+    c = farm.coord(extra=["--update-dir", str(tmp_path / "updates")])
+    daemons = {}
+
+    def start(name, config):
+        exe_dir = tmp_path / name
+        exe_dir.mkdir()
+        shutil.copy2(binary(bin_dir, "corefarmd"), exe_dir / "corefarmd")
+        (exe_dir / "config.toml").write_text(config)
+        env = dict(os.environ, USER=name, HOSTNAME="box", XDG_STATE_HOME=str(exe_dir / "state"))
+        daemons[name] = Daemon(exe_dir, exe_dir, [], coordinator=c.addr, env=env,
+                               extra=["--config", str(exe_dir / "config.toml")])
+
+    def view(name):
+        return next((i for i in c.state()["initiators"] if i["name"] == f"{name}@box"), {})
+
+    try:
+        start("ann", "")
+        start("bob", "[daemon]\nauto_update = false\n")
+        for name in daemons:
+            wait_for(lambda n=name: view(n).get("version"), f"the version of {name}")
+            status, answer = c.api(f"/api/initiators/{name}@box/upgrade", {})
+            assert (status, "no newer version" in str(answer)) == (409, True), answer
+        # A new release shows up without a new check of the agents.
+        add_release(bin_dir, tmp_path, "corefarmd")
+        for name in daemons:
+            wait_for(lambda n=name: view(n)["update"] == NEW_VERSION, f"the offer for {name}", timeout=40)
+        assert view("ann")["version"] != NEW_VERSION, "it does not upgrade on its own"
+        for name in daemons:
+            status, answer = c.api(f"/api/initiators/{name}@box/upgrade", {})
+            assert (status, answer) == (200, {"version": NEW_VERSION})
+            assert view(name)["upgrading"]
+        wait_for(lambda: view("ann")["version"] == NEW_VERSION, "ann to upgrade", timeout=40)
+        assert view("ann")["update"] is None
+        assert not view("ann")["upgrading"]
+        wait_for(lambda: "auto_update is off" in daemons["bob"].text(), "bob to refuse")
+        assert view("bob")["version"] != NEW_VERSION
+        assert c.api("/api/initiators/nobody@box/upgrade", {})[0] == 409
+        assert any("upgrade to 9.9.9" in str(e) for e in c.api("/api/audit")[1])
+    finally:
+        for d in daemons.values():
+            d.stop()
 
 
 def all_systems_package(path, version, program):

@@ -7,7 +7,8 @@ the coordinator once; every helper downloads it, waits until it has no jobs
 running and restarts with the new version. Nothing needs internet access but
 the machine you download the release on: the coordinator hosts the files.
 
-To upgrade one machine by hand, use :ref:`corefarm upgrade <upgrade>`.
+To upgrade one machine by hand, use the :ref:`button in the web UI
+<upgrade-button>`, or :ref:`corefarm upgrade <upgrade>` on the machine.
 
 .. _web-upgrade:
 
@@ -41,11 +42,29 @@ the coordinator:
 A coordinator on Windows can't restart this way. It still gives the package to
 helpers. Upgrade the coordinator itself with ``corefarm upgrade``.
 
+.. _upgrade-button:
+
+Upgrade one machine
+-------------------
+
+Click a machine in the web UI. Its dialog shows the version of its helper and of
+its initiator. If the coordinator has a newer one, there is a button to upgrade.
+You need the ``admin`` role, and the machine must be online.
+
+* The upgrade starts when no job is running.
+* It works for initiators without ``auto_update``, too. To forbid it on a machine,
+  set ``auto_update = false``. An admin of the web UI can otherwise run any
+  program on it, as its user.
+* It replaces ``corefarmd`` or ``corefarm-helper``, not the ``corefarm`` program.
+  :ref:`corefarm upgrade <upgrade>` replaces all programs.
+* It does not work for programs older than this button, and not for a helper on
+  Windows that can't write to its own directory. Use ``corefarm upgrade`` there.
+
 How it works
 ------------
 
 1. ``corefarm-helper`` (and ``corefarmd``, if enabled) asks the coordinator
-   for a newer build of itself at start and then every 10 minutes. It sends
+   for a newer build of itself when it connects and then every 10 minutes. It sends
    its program name, version and target triple (for example
    ``x86_64-unknown-linux-musl``).
 2. The coordinator answers with the newest version it has for that program
@@ -85,7 +104,8 @@ After the restart the agent registers again, and the coordinator's web UI
 shows its new version.
 
 Helpers update automatically unless you turn it off; ``corefarmd`` only when
-you turn it on, as it runs on developer machines:
+you turn it on or click the :ref:`button <upgrade-button>`, as it runs on developer
+machines:
 
 .. code-block:: toml
 
@@ -93,9 +113,9 @@ you turn it on, as it runs on developer machines:
    auto_update = false     # default: true
 
    [daemon]
-   auto_update = true      # default: false
+   auto_update = true      # default: only with the button
 
-With ``auto_update = false``, the agent still reports its version and logs
+With ``auto_update = false``, the button does not work either. The agent still reports its version and logs
 when a newer one is available.
 
 .. _publishing-updates:
@@ -190,7 +210,7 @@ Web API
 The web UI shows its own version and the newest offered one in its header, and the
 version of every helper and initiator next to it, with a marker while an update is
 pending. The same is in ``GET /api/state`` (``update``, and ``version``,
-``target`` and ``update`` for each helper and initiator).
+``target``, ``update`` and ``upgrading`` for each helper and initiator).
 
 The update directory is also served through the JSON API, so you can install
 new machines from the coordinator instead of the internet. Like the rest of

@@ -1,9 +1,10 @@
 //! The agent side of automatic updates, shared by `corefarm-helper` and
 //! `corefarmd` (see [`crate::update`] for the protocol).
 //!
-//! At start and then every [`CHECK_INTERVAL`] the agent asks its coordinator
-//! for a build of itself. When one [applies](UpdateOffer::applies_to) and
-//! auto-update is on, it:
+//! At start, when it connects to a coordinator, and every [`CHECK_INTERVAL`]
+//! the agent asks its coordinator for a build of itself. When one
+//! [applies](UpdateOffer::applies_to) and auto-update is on, or an admin asked
+//! for it in the web UI, it:
 //!
 //! 1. downloads the program file and checks its size and SHA-256;
 //! 2. stops taking new jobs and waits until none is running (never mid-job);
@@ -21,7 +22,7 @@ use std::fs;
 use std::io::Write;
 use std::net::{TcpStream, ToSocketAddrs};
 use std::path::{Path, PathBuf};
-use std::sync::Arc;
+use std::sync::{Arc, Condvar, Mutex};
 use std::thread;
 use std::time::Duration;
 
@@ -37,13 +38,66 @@ const FIRST_CHECK: Duration = Duration::from_secs(3);
 /// Exit code of a Windows service that restarts itself for an update.
 pub const RESTART_EXIT_CODE: i32 = 75;
 
+/// In the staging directory: the version that an admin asked for. The agent
+/// goes back to it after a restart, also without auto-update.
+const ASKED_FILE: &str = "asked";
+
+/// When to install an offered build. Otherwise it is only logged.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Install {
+    /// `auto_update = true`.
+    Always,
+    /// When an admin asks for it in the web UI.
+    OnRequest,
+    /// `auto_update = false`.
+    Never,
+}
+
 /// What the configuration allows.
-#[derive(Debug, Clone, Default, PartialEq, Eq)]
+#[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Policy {
-    /// Install offered builds; otherwise only log that one is available.
-    pub enabled: bool,
+    pub install: Install,
     /// Only ever run this version (asked from the coordinator as pinned).
     pub pin: Option<String>,
+}
+
+impl Policy {
+    /// `auto_update` and `update_version` of the config file.
+    pub fn new(auto_update: Option<bool>, default: Install, pin: Option<String>) -> Policy {
+        let install = auto_update.map_or(default, |on| if on { Install::Always } else { Install::Never });
+        Policy { install, pin }
+    }
+}
+
+/// Wakes the updater before the next [`CHECK_INTERVAL`]. `Some(true)`: an admin asked.
+struct Wake(Mutex<Option<bool>>, Condvar);
+
+static WAKE: Wake = Wake(Mutex::new(None), Condvar::new());
+
+impl Wake {
+    fn set(&self, asked: bool) {
+        let mut w = self.0.lock().unwrap();
+        *w = Some(asked || *w == Some(true));
+        self.1.notify_all();
+    }
+
+    /// Waits at most `time`; returns whether an admin asked.
+    fn wait(&self, time: Duration) -> bool {
+        let guard = self.0.lock().unwrap();
+        let (mut w, _) = self.1.wait_timeout_while(guard, time, |w| w.is_none()).unwrap();
+        w.take() == Some(true)
+    }
+}
+
+/// Call this when connected to a coordinator: it learns the version of this
+/// agent, and may have a new build.
+pub fn check_soon() {
+    WAKE.set(false);
+}
+
+/// The coordinator sent [`CoordReply::UpdateNow`].
+pub fn install_now() {
+    WAKE.set(true);
 }
 
 /// How the updater talks to the agent about its jobs.
@@ -81,11 +135,12 @@ pub fn spawn(agent: Agent, drain: Arc<dyn Drain>) {
     let args: Vec<OsString> = std::env::args_os().skip(1).collect();
     thread::spawn(move || {
         thread::sleep(FIRST_CHECK);
+        let mut asked = WAKE.wait(Duration::ZERO);
         loop {
-            if let Err(e) = agent.check(&exe, &args, &*drain) {
+            if let Err(e) = agent.check(&exe, &args, &*drain, asked) {
                 eprintln!("[{}] update: {e:#}", agent.program);
             }
-            thread::sleep(CHECK_INTERVAL);
+            asked = WAKE.wait(CHECK_INTERVAL);
         }
     });
 }
@@ -127,12 +182,12 @@ impl Agent {
     }
 
     /// One round: check, and if an update applies, install it and restart.
-    /// Returns only when nothing was installed.
-    fn check(&self, exe: &Path, args: &[OsString], drain: &dyn Drain) -> Result<()> {
+    /// Returns only when nothing was installed. `asked`: by an admin.
+    fn check(&self, exe: &Path, args: &[OsString], drain: &dyn Drain, asked: bool) -> Result<()> {
         let build = AgentBuild::current(self.program, &self.name);
         let (idx, offer) = crate::failover::first_reachable(&self.coordinators, |a| self.ask(a, &build))?;
         let Some(offer) = offer.filter(|o| o.applies_to(&build.version)) else { return Ok(()) };
-        if !self.policy.enabled {
+        if !self.may_install(&offer, asked) {
             eprintln!(
                 "[{}] update: {} is available (running {}); auto_update is off",
                 self.program, offer.version, build.version
@@ -147,6 +202,9 @@ impl Agent {
         eprintln!("[{}] update: {} verified; waiting for running jobs to finish", self.program, offer.version);
         drain.drain(Some(format!("updating to {}", offer.version)));
         wait_idle(drain);
+        if asked && !place.in_place {
+            fs::write(self.staging.join(ASKED_FILE), &offer.version).context("remember the version")?;
+        }
         let launch = match place.install() {
             Ok(launch) => launch,
             Err(e) => {
@@ -161,6 +219,16 @@ impl Agent {
         let e = restart(&launch, args);
         drain.drain(None);
         Err(e)
+    }
+
+    fn may_install(&self, offer: &UpdateOffer, asked: bool) -> bool {
+        match self.policy.install {
+            Install::Always => true,
+            Install::Never => false,
+            Install::OnRequest => {
+                asked || fs::read_to_string(self.staging.join(ASKED_FILE)).is_ok_and(|v| v == offer.version)
+            }
+        }
     }
 
     /// Downloads an offered build to `dest` and verifies it.
@@ -377,7 +445,7 @@ mod tests {
             name: "h".into(),
             coordinators: vec![],
             tls: None,
-            policy: Policy { enabled: true, pin: None },
+            policy: Policy { install: Install::Always, pin: None },
             staging: std::env::temp_dir(),
         }
     }
@@ -432,6 +500,36 @@ mod tests {
         assert_eq!(fs::read(&exe).unwrap(), b"new", "a staged build leaves the executable alone");
         remove_old(&exe);
         let _ = fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn installs_when_asked_unless_forbidden() {
+        let policy = |auto| Policy::new(auto, Install::OnRequest, None);
+        let dir = temp_dir("asked");
+        let may = |auto, asked| {
+            Agent { policy: policy(auto), staging: dir.clone(), ..agent() }.may_install(&offer(b"x"), asked)
+        };
+        assert!(may(Some(true), false));
+        assert!(!may(Some(false), true));
+        assert!(!may(None, false));
+        assert!(may(None, true));
+        // After a restart it goes back to the version that was asked for, but to no other.
+        fs::write(dir.join(ASKED_FILE), "9.9.8").unwrap();
+        assert!(!may(None, false));
+        fs::write(dir.join(ASKED_FILE), "9.9.9").unwrap();
+        assert!(may(None, false));
+        assert!(!may(Some(false), false));
+        let _ = fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn a_request_is_not_lost() {
+        let wake = Wake(Mutex::new(None), Condvar::new());
+        assert!(!wake.wait(Duration::ZERO));
+        wake.set(true);
+        wake.set(false);
+        assert!(wake.wait(Duration::from_secs(60)), "returns at once");
+        assert!(!wake.wait(Duration::ZERO), "only once");
     }
 
     struct Jobs(AtomicUsize);
