@@ -623,6 +623,8 @@ pub enum CoordRequest {
     },
     /// Replaces `DaemonPoll`: finished jobs plus current demand. Answered
     /// with `Helpers`, whose `max_remote` is this initiator's fair share.
+    /// Newer daemons add the command of each job (`Vec<Option<String>>`), see
+    /// [`write_frame_with`].
     DaemonReport {
         reports: Vec<JobReport>,
         demand: Demand,
@@ -683,7 +685,34 @@ pub fn write_frame<W: Write + ?Sized, T: Serialize>(w: &mut W, msg: &T) -> Resul
     Ok(())
 }
 
+/// `write_frame` with `extra` behind the message. Older versions ignore it, so
+/// this adds data without a new protocol version. Read it with [`read_frame_with`].
+pub fn write_frame_with<W: Write + ?Sized, T: Serialize, E: Serialize>(w: &mut W, msg: &T, extra: &E) -> Result<()> {
+    write_frame(w, &(msg, extra))
+}
+
 pub fn read_frame<R: Read + ?Sized, T: DeserializeOwned>(r: &mut R) -> Result<T> {
+    bincode::deserialize(&read_body(r)?).context("decode frame")
+}
+
+/// Also reads frames of [`write_frame`]: `extra` is empty then.
+pub fn read_frame_with<R, T, E>(r: &mut R) -> Result<(T, E)>
+where
+    R: Read + ?Sized,
+    T: Serialize + DeserializeOwned,
+    E: DeserializeOwned + Default,
+{
+    let buf = read_body(r)?;
+    let msg: T = bincode::deserialize(&buf).context("decode frame")?;
+    let len = bincode::serialized_size(&msg).context("decode frame")? as usize;
+    let extra = match buf.get(len..) {
+        Some(rest) if !rest.is_empty() => bincode::deserialize(rest).context("decode frame")?,
+        _ => E::default(),
+    };
+    Ok((msg, extra))
+}
+
+fn read_body<R: Read + ?Sized>(r: &mut R) -> Result<Vec<u8>> {
     let mut header = [0u8; 4];
     r.read_exact(&mut header).context("read frame header")?;
     let len = u32::from_be_bytes(header) as usize;
@@ -692,7 +721,7 @@ pub fn read_frame<R: Read + ?Sized, T: DeserializeOwned>(r: &mut R) -> Result<T>
     }
     let mut buf = vec![0u8; len];
     r.read_exact(&mut buf).context("read frame body")?;
-    bincode::deserialize(&buf).context("decode frame")
+    Ok(buf)
 }
 
 /// Local transport between `corefarm` and `corefarmd`.
@@ -804,6 +833,24 @@ pub fn normalize_triple(triple: &str) -> String {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn extra_data_works_with_older_versions() {
+        let msg = || CoordRequest::DaemonReport { reports: Vec::new(), demand: Demand { remote: 3, waiting: 4 } };
+        let is_msg = |m| matches!(m, CoordRequest::DaemonReport { demand: Demand { remote: 3, waiting: 4 }, .. });
+        let commands = vec![Some("gcc -c a.c".to_owned()), None];
+
+        let mut new = Vec::new();
+        write_frame_with(&mut new, &msg(), &commands).unwrap();
+        let (m, extra): (_, Vec<Option<String>>) = read_frame_with(&mut new.as_slice()).unwrap();
+        assert!(is_msg(m) && extra == commands);
+        assert!(is_msg(read_frame(&mut new.as_slice()).unwrap()), "an old coordinator ignores it");
+
+        let mut old = Vec::new();
+        write_frame(&mut old, &msg()).unwrap();
+        let (m, extra): (_, Vec<Option<String>>) = read_frame_with(&mut old.as_slice()).unwrap();
+        assert!(is_msg(m) && extra.is_empty(), "an old daemon sends none");
+    }
 
     #[test]
     fn frame_roundtrip() {

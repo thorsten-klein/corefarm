@@ -229,6 +229,12 @@ impl Coordinator {
                 Some((kind, name)) => Response::json(&st.machine_history(kind, &name)),
                 None => Response::error(404, "not found"),
             },
+            _ if path.starts_with("/api/commands/") => {
+                match path["/api/commands/".len()..].parse().ok().and_then(|id| st.command(id)) {
+                    Some(command) => Response::json(&serde_json::json!({ "command": command })),
+                    None => Response::error(404, "this command is not known any more"),
+                }
+            }
             _ => match path.strip_prefix("/api/builds/").map(str::parse::<u64>) {
                 Some(Ok(id)) => match st.build(id) {
                     Some((build, jobs)) => Response::json(&serde_json::json!({ "build": build, "jobs": jobs })),

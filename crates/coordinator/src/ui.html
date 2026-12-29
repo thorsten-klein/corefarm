@@ -169,6 +169,7 @@
   .copy pre { flex: 1; min-width: 0; margin: 0; padding: 4px; font-size: 12px; white-space: pre-wrap;
               overflow-wrap: anywhere; }
   .copy button { background: var(--panel); }
+  button.small { margin-left: 6px; padding: 0 8px; font-size: 12px; }
   .tabs { display: flex; flex-wrap: wrap; gap: 4px; margin-top: 16px; border-bottom: 1px solid var(--line); }
   .tabs button { border: 0; border-bottom: 2px solid transparent; border-radius: 0; background: none; padding: 6px 12px;
                  color: var(--muted); }
@@ -1006,7 +1007,30 @@ function compareJobs(a, b) {
 }
 
 /** The jobs of the build in the dialog. */
+let shownJobs = [];
+const openCommands = new Map(); // id -> text, for the jobs whose command is shown
+
+/** The row below a job with its command. */
+function commandRow(id) {
+  if (!openCommands.has(id)) return "";
+  return `<tr><td colspan="6"><div class="copy"><pre id="command-${id}">${esc(openCommands.get(id))}</pre>
+    <button data-copy="command-${id}">Copy</button></div></td></tr>`;
+}
+
+async function toggleCommand(id) {
+  if (!openCommands.delete(id)) {
+    const build = selectedBuild;
+    let text;
+    try { text = (await getJson(`/api/commands/${id}`)).command; } catch (e) { text = e.message; }
+    if (build !== selectedBuild) return;
+    openCommands.set(id, text);
+  }
+  renderJobs(shownJobs);
+  document.querySelector(`[data-command="${id}"]`)?.focus();
+}
+
 function renderJobs(jobs) {
+  shownJobs = jobs;
   $("build-details").hidden = !jobs.length;
   const shown = jobs.toSorted(compareJobs).slice(0, JOBS_SHOWN);
   const count = shown.length < jobs.length ? `the first ${shown.length} of ${jobs.length}` : `${jobs.length}`;
@@ -1016,10 +1040,11 @@ function renderJobs(jobs) {
     const detail = j.detail.length > 70 ? j.detail.slice(0, 70) + "…" : j.detail;
     const ran = j.success ? esc(j.outcome) : esc(j.outcome) + ", failed";
     return `<tr>
-      <td class="muted">${fmtTime(j.finished)}</td><td>${esc(j.label)}</td>
+      <td class="muted">${fmtTime(j.finished)}</td><td>${esc(j.label)}
+        ${j.command ? `<button class="small" data-command="${j.command}" aria-expanded="${openCommands.has(j.command)}">Command</button>` : ""}</td>
       <td><span class="pill ${j.success ? cls[j.outcome] || "off" : "bad"}">${ran}</span></td>
       <td class="muted" title="${esc(j.detail)}">${esc(detail)}</td>
-      <td class="num">${fmtDur(j.millis)}</td><td class="num">${j.served_bytes ? fmtBytes(j.served_bytes) : ""}</td></tr>`;
+      <td class="num">${fmtDur(j.millis)}</td><td class="num">${j.served_bytes ? fmtBytes(j.served_bytes) : ""}</td></tr>${commandRow(j.command)}`;
   }).join("");
 }
 
@@ -1317,6 +1342,7 @@ function openBuild(id) {
   $("build-json").href = `/api/builds/${id}`;
   $("build-json").download = `corefarm-build-${id}.json`;
   $("build-details").open = false;
+  openCommands.clear();
   renderJobs([]);
   $("build-dialog").showModal();
   refreshTimeline(true);
@@ -1433,6 +1459,9 @@ $("machine-dialog").addEventListener("click", (e) => {
 $("builds").addEventListener("click", (e) => {
   const row = e.target.closest("tr[data-id]");
   if (row) openBuild(Number(row.dataset.id));
+});
+$("build-jobs").addEventListener("click", (e) => {
+  if (e.target.dataset.command) toggleCommand(Number(e.target.dataset.command));
 });
 $("build-previous").addEventListener("click", () => showBuildPage(buildPage - 1));
 $("build-next").addEventListener("click", () => showBuildPage(buildPage + 1));

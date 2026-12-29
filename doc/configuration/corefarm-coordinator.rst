@@ -267,6 +267,14 @@ Build timeline
    Failed jobs come first, then fallbacks, then the slowest. It shows at most 200
    jobs; ``jobs.csv`` has all.
 
+   *Command* shows the full command of a job that was given to a helper, with its
+   directory. *Copy* copies it. In compile mode, the command has no ``-I`` and ``-D``
+   options: the source is preprocessed already. Local jobs and cache hits have no
+   command.
+
+   Everybody who can open the web UI can read the commands. The coordinator keeps the
+   newest 64 MB of them in memory. They are not saved, so they are gone after a restart.
+
    *Download as JSON* saves the build and all its jobs that are still in the
    history, for your own analysis. ``started_ms`` is the start in milliseconds since
    the Unix epoch, ``millis`` is how long a job ran.
@@ -645,6 +653,8 @@ path, helper, initiator or build) or ``405`` (wrong method).
      - Everything the UI shows (see below)
    * - ``GET /api/builds/{id}``
      - One build and its jobs, for its dialog
+   * - ``GET /api/commands/{id}``
+     - The full command of a job. The ID is ``command`` of the job in its build
    * - ``GET /api/helpers/{name}/history``,
        ``GET /api/initiators/{name}/history``
      - The last hour of a machine, for its charts
@@ -772,13 +782,15 @@ outcome counts, ``failed``, ``job_millis``, ``saved_ms`` and
      "served_bytes": 48211,
      "finished": 1767001236,
      "success": true,
-     "initiator_slots": 8
+     "initiator_slots": 8,
+     "command": 1730
    }
 
 ``outcome`` is ``local``, ``remote``, ``cached`` or ``fallback``. ``host``
 is the helper a job ran on (or tried, for fallbacks), empty for the
 initiator; ``lane`` is the slot number on that machine (``null`` for cache
-hits). Jobs that have dropped out of the history aren't listed.
+hits). Jobs that have dropped out of the history aren't listed. ``command`` is the ID
+for ``GET /api/commands/{id}``. It is missing if the command is not known.
 
 ``GET /api/helpers/{name}/history``
 ~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~

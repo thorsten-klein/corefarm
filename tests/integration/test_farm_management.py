@@ -48,9 +48,13 @@ def test_timeline_data_and_csv_export(farm, project, reference_output, needs_mak
         assert j['success'], j
         assert j["host"] in ("h0", "h1")
         assert j["lane"] in (0, 1), "two slots per helper"
+        command = c.api(f"/api/commands/{j['command']}")[1]["command"]
+        assert command.startswith(f"cd {project} && "), command
+        assert f"-c {j['label']}" in command, command
         assert detail["build"]["started_ms"] <= j["started_ms"] <= detail["build"]["ended_ms"]
     assert detail["build"]["wall_ms"] == detail["build"]["ended_ms"] - detail["build"]["started_ms"]
     assert c.api("/api/builds/999999")[0] == 404
+    assert c.api("/api/commands/999999")[0] == 404
 
     status, headers, body = c.raw("/api/jobs.csv")
     assert status == 200
