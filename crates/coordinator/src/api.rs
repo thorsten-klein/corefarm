@@ -11,7 +11,7 @@ use crate::Coordinator;
 use crate::auth::{self, Identity, Role};
 use crate::http::{MAX_BODY, Request, Response};
 use crate::state::{HelperSettings, InitiatorSettings, Kind};
-use crate::upgrade;
+use crate::{release, upgrade};
 
 const UI_HTML: &str = include_str!("ui.html");
 const LOGIN_HTML: &str = include_str!("login.html");
@@ -270,6 +270,11 @@ impl Coordinator {
             Response::json(&serde_json::json!({}))
         } else if path == "/api/join-code" {
             self.create_join_code(req, who)
+        } else if path == "/api/release-check" {
+            match release::check(self) {
+                Ok(found) => Response::json(&serde_json::json!({ "release": found })),
+                Err(e) => Response::error(502, format!("can't check for a new release: {e:#}")),
+            }
         } else if path == upgrade::PATH || path == upgrade::FILE_PATH {
             self.upgrade(req, who)
         } else {
@@ -664,6 +669,7 @@ mod tests {
         assert_eq!(audit[0].user, "anonymous");
         assert!(audit.iter().any(|a| a.action == "settings" && a.detail.contains("max_load")));
 
+        assert_eq!(c.handle_http(&post("/api/release-check", "{}", false)).status, 403);
         assert_eq!(c.handle_http(&post("/api/fallback-reasons/clear", "{}", false)).status, 403);
         assert_eq!(c.handle_http(&post("/api/fallback-reasons/clear", "{}", true)).status, 200);
         let saved = std::fs::read_to_string(&c.state_file).unwrap();

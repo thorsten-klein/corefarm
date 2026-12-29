@@ -1,8 +1,10 @@
 //! Asks GitHub every hour whether there is a new release. The web UI then shows
 //! a note with an "Upgrade" button.
 //!
+//! A button in the web UI checks at once.
+//!
 //! It only sends a plain request, nothing about the farm. `release_check = false`
-//! in the config file turns it off. Without internet access, nothing happens.
+//! in the config file turns the hourly check off. Without internet access, nothing happens.
 
 use std::process::Command;
 use std::sync::Arc;
@@ -84,31 +86,30 @@ fn ask(url: &str) -> Result<Vec<u8>> {
     Ok(out.stdout)
 }
 
+/// Asks GitHub now, and keeps the answer for the web UI.
+pub fn check(coord: &Coordinator) -> Result<Option<Release>> {
+    let url = std::env::var(URL_ENV).unwrap_or_else(|_| LATEST.to_owned());
+    let found = newer(&ask(&url)?, &agent_version())?;
+    let mut release = coord.release.lock().unwrap();
+    if let Some(r) = found.as_ref().filter(|_| *release != found) {
+        eprintln!("[coordinator] release {} is available: {}", r.version, r.notes);
+    }
+    release.clone_from(&found);
+    Ok(found)
+}
+
 /// Checks now and then every [`INTERVAL`], in the background.
 pub fn watch(coord: &Arc<Coordinator>) {
     let coord = Arc::clone(coord);
-    let url = std::env::var(URL_ENV).unwrap_or_else(|_| LATEST.to_owned());
     thread::spawn(move || {
         let mut last_error = String::new();
         loop {
-            match ask(&url).and_then(|answer| newer(&answer, &agent_version())) {
-                Ok(found) => {
-                    last_error.clear();
-                    let mut release = coord.release.lock().unwrap();
-                    if let Some(r) = found.as_ref().filter(|_| *release != found) {
-                        eprintln!("[coordinator] release {} is available: {}", r.version, r.notes);
-                    }
-                    *release = found;
-                }
-                Err(e) => {
-                    // Once is enough, for example without internet access.
-                    let e = format!("{e:#}");
-                    if e != last_error {
-                        eprintln!("[coordinator] can't check for a new release: {e}");
-                        last_error = e;
-                    }
-                }
+            let error = check(&coord).err().map(|e| format!("{e:#}")).unwrap_or_default();
+            // Once is enough, for example without internet access.
+            if !error.is_empty() && error != last_error {
+                eprintln!("[coordinator] can't check for a new release: {error}");
             }
+            last_error = error;
             thread::sleep(INTERVAL);
         }
     });

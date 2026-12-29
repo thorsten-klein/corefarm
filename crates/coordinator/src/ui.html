@@ -349,7 +349,8 @@
         <p class="save"><button class="primary" type="submit">Save</button> <output id="farm-msg"></output></p>
       </form>
       <form id="upgrade-form" data-tab="Upgrade">
-        <p id="upgrade-version"></p>
+        <p><span id="upgrade-version"></span> <button type="button" id="release-check">Check for new release</button>
+          <output id="release-msg"></output></p>
         <p>Give the package for all systems, <code>corefarm-VERSION-all-systems.tar.gz</code>. An older version works, too.</p>
         <label>Link<input name="url" type="url" placeholder="https://…/corefarm-VERSION-all-systems.tar.gz"></label>
         <label>Or the file, for example from GitHub Actions<input name="file" type="file" accept=".gz,.tgz"></label>
@@ -1529,6 +1530,22 @@ $("upgrade-form").addEventListener("submit", async (e) => {
   } catch (err) { show(err.message, "err"); }
   button.disabled = false;
 });
+// Asks GitHub now. The link of a new release goes into the form.
+$("release-check").addEventListener("click", async (e) => {
+  const show = (text, cls) => { $("release-msg").textContent = text; $("release-msg").className = cls; };
+  e.target.disabled = true;
+  show("Checking…", "muted");
+  try {
+    const found = (await post("/api/release-check", {}))?.release;
+    if (found) {
+      $("upgrade-form").reset();
+      $("upgrade-form").elements.url.value = found.url;
+      show(`corefarm ${found.version} is available. Click "Upgrade" to install it.`, "ok-text");
+      await refresh();
+    } else show("No newer release found.", "muted");
+  } catch (err) { show(err.message, "err"); }
+  e.target.disabled = false;
+});
 // Downloads and installs the release. The dialog shows how it goes.
 $("release-upgrade").addEventListener("click", () => {
   const form = $("upgrade-form"), submit = form.querySelector("button[type=submit]");
@@ -1560,7 +1577,7 @@ if (hasLogin) settingsTabs.push("Account");
 setUpTabs("settings", settingsTabs.map((name) => ({ name })), selectSettings);
 function openSettings(tab) {
   const busy = $("upgrade-form").querySelector("button[type=submit]").disabled;
-  for (const id of ["farm-msg", "upgrade-msg", "password-msg"]) if (!busy || id !== "upgrade-msg") $(id).textContent = "";
+  for (const id of ["farm-msg", "release-msg", "upgrade-msg", "password-msg"]) if (!busy || id !== "upgrade-msg") $(id).textContent = "";
   $("password-form").reset();
   selectSettings(tab);
   $("settings-dialog").showModal();

@@ -27,8 +27,13 @@ Actions need a login, so download them first and choose the file.
 The coordinator asks GitHub every hour for a new release. If there is one, the web
 UI shows a note below the top bar. *Upgrade* in the note downloads the release and
 installs it, in one click. The request to GitHub has no data about your farm. Without
-internet access, there is no note. To turn the check off, set this and restart the
-coordinator:
+internet access, there is no note.
+
+To check at once, click *Check for new release* in *Settings*, *Upgrade*. It fills in the
+link of a new release. A new release can take some minutes until its package is ready.
+
+To turn the hourly check off, set this and restart the coordinator. The button still
+works:
 
 .. code-block:: toml
 

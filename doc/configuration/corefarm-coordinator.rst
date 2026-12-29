@@ -670,6 +670,9 @@ path, helper, initiator or build) or ``405`` (wrong method).
      - Change the farm settings
    * - ``POST /api/fallback-reasons/clear``
      - Count the top fallback reasons again from now on
+   * - ``POST /api/release-check``
+     - Ask GitHub now for a :doc:`new release </updates>`. ``release`` in the answer has
+       its ``version``, ``url`` and ``notes``, or is ``null``
    * - ``POST /api/join-code``
      - Create a :ref:`join code <join-codes>` for a machine. Without a
        login, only over ``127.0.0.1``
