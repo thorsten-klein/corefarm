@@ -36,6 +36,7 @@ values when run in a terminal.
   --service                install and start the systemd user unit for corefarmd (Linux)
   --no-service             don't (default without a terminal; corefarmd is started on demand)
   --force                  replace an existing config file (kept as config.toml.bak)
+  --keep                   if there is a config file, keep it and change nothing
   --print                  only print the config file that would be written
   --yes                    don't ask anything
   --no-doctor              don't run `corefarm doctor` at the end";
@@ -52,6 +53,7 @@ struct Opts {
     local_slots: Option<usize>,
     service: Option<bool>,
     force: bool,
+    keep: bool,
     print: bool,
     yes: bool,
     no_doctor: bool,
@@ -81,6 +83,7 @@ fn parse_args(args: &[OsString]) -> Result<Option<Opts>> {
             "--service" => o.service = Some(true),
             "--no-service" => o.service = Some(false),
             "--force" => o.force = true,
+            "--keep" => o.keep = true,
             "--print" => o.print = true,
             "--yes" | "-y" => o.yes = true,
             "--no-doctor" => o.no_doctor = true,
@@ -111,6 +114,14 @@ pub fn main(args: &[OsString]) -> i32 {
 fn run(mut o: Opts) -> Result<i32> {
     let target = config_target();
     let dir = target.parent().map(Path::to_path_buf).unwrap_or_default();
+    if o.keep && target.exists() {
+        println!("{} exists and is kept: builds use the farm in it", target.display());
+        if !o.no_doctor {
+            // Its result is not about what was done here.
+            crate::doctor::main(&[]);
+        }
+        return Ok(0);
+    }
     let mut snippet = Config::default();
     if let Some(bundle) = o.join.clone() {
         let code = bundle.to_str().and_then(Code::parse);

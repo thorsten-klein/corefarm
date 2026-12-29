@@ -239,19 +239,13 @@
           <div class="copy"><pre id="add-invite"></pre><button data-copy="add-invite">Copy</button></div>
         </div>
         <div id="add-both-part">
-          <p><span id="add-step"></span>un this on the new machine, <span class="add-shell"></span>:</p>
+          <p><span id="add-step"></span>un this on the machine, <span class="add-shell"></span>:</p>
           <div class="copy"><pre id="add-both"></pre><button data-copy="add-both">Copy</button></div>
         </div>
-        <details id="add-only-helper">
-          <summary>Only a helper</summary>
-          <p>Run this on the new machine, <span class="add-shell"></span>:</p>
+        <div id="add-helper-part">
+          <p>Only a helper: run this on the new machine, <span class="add-shell"></span>:</p>
           <div class="copy"><pre id="add-helper"></pre><button data-copy="add-helper">Copy</button></div>
-        </details>
-        <details id="add-only-initiator">
-          <summary>Only an initiator</summary>
-          <p>Run this on the new machine, <span class="add-shell"></span><span id="add-replace"></span>:</p>
-          <div class="copy"><pre id="add-initiator"></pre><button data-copy="add-initiator">Copy</button></div>
-        </details>
+        </div>
       </div>
       <p class="muted">Other machines must reach TCP port 7700 of a helper.</p>
       <p><output id="add-status"></output></p>
@@ -787,7 +781,9 @@ function renderMachineForm(m) {
       ${m.helper ? helperFields(m.helper, farm) : '<p class="muted">Not set up on this machine.</p>'}</fieldset>
     <fieldset>${roleBox("initiator", "Initiator: its own builds use the farm", initiators, isInitiator(m))}
       ${m.initiators.map((i) => initiatorFields(i, farm)).join("") || '<p class="muted">Not set up on this machine.</p>'}</fieldset>
-    <p><button class="primary" type="submit"${canEdit ? "" : " disabled"}>Save</button> <output id="machine-msg"></output>
+    <p><button class="primary" type="submit"${canEdit ? "" : " disabled"}>Save</button>
+      ${canEdit && !online(m) ? '<button type="button" id="machine-remove">Remove from the list</button>' : ""}
+      <output id="machine-msg"></output>
       <span class="muted">An empty field means: the value that is shown in gray.</span></p>`;
 }
 
@@ -830,6 +826,20 @@ async function saveMachine() {
     show(changes.size ? "Saved." : "Nothing was changed.", "ok-text");
     refreshStats();
   } catch (err) { show(err.message, "err"); }
+}
+
+/** Forgets an offline machine and its settings. */
+async function removeMachine(m) {
+  if (!confirm(`Remove ${m.name} and its settings? If it connects again, it is back in the list.`)) return;
+  try {
+    if (m.helper) await post(`${pathOf("helper", m.helper.name)}/forget`, {});
+    for (const i of m.initiators) await post(`${pathOf("initiator", i.name)}/forget`, {});
+    $("machine-dialog").close();
+    await refresh();
+  } catch (err) {
+    $("machine-msg").textContent = err.message;
+    $("machine-msg").className = "err";
+  }
 }
 
 /** The tab with the commands for the system of a machine. */
@@ -901,8 +911,7 @@ function renderTiles(st) {
 
 // `install`: one command, if the new machine can reach this web UI. `manual`: from the copied archive.
 const linux = {
-  ext: "tar.gz", shell: "in a terminal", noTls: "--no-tls", and: " &&\n",
-  corefarm: "/opt/corefarm/corefarm",
+  ext: "tar.gz", shell: "in a terminal", noTls: "--no-tls",
   install: (web, role, join) => `curl -fsS ${web}/install.sh | sh -s ${role}${join}`,
   manual: (file, join) => {
     const name = file.replace(".tar.gz", "");
@@ -925,7 +934,7 @@ const SYSTEMS = [
 ];
 let hasLogin = false;
 let addGuide = null; // answer of /api/join-code
-let addKnown = new Set(); // helpers online when the dialog was opened
+let addKnown = new Set(); // roles online when the dialog was opened
 
 /** Where new machines reach this web UI; null if only this machine does. */
 function webAddress() {
@@ -965,27 +974,39 @@ function selectSystem(index) {
   $("add-helper").textContent = web ? s.install(web, "helper ", helper) : s.manual(file, helper);
   const code = g.initiator ? g.code : "CODE"; // else the web UI only has codes for helpers
   const initiator = g.code ? code : g.address;
-  const init = `${s.corefarm} init ${g.code ? "--join" : "--coordinator"} ${initiator}`;
+  // The setup for Windows runs as administrator, so the user's part is separate.
+  const option = g.code ? "--join" : "--coordinator";
+  const init = s.corefarm ? `${s.and}${s.corefarm} init --keep ${option} ${initiator}` : "";
   const both = g.code ? code : helper;
-  $("add-both").textContent = web ? s.install(web, "", both) : `${s.manual(file, both)}${s.and}${init}`;
-  $("add-initiator").textContent = web ? s.install(web, "initiator ", initiator) : init;
+  $("add-both").textContent = web ? s.install(web, "", both) : `${s.manual(file, both)}${init}`;
+}
+
+/** Like "buildbox (helper)", for all that are online. */
+function onlineRoles() {
+  const names = (list, role) => list.filter((x) => x.online).map((x) => `${x.name} (${role})`);
+  return lastState ? [...names(lastState.helpers, "helper"), ...names(lastState.initiators, "initiator")] : [];
 }
 
 function renderAddStatus() {
   if (!addGuide || !lastState) return;
-  const joined = lastState.helpers.filter((h) => h.online && !addKnown.has(h.name));
+  const joined = onlineRoles().filter((name) => !addKnown.has(name));
   $("add-status").className = joined.length ? "ok-text" : "muted";
   $("add-status").textContent = joined.length
-    ? "Joined: " + joined.map((h) => `${h.name} (${h.slots} slots)`).join(", ")
-    : "Waiting for the new machine…";
+    ? "Joined: " + joined.join(", ")
+    : "Waiting for the machine…";
 }
 
 /** `role`: only this one, for the existing machine `name`. */
 async function openAddDialog(role = "", name = "", system = 0) {
-  addKnown = new Set((lastState?.helpers ?? []).filter((h) => h.online).map((h) => h.name));
+  addKnown = new Set(onlineRoles());
   addGuide = null;
-  $("add-body").hidden = $("add-error").hidden = true;
+  $("add-body").hidden = true;
+  $("add-title").textContent = role ? `${name} as ${role}` : "Add a machine";
+  $("add-why").textContent = role
+    ? `This role is not set up on ${name} yet. Run the command once on that machine. Its other settings stay.`
+    : "Run one command on the new machine. It becomes a helper and an initiator. You can switch both roles here at any time.";
   $("add-dialog").showModal();
+  $("add-error").hidden = true;
   try {
     addGuide = await post("/api/join-code", {});
   } catch (e) {
@@ -1008,16 +1029,7 @@ async function openAddDialog(role = "", name = "", system = 0) {
   const byAdmin = g.code && !g.initiator;
   $("add-admin").hidden = !byAdmin;
   $("add-step").textContent = byAdmin ? "2. Put that code in and r" : "R";
-  $("add-replace").textContent = byAdmin ? ", with a code from step 1" : "";
-  $("add-title").textContent = role ? `${name} as ${role}` : "Add a machine";
-  $("add-why").textContent = role
-    ? `This role is not set up on ${name} yet. A command on that machine does it.`
-    : "The machine runs build jobs for others (helper) and sends its own builds to the farm (initiator).";
-  $("add-both-part").hidden = Boolean(role);
-  for (const r of ["helper", "initiator"]) {
-    $(`add-only-${r}`).hidden = Boolean(role) && r !== role;
-    $(`add-only-${r}`).open = r === role;
-  }
+  $("add-helper-part").hidden = !byAdmin;
   selectSystem(system);
   renderAddStatus();
   $("add-body").hidden = false;
@@ -1296,6 +1308,7 @@ $("machine-form").addEventListener("change", (e) => {
   openAddDialog(role, m.name, systemOf(m));
 });
 $("machine-dialog").addEventListener("click", (e) => {
+  if (e.target.id === "machine-remove") removeMachine(shownMachine());
   if (e.target.matches("button.fix")) openFixDialog(shownMachine().helper);
   if (e.target.dataset.build) openBuild(Number(e.target.dataset.build));
 });

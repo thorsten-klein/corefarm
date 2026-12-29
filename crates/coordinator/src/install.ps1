@@ -3,8 +3,8 @@
 #   irm @BASE@/install.ps1 | iex; corefarm-join CODE [OPTION...]
 #
 # The machine becomes a helper, which runs build jobs, and an initiator, which
-# sends its builds to the farm. For only one of them: corefarm-join helper CODE,
-# or corefarm-join initiator CODE.
+# sends its builds to the farm. Switch them on and off in the web UI. To install
+# only one of them: corefarm-join helper CODE, or corefarm-join initiator CODE.
 # OPTIONs go to setup.cmd, or to `corefarm init` for only an initiator.
 # CODE is a join code. In a farm without TLS it is the address of the coordinator.
 function Install-CorefarmInitiator([string]$Unpacked) {
@@ -48,11 +48,11 @@ function corefarm-join {
             & (Join-Path $unpacked 'setup.cmd') -Yes -NoCoordinator -Helper -Join $code @options
             if ($LASTEXITCODE) { throw 'the setup failed, see above' }
             if ($role -eq 'helper') { return }
-            $options = @()
         }
         $corefarm = Install-CorefarmInitiator $unpacked
         $from = '--coordinator'
         if ($code.Contains('/')) { $from = '--join' }
+        if ($role -eq 'both') { $options = @('--keep') }
         & $corefarm init --yes $from $code @options
         if ($LASTEXITCODE) { throw 'corefarm init failed, see above' }
     } finally { Remove-Item -Recurse -Force $dir }

@@ -52,6 +52,13 @@ pub fn percent_decode(s: &str) -> String {
     String::from_utf8_lossy(&out).into_owned()
 }
 
+/// Kind and name in `/api/helpers/NAME` or `/api/initiators/NAME`.
+fn machine_in(path: &str) -> Option<(Kind, String)> {
+    let helper = path.strip_prefix("/api/helpers/").map(|name| (Kind::Helper, name));
+    let machine = helper.or_else(|| Some((Kind::Initiator, path.strip_prefix("/api/initiators/")?)));
+    machine.map(|(kind, name)| (kind, percent_decode(name)))
+}
+
 fn bad_load(load: f64) -> bool {
     load.is_nan() || load <= 0.0
 }
@@ -213,17 +220,10 @@ impl Coordinator {
             "/api/audit" => Response::json(&st.audit_log()),
             "/api/builds.csv" => Response::csv(st.builds_csv(), "corefarm-builds.csv"),
             "/api/jobs.csv" => Response::csv(st.jobs_csv(), "corefarm-jobs.csv"),
-            _ if path.ends_with("/history") => {
-                let path = path.trim_end_matches("/history");
-                let machine = path
-                    .strip_prefix("/api/helpers/")
-                    .map(|name| (Kind::Helper, name))
-                    .or_else(|| path.strip_prefix("/api/initiators/").map(|name| (Kind::Initiator, name)));
-                match machine {
-                    Some((kind, name)) => Response::json(&st.machine_history(kind, &percent_decode(name))),
-                    None => Response::error(404, "not found"),
-                }
-            }
+            _ if path.ends_with("/history") => match path.strip_suffix("/history").and_then(machine_in) {
+                Some((kind, name)) => Response::json(&st.machine_history(kind, &name)),
+                None => Response::error(404, "not found"),
+            },
             _ => match path.strip_prefix("/api/builds/").map(str::parse::<u64>) {
                 Some(Ok(id)) => match st.build(id) {
                     Some((build, jobs)) => Response::json(&serde_json::json!({ "build": build, "jobs": jobs })),
@@ -247,7 +247,9 @@ impl Coordinator {
         if who.role < Role::Admin {
             return Response::error(403, "changing settings needs the admin role");
         }
-        if let Some(name) = path.strip_prefix("/api/helpers/") {
+        if let Some(machine) = path.strip_suffix("/forget") {
+            self.forget(machine, who)
+        } else if let Some(name) = path.strip_prefix("/api/helpers/") {
             self.update_helper(&percent_decode(name), &req.body, who)
         } else if let Some(name) = path.strip_prefix("/api/initiators/") {
             self.update_initiator(&percent_decode(name), &req.body, who)
@@ -459,6 +461,19 @@ impl Coordinator {
         st.audit(&who.user, &format!("initiator {name}"), audit_detail(body));
         self.save(&st);
         Response::json(&s)
+    }
+
+    /// Removes an offline helper or initiator from the list.
+    fn forget(&self, path: &str, who: &Identity) -> Response {
+        let Some((kind, name)) = machine_in(path) else { return Response::error(404, "not found") };
+        let mut st = self.state.lock().unwrap();
+        if !st.forget(kind, &name) {
+            return Response::error(409, format!("{name} is online"));
+        }
+        eprintln!("[coordinator] {kind:?} {name} removed (by {})", who.user);
+        st.audit(&who.user, &format!("{kind:?} {name}").to_lowercase(), "removed from the list".into());
+        self.save(&st);
+        Response::json(&serde_json::json!({ "removed": name }))
     }
 
     fn update_settings(&self, body: &[u8], who: &Identity) -> Response {

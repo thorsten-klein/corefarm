@@ -336,9 +336,13 @@ the machine's own setting or the farm's.
    * - Pool
      - Instead of the ``--pool`` of the helper or initiator.
 
-The check boxes switch a role that the machine has. If a role is not set up
-there yet, the check box shows the command for it. The coordinator can't start
-programs on other machines.
+*Add a machine* sets up both roles, so the check boxes work without a command on
+the machine. A role that was not set up there shows the command for it. You need
+it once: the coordinator can't start programs on other machines.
+
+Machines that joined with a code stay in the list while they are offline. To
+remove an offline machine and its settings, click *Remove from the list*. If it
+connects again, it is back.
 
 .. _farm-settings:
 
@@ -648,8 +652,11 @@ path, helper, initiator or build) or ``405`` (wrong method).
    * - ``POST /api/settings``
      - Change the farm settings
    * - ``POST /api/join-code``
-     - Create a :ref:`join code <join-codes>` for helpers. Without a login,
-       only over ``127.0.0.1``
+     - Create a :ref:`join code <join-codes>` for a machine. Without a
+       login, only over ``127.0.0.1``
+   * - ``POST /api/helpers/{name}/forget``,
+       ``POST /api/initiators/{name}/forget``
+     - Remove an offline helper or initiator and its settings
    * - ``GET /download/{file}``
      - A release archive for new machines, from ``downloads`` next to the state
        file or from the update directory. Needs no login

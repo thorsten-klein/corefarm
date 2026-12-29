@@ -4,8 +4,8 @@
 #   curl -fsS @BASE@/install.sh | sh -s CODE [OPTION...]
 #
 # The machine becomes a helper, which runs build jobs, and an initiator, which
-# sends its builds to the farm. For only one of them: sh -s helper CODE, or
-# sh -s initiator CODE.
+# sends its builds to the farm. Switch them on and off in the web UI. To install
+# only one of them: sh -s helper CODE, or sh -s initiator CODE.
 # OPTIONs go to setup.sh, or to `corefarm init` for only an initiator.
 # CODE is a join code. In a farm without TLS it is the address of the coordinator.
 set -eu
@@ -76,15 +76,17 @@ main() {
     unpacked=$dir/${archive%.tar.gz}
 
     if [ "$role" != initiator ]; then
-        as_root sh "$unpacked/setup.sh" --yes --no-coordinator --helper --join "$code" "$@"
+        as_root sh "$unpacked/setup.sh" --yes --no-coordinator --helper --no-initiator --join "$code" "$@"
         [ "$role" = both ] || return 0
         set --
         echo
     fi
     install_programs "$unpacked"
+    keep=
+    [ "$role" = initiator ] || keep=--keep
     case $code in
-        */*) "$prefix/corefarm" init --yes --join "$code" "$@" ;;
-        *) "$prefix/corefarm" init --yes --coordinator "$code" "$@" ;;
+        */*) "$prefix/corefarm" init --yes ${keep:+"$keep"} --join "$code" "$@" ;;
+        *) "$prefix/corefarm" init --yes ${keep:+"$keep"} --coordinator "$code" "$@" ;;
     esac
 }
 main "$@"
