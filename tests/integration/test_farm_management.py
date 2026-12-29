@@ -375,6 +375,7 @@ def test_roles_limits_and_charts_of_a_machine(farm, project, reference_output, n
 
     # The charts get a point every 10 seconds.
     samples = wait_for(lambda: c.api("/api/helpers/h1/history")[1], "the first point", timeout=20)
-    assert samples[0]["slots"] > 0 and samples[0]["load"] is not None
+    assert samples[0]["slots"] > 0
+    assert samples[0]["load"] is not None
     assert c.api(f"{path}/history")[1][0]["waiting"] is not None
     assert c.api("/api/helpers/nobody/history") == (200, [])

@@ -67,7 +67,7 @@
   button.fix { border-color: currentcolor; }
   button.link { padding: 0; border: 0; background: none; color: var(--accent); font-weight: 600; text-align: left; }
   button.link:hover { text-decoration: underline; }
-  .views { display: inline-flex; }
+  .views { display: inline-flex; margin: 0; padding: 0; border: 0; }
   .views button { border-radius: 0; font-size: 12px; }
   .views button:first-child { border-radius: 6px 0 0 6px; }
   .views button:last-child { border-radius: 0 6px 6px 0; margin-left: -1px; }
@@ -174,11 +174,11 @@
 
   <section>
     <h2>Machines <small id="machine-count"></small>
-      <span class="right"><span class="views" role="group" aria-label="View">
-        <button data-view="cards">Cards</button><button data-view="list">List</button></span></span></h2>
+      <span class="right"><fieldset class="views" aria-label="View">
+        <button data-view="cards">Cards</button><button data-view="list">List</button></fieldset></span></h2>
     <div class="cards" id="machine-cards"></div>
     <div class="scroll" id="machine-table" hidden><table>
-      <thead><tr id="machine-head"></tr></thead>
+      <thead><tr id="machine-head"><th>Machine</th></tr></thead>
       <tbody id="machine-rows"></tbody>
     </table></div>
     <p class="empty" id="machine-empty" hidden></p>
@@ -284,7 +284,7 @@
     <div class="charts" id="machine-charts"></div>
     <details>
       <summary>Values as a table</summary>
-      <div class="scroll"><table><thead id="machine-values-head"></thead><tbody id="machine-values"></tbody></table></div>
+      <div class="scroll"><table><thead><tr id="machine-values-head"><th>Time</th></tr></thead><tbody id="machine-values"></tbody></table></div>
     </details>
     <dl class="facts" id="machine-facts"></dl>
     <form id="machine-form"></form>
@@ -444,7 +444,10 @@ function machineStatus(m) {
   return online(m) ? '<span class="pill ok">online</span>' : '<span class="pill off">offline</span>';
 }
 
-const statusText = (m) => m.helper?.online ? m.helper.status : (online(m) ? "online" : "offline");
+function statusText(m) {
+  if (m.helper?.online) return m.helper.status;
+  return online(m) ? "online" : "offline";
+}
 
 const warningPill = (m) => m.helper?.online && m.helper.unreachable
   ? '<span class="pill bad" title="Other machines can\'t connect to it">⚠ not reachable</span>' : "";
@@ -468,7 +471,8 @@ function machineCard(m) {
   if (commentOf(m)) parts.push(`<span class="note">${esc(commentOf(m))}</span>`);
   if (h?.online) {
     const memory = h.free_mem_mb == null ? "" : `<span class="meter"><span>Free memory</span><span></span><span>${gib(h.free_mem_mb)}</span></span>`;
-    parts.push(`<span>${meter("Farm jobs", h.slots ? h.running / h.slots : 0, `${h.running} / ${h.slots}`)}
+    const jobs = `${h.running} / ${h.slots}`;
+    parts.push(`<span>${meter("Farm jobs", h.slots ? h.running / h.slots : 0, jobs)}
       ${meter("Other load", h.load, percent(h.load))}${memory}</span>`);
   }
   const active = m.initiators.filter((i) => i.online);
@@ -650,13 +654,13 @@ function plot(spec, samples) {
   return figure;
 }
 
-const count = (v) => String(v);
 function chartSpecs(m, samples) {
   const specs = [];
   if (m.helper) {
     const slots = samples.helper.at(-1)?.slots;
+    const dashed = slots ? ` (dashed: ${slots} slots)` : "";
     specs.push(
-      { title: `Farm jobs${slots ? ` (dashed: ${slots} slots)` : ""}`, name: "Farm jobs", from: "helper", value: (s) => s.running, format: count, limit: slots },
+      { title: `Farm jobs${dashed}`, name: "Farm jobs", from: "helper", value: (s) => s.running, format: String, limit: slots },
       { title: "CPU load of other programs", from: "helper", value: (s) => s.load, format: percent, min: 1 });
     if (samples.helper.some((s) => s.free_mem_mb != null)) {
       specs.push({ title: "Free memory", from: "helper", value: (s) => s.free_mem_mb == null ? null : s.free_mem_mb / 1024,
@@ -665,8 +669,8 @@ function chartSpecs(m, samples) {
   }
   for (const i of m.initiators) {
     const whose = m.initiators.length > 1 ? ` of ${i.name}` : "";
-    specs.push({ title: `Own jobs on helpers${whose}`, from: i.name, value: (s) => s.running, format: count },
-      { title: `Own jobs that wait${whose}`, from: i.name, value: (s) => s.waiting, format: count });
+    specs.push({ title: `Own jobs on helpers${whose}`, from: i.name, value: (s) => s.running, format: String },
+      { title: `Own jobs that wait${whose}`, from: i.name, value: (s) => s.waiting, format: String });
   }
   return specs;
 }
@@ -694,9 +698,12 @@ async function refreshCharts() {
       rows.get(minute)[column] = v == null ? "" : spec.format(v);
     }
   });
-  $("machine-values-head").innerHTML = `<tr><th>Time</th>${specs.map((s) => `<th class="num">${esc(s.name ?? s.title)}</th>`).join("")}</tr>`;
-  $("machine-values").innerHTML = [...rows].sort((a, b) => b[0] - a[0]).map(([minute, values]) =>
-    `<tr><td>${fmtTime(minute * 60)}</td>${values.map((v) => `<td class="num">${v}</td>`).join("")}</tr>`).join("");
+  const titles = specs.map((s) => `<th class="num">${esc(s.name ?? s.title)}</th>`);
+  $("machine-values-head").innerHTML = `<th>Time</th>${titles.join("")}`;
+  $("machine-values").innerHTML = [...rows].sort((a, b) => b[0] - a[0]).map(([minute, values]) => {
+    const cells = values.map((v) => `<td class="num">${v}</td>`);
+    return `<tr><td>${fmtTime(minute * 60)}</td>${cells.join("")}</tr>`;
+  }).join("");
 }
 
 // --- dialog of a machine --------------------------------------------------------
@@ -751,23 +758,24 @@ function roleBox(name, text, paths, on) {
 }
 
 const toPercent = (x) => x == null ? null : Math.round(x * 100);
+const ownDefault = (value) => `its own: ${value}`;
 const farmDefault = (value, unit) => value == null ? "farm: no limit" : `farm: ${value}${unit}`;
 
 function helperFields(h, farm) {
   const path = [pathOf("helper", h.name)], s = h.settings;
   return `<div class="fields">
-    ${field("Donated cores", path, "slots", s.slots, { min: 0, placeholder: `its own: ${h.own_slots || "?"}` })}
+    ${field("Donated cores", path, "slots", s.slots, { min: 0, placeholder: ownDefault(h.own_slots || "?") })}
     ${field("Max CPU load, in %", path, "max_load", toPercent(s.max_load), { kind: "percent", placeholder: farmDefault(toPercent(farm.max_load), " %") })}
     ${field("Min free memory (MB)", path, "min_free_mem_mb", s.min_free_mem_mb, { placeholder: farmDefault(farm.min_free_mem_mb, " MB") })}
-    ${field("Pool", path, "pool", s.pool, { kind: "text", placeholder: `its own: ${h.own_pool || h.pool}` })}</div>`;
+    ${field("Pool", path, "pool", s.pool, { kind: "text", placeholder: ownDefault(h.own_pool || h.pool) })}</div>`;
 }
 
 function initiatorFields(i, farm) {
   const path = [pathOf("initiator", i.name)], s = i.settings;
   return `<p class="muted">${esc(i.name)}</p><div class="fields">
     ${field("Max jobs on helpers", path, "max_remote", s.max_remote, { placeholder: farmDefault(farm.max_remote_per_initiator, "") })}
-    ${field("Priority (1 to 1000)", path, "priority", s.priority, { max: 1000, placeholder: `its own: ${i.own_priority}` })}
-    ${field("Pool", path, "pool", s.pool, { kind: "text", placeholder: `its own: ${i.own_pool || i.pool}` })}</div>`;
+    ${field("Priority (1 to 1000)", path, "priority", s.priority, { max: 1000, placeholder: ownDefault(i.own_priority) })}
+    ${field("Pool", path, "pool", s.pool, { kind: "text", placeholder: ownDefault(i.own_pool || i.pool) })}</div>`;
 }
 
 function renderMachineForm(m) {
