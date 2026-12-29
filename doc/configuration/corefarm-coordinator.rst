@@ -20,7 +20,7 @@ farm:
 * **Farm-wide limits.** Cap the helper slots one initiator may use, and keep
   busy or low-memory helpers out of the pool.
 * **Build monitor.** Initiators report every finished job. The web UI shows
-  builds with a live timeline of every slot, recent jobs, farm utilization
+  builds with a live timeline of every slot and their jobs, farm utilization
   over time, time saved and the most common fallback reasons. History is
   kept on disk and can be exported as CSV.
 * **Login and audit log.** Optional users with admin and viewer roles, API
@@ -256,15 +256,16 @@ Build timeline
    a bar for the job, where it ran, its duration and the fallback reason.
    A build that is still running updates live.
 
+   Open *Jobs* below it for a table: where each job ran, or why it fell back.
+   Failed jobs come first, then fallbacks, then the slowest. It shows at most 200
+   jobs; ``jobs.csv`` has all.
+
 Farm utilization
    Slots offered, jobs running on helpers and demand over the last day,
    sampled every 10 seconds, with the average use of offered slots.
 
 Top fallback reasons
    The most common reasons jobs fell back to local runs, over the history.
-
-Recent jobs
-   The latest jobs of all initiators: where each ran, or why it fell back.
 
 The status column tells why a helper isn't used:
 
@@ -629,7 +630,7 @@ path, helper, initiator or build) or ``405`` (wrong method).
    * - ``GET /api/state``
      - Everything the UI shows (see below)
    * - ``GET /api/builds/{id}``
-     - One build and its jobs, for the timeline
+     - One build and its jobs, for its dialog
    * - ``GET /api/helpers/{name}/history``,
        ``GET /api/initiators/{name}/history``
      - The last hour of a machine, for its charts
