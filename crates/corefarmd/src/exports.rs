@@ -321,8 +321,13 @@ impl<'a> JobFs<'a> {
                 if m.is_dir() {
                     return Ok(Meta { kind: FileKind::Opaque, size: 0, mtime_ns: 0, ..meta_of(&path, &m, None) });
                 }
-                // The same for a link to one, such as ~/.nix-profile in PATH.
-                if m.is_symlink() && path.is_dir() {
+                // The same for a link to one, such as ~/.nix-profile in PATH,
+                // and for a broken link: there is nothing to read behind it.
+                let passes = || match fs::metadata(&path) {
+                    Ok(target) => target.is_dir(),
+                    Err(e) => e.kind() != std::io::ErrorKind::PermissionDenied,
+                };
+                if m.is_symlink() && passes() {
                     return Ok(Meta { mtime_ns: 0, ..meta_of(&path, &m, None) });
                 }
             }
@@ -599,6 +604,8 @@ mod tests {
         fs::write(base.join("key"), b"hunter2").unwrap();
         symlink("tools", base.join("profile")).unwrap();
         symlink("key", base.join("key-link")).unwrap();
+        symlink("gone", base.join("broken")).unwrap();
+        symlink("loop", base.join("loop")).unwrap();
         let hashes = HashCache::default();
         let mut j = JobFs::new(Exports::new([base.join("proj")]), &hashes);
         let mut stat = |p: &str| match j.serve(FsRequest::Stat(base.join(p).display().to_string())) {
@@ -607,6 +614,9 @@ mod tests {
         };
         assert_eq!(stat("profile"), (Ok((FileKind::Symlink, Some("tools".into()))), 0));
         assert_eq!(stat("tools/bin/as"), (Err(ENOENT), 0), "a program that isn't there");
+        assert_eq!(stat("broken"), (Ok((FileKind::Symlink, Some("gone".into()))), 0));
+        assert_eq!(stat("gone"), (Err(ENOENT), 0));
+        assert_eq!(stat("loop"), (Ok((FileKind::Symlink, Some("loop".into()))), 0));
         assert_eq!(stat("key-link"), (Err(EACCES), 1), "a link to a file");
         let _ = fs::remove_dir_all(&base);
     }
