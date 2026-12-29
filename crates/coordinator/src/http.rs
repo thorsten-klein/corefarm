@@ -7,7 +7,7 @@ use std::time::Duration;
 
 use anyhow::{Context, Result, bail};
 
-const MAX_BODY: usize = 64 * 1024;
+pub const MAX_BODY: usize = 64 * 1024;
 const MAX_HEADER_LINES: usize = 100;
 
 #[derive(Debug, PartialEq)]
@@ -81,7 +81,8 @@ impl Response {
     }
 }
 
-pub fn read_request(r: &mut impl Read) -> Result<Request> {
+/// `max_body`: the largest body for a request, given without it.
+pub fn read_request(r: &mut impl Read, max_body: impl Fn(&Request) -> usize) -> Result<Request> {
     let mut r = BufReader::new(r);
     let mut line = String::new();
     r.read_line(&mut line)?;
@@ -108,12 +109,13 @@ pub fn read_request(r: &mut impl Read) -> Result<Request> {
         .map(|(_, v)| v.parse().context("bad Content-Length"))
         .transpose()?
         .unwrap_or(0);
-    if len > MAX_BODY {
+    let mut req = Request { method, path, headers, body: Vec::new() };
+    if len > max_body(&req) {
         bail!("body too large");
     }
-    let mut body = vec![0; len];
-    r.read_exact(&mut body)?;
-    Ok(Request { method, path, headers, body })
+    req.body = vec![0; len];
+    r.read_exact(&mut req.body)?;
+    Ok(req)
 }
 
 fn reason(status: u16) -> &'static str {
@@ -125,6 +127,7 @@ fn reason(status: u16) -> &'static str {
         403 => "Forbidden",
         404 => "Not Found",
         405 => "Method Not Allowed",
+        409 => "Conflict",
         _ => "Error",
     }
 }
@@ -159,9 +162,13 @@ pub fn write_response(w: &mut impl Write, resp: &mut Response) -> Result<()> {
 }
 
 /// Serves one connection with `handler`.
-pub fn serve(mut s: TcpStream, handler: impl Fn(&Request) -> Response) -> Result<()> {
+pub fn serve(
+    mut s: TcpStream,
+    max_body: impl Fn(&Request) -> usize,
+    handler: impl Fn(&Request) -> Response,
+) -> Result<()> {
     s.set_read_timeout(Some(Duration::from_secs(10)))?;
-    let mut resp = match read_request(&mut s) {
+    let mut resp = match read_request(&mut s, max_body) {
         Ok(req) => handler(&req),
         Err(e) => Response::error(400, format!("{e:#}")),
     };
@@ -175,14 +182,14 @@ mod tests {
     #[test]
     fn parses_requests() {
         let raw = b"POST /api/helpers/a HTTP/1.1\r\nHost: x\r\nX-Corefarm: 1\r\nContent-Length: 4\r\n\r\n{\"a\"}";
-        let req = read_request(&mut &raw[..]).unwrap();
+        let req = read_request(&mut &raw[..], |_| MAX_BODY).unwrap();
         assert_eq!(req.method, "POST");
         assert_eq!(req.path, "/api/helpers/a");
         assert_eq!(req.header("x-corefarm"), Some("1"));
         assert_eq!(req.body, b"{\"a\"");
         let big = format!("POST / HTTP/1.1\r\nContent-Length: {}\r\n\r\n", MAX_BODY + 1);
-        assert!(read_request(&mut big.as_bytes()).is_err());
-        assert!(read_request(&mut &b"\r\n"[..]).is_err());
+        assert!(read_request(&mut big.as_bytes(), |_| MAX_BODY).is_err());
+        assert!(read_request(&mut &b"\r\n"[..], |_| MAX_BODY).is_err());
     }
 
     #[test]

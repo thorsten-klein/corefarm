@@ -178,7 +178,7 @@ Or with no options at all, and the settings in
 The daemon learns every helper from the coordinator, including helpers added
 later. When several developers build at the same time, the coordinator
 shares the farm between them; the CI machine can get a bigger share with
-``--priority 4`` (or in the UI's Initiators table). To keep one developer's
+``--priority 4`` (or in the UI: click the machine). To keep one developer's
 big build from taking the whole farm even when nobody else builds, set
 *Max remote jobs per initiator* in the UI's farm settings, for example to 64.
 See :ref:`fair-share`.

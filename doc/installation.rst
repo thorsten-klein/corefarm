@@ -54,7 +54,8 @@ static, so the same files work on every distribution, with glibc (tested from
 
 Builds of the ``develop`` branch, including the packages, are attached to
 each run of the *Build* workflow on GitHub Actions. Their version has the number
-of the run and the commit, for example ``0.1.0-dev.57.gabc1234``.
+of the run and the commit, for example ``0.1.0-dev.57.gabc1234``. The web UI and
+``--version`` show it too.
 
 .. _packages:
 
@@ -205,9 +206,11 @@ Run it as your own user, without ``sudo``; it asks for the password itself.
 * The machine becomes a **helper** (it runs build jobs) and an **initiator** (it
   sends its builds to the farm). For only one of them, put ``helper`` or
   ``initiator`` before the code.
-* Create the code on the coordinator's machine: ``sudo /opt/corefarm/corefarm
-  certs invite --name NAME``. It prints the whole command. For only a helper, the
-  web UI has a code.
+* The command already has a code. It is for one machine. Open the dialog again
+  for the next one.
+* All initiators added this way share one certificate. For a certificate of its
+  own, create the code on the coordinator's machine: ``sudo
+  /opt/corefarm/corefarm certs invite --name NAME``. It prints the whole command.
 * More options go to the setup script, for example ``--slots 8``. With
   ``initiator`` they go to ``corefarm init``, for example ``--force`` to replace a
   config file.

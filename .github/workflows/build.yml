@@ -88,7 +88,8 @@ jobs:
           key: ${{ matrix.target }}
 
       - name: Build
-        run: cargo build --release --locked --target ${{ matrix.target }}
+        shell: bash
+        run: COREFARM_BUILD_VERSION="${VERSION#v}" cargo build --release --locked --target ${{ matrix.target }}
 
       # The interception library must load into build tools of any libc.
       - name: Check `corefarm run` on old and musl distributions

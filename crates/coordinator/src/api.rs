@@ -9,8 +9,9 @@ use serde::Deserialize;
 
 use crate::Coordinator;
 use crate::auth::{self, Identity, Role};
-use crate::http::{Request, Response};
-use crate::state::{HelperSettings, InitiatorSettings};
+use crate::http::{MAX_BODY, Request, Response};
+use crate::state::{HelperSettings, InitiatorSettings, Kind};
+use crate::upgrade;
 
 const UI_HTML: &str = include_str!("ui.html");
 const LOGIN_HTML: &str = include_str!("login.html");
@@ -49,6 +50,10 @@ pub fn percent_decode(s: &str) -> String {
         i += 1;
     }
     String::from_utf8_lossy(&out).into_owned()
+}
+
+fn bad_load(load: f64) -> bool {
+    load.is_nan() || load <= 0.0
 }
 
 /// Pool names: short, no spaces or markup.
@@ -94,12 +99,23 @@ fn local_host(host: Option<&str>) -> bool {
     name.eq_ignore_ascii_case("localhost") || name == "127.0.0.1" || name == "[::1]"
 }
 
+/// Without a login, only this machine may do what gives access to the farm.
+pub fn allowed_without_login(c: &Coordinator, req: &Request) -> bool {
+    c.users.is_some() || (c.ui_local && local_host(req.header("host")))
+}
+
 /// The request body as recorded in the audit log.
 fn audit_detail(body: &[u8]) -> String {
     String::from_utf8_lossy(body).chars().filter(|c| !c.is_control()).take(500).collect()
 }
 
 impl Coordinator {
+    /// Only admins may send a package; other requests are small.
+    pub fn max_body(&self, req: &Request) -> usize {
+        let package = req.path == upgrade::FILE_PATH && self.identify(req).is_some_and(|who| who.role == Role::Admin);
+        if package { upgrade::MAX_PACKAGE } else { MAX_BODY }
+    }
+
     pub fn handle_http(&self, req: &Request) -> Response {
         let path = req.path.split('?').next().unwrap_or("");
         match (req.method.as_str(), path) {
@@ -144,10 +160,11 @@ impl Coordinator {
         self.sessions.lookup(token, Instant::now())
     }
 
-    /// Creates a join code for helpers, for the "Add a machine" dialog. Codes for
-    /// developers need the CA key, which the coordinator doesn't have.
+    /// Creates a join code for the "Add a machine" dialog. The coordinator doesn't
+    /// have the CA key. So all these initiators get the same certificate, which the
+    /// setup made. Without it, the code is only for helpers.
     fn create_join_code(&self, req: &Request, who: &Identity) -> Response {
-        if self.users.is_none() && !(self.ui_local && local_host(req.header("host"))) {
+        if !allowed_without_login(self, req) {
             return Response::error(
                 403,
                 "without a login (--users), join codes can only be created over 127.0.0.1; \
@@ -155,22 +172,27 @@ impl Coordinator {
             );
         }
         let exe = format!("corefarm{}", std::env::consts::EXE_SUFFIX);
-        let program = std::env::current_exe().map(|p| p.with_file_name(&exe)).unwrap_or_else(|_| exe.into());
+        let program = upgrade::installed_program().map_or_else(|| exe.clone().into(), |p| p.with_file_name(&exe));
         let mut answer = serde_json::json!({
-            "address": self.address, "code": null, "hours": JOIN_CODE_HOURS,
+            "address": self.address, "code": null, "initiator": false, "hours": JOIN_CODE_HOURS,
             "corefarm": program, "windows": cfg!(windows),
             "ui": self.ui_url, "downloads": self.downloads_json(), "download_dir": self.download_dir(),
         });
         if let Some(tls) = &self.tls {
             let dir = self.state_file.with_file_name(join::JOIN_DIR);
             let valid = Duration::from_secs(JOIN_CODE_HOURS * 3600);
-            match join::invite(&dir, &self.address, &tls.files.ca, None, true, valid) {
+            let bundle = tls.files.ca.with_file_name(join::INITIATOR_DIR);
+            let initiator = bundle.is_dir();
+            let issued = initiator.then_some(("web UI", bundle.as_path()));
+            answer["initiator"] = initiator.into();
+            match join::invite(&dir, &self.address, &tls.files.ca, issued, true, valid) {
                 Ok(code) => answer["code"] = code.to_string().into(),
                 Err(e) => return Response::error(500, format!("can't create a join code: {e:#}")),
             }
-            eprintln!("[coordinator] new join code for helpers (by {})", who.user);
+            let what = if initiator { "for one machine" } else { "for helpers" };
+            eprintln!("[coordinator] new join code {what} (by {})", who.user);
             let mut st = self.state.lock().unwrap();
-            st.audit(&who.user, "join code", format!("for helpers, valid for {JOIN_CODE_HOURS} hours"));
+            st.audit(&who.user, "join code", format!("{what}, valid for {JOIN_CODE_HOURS} hours"));
             self.save(&st);
         }
         Response::json(&answer)
@@ -185,12 +207,23 @@ impl Coordinator {
                 Response::json(&v)
             }
             "/api/me" => Response::json(&serde_json::json!({
-                "user": who.user, "role": who.role, "login": self.users.is_some(),
+                "user": who.user, "role": who.role, "login": self.users.is_some(), "upgrade": self.web_upgrade,
             })),
             "/api/stats" => Response::json(&st.stats(CHART_POINTS)),
             "/api/audit" => Response::json(&st.audit_log()),
             "/api/builds.csv" => Response::csv(st.builds_csv(), "corefarm-builds.csv"),
             "/api/jobs.csv" => Response::csv(st.jobs_csv(), "corefarm-jobs.csv"),
+            _ if path.ends_with("/history") => {
+                let path = path.trim_end_matches("/history");
+                let machine = path
+                    .strip_prefix("/api/helpers/")
+                    .map(|name| (Kind::Helper, name))
+                    .or_else(|| path.strip_prefix("/api/initiators/").map(|name| (Kind::Initiator, name)));
+                match machine {
+                    Some((kind, name)) => Response::json(&st.machine_history(kind, &percent_decode(name))),
+                    None => Response::error(404, "not found"),
+                }
+            }
             _ => match path.strip_prefix("/api/builds/").map(str::parse::<u64>) {
                 Some(Ok(id)) => match st.build(id) {
                     Some((build, jobs)) => Response::json(&serde_json::json!({ "build": build, "jobs": jobs })),
@@ -222,6 +255,8 @@ impl Coordinator {
             self.update_settings(&req.body, who)
         } else if path == "/api/join-code" {
             self.create_join_code(req, who)
+        } else if path == upgrade::PATH || path == upgrade::FILE_PATH {
+            self.upgrade(req, who)
         } else {
             Response::error(404, "not found")
         }
@@ -310,6 +345,10 @@ impl Coordinator {
             #[serde(default, with = "double_option")]
             pool: Option<Option<String>>,
             #[serde(default, with = "double_option")]
+            max_load: Option<Option<f64>>,
+            #[serde(default, with = "double_option")]
+            min_free_mem_mb: Option<Option<u64>>,
+            #[serde(default, with = "double_option")]
             comment: Option<Option<String>>,
         }
         let u: Update = match parse(body) {
@@ -318,6 +357,9 @@ impl Coordinator {
         };
         if u.pool.as_ref().is_some_and(|p| p.as_deref().is_some_and(|p| !valid_pool(p))) {
             return Response::error(400, "pool names use letters, digits, '.', '_' and '-' (at most 64)");
+        }
+        if u.max_load.flatten().is_some_and(bad_load) {
+            return Response::error(400, "values must be positive");
         }
         let comment = match u.comment.map(clean_comment).transpose() {
             Ok(c) => c,
@@ -333,6 +375,12 @@ impl Coordinator {
         }
         if let Some(slots) = u.slots {
             s.slots = slots;
+        }
+        if let Some(max_load) = u.max_load {
+            s.max_load = max_load;
+        }
+        if let Some(min_free) = u.min_free_mem_mb {
+            s.min_free_mem_mb = min_free;
         }
         if let Some(pool) = u.pool {
             s.pool = pool;
@@ -359,6 +407,9 @@ impl Coordinator {
         #[derive(Deserialize)]
         #[serde(deny_unknown_fields)]
         struct Update {
+            enabled: Option<bool>,
+            #[serde(default, with = "double_option")]
+            max_remote: Option<Option<u32>>,
             #[serde(default, with = "double_option")]
             pool: Option<Option<String>>,
             #[serde(default, with = "double_option")]
@@ -380,11 +431,20 @@ impl Coordinator {
         if u.priority.flatten().is_some_and(|p| p == 0 || p > MAX_PRIORITY) {
             return Response::error(400, format!("priority must be 1 to {MAX_PRIORITY}"));
         }
+        if u.max_remote.flatten() == Some(0) {
+            return Response::error(400, "values must be positive");
+        }
         let mut st = self.state.lock().unwrap();
         if !st.has_initiator(name) {
             return Response::error(404, format!("no initiator named {name}"));
         }
         let mut s: InitiatorSettings = st.initiator_settings(name);
+        if let Some(enabled) = u.enabled {
+            s.enabled = enabled;
+        }
+        if let Some(max_remote) = u.max_remote {
+            s.max_remote = max_remote;
+        }
         if let Some(pool) = u.pool {
             s.pool = pool;
         }
@@ -417,9 +477,7 @@ impl Coordinator {
             Ok(u) => u,
             Err(r) => return r,
         };
-        if u.max_load.flatten().is_some_and(|l| l.is_nan() || l <= 0.0)
-            || u.max_remote_per_initiator.flatten() == Some(0)
-        {
+        if u.max_load.flatten().is_some_and(bad_load) || u.max_remote_per_initiator.flatten() == Some(0) {
             return Response::error(400, "values must be positive");
         }
         let mut st = self.state.lock().unwrap();

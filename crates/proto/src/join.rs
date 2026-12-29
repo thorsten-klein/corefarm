@@ -1,8 +1,7 @@
 //! Join codes: a new machine gets its certificate from the coordinator.
 //!
 //! An admin creates an *invite* on the coordinator's machine
-//! (`corefarm certs invite`), or in the web UI for helpers, and hands out its
-//! code:
+//! (`corefarm certs invite`), or in the web UI, and hands out its code:
 //!
 //! ```text
 //! coord.example.com:7690/SECRET-PIN
@@ -18,7 +17,8 @@
 //! TLS server name [`JOIN_NAME`]; only those connections need no client
 //! certificate, and they can do nothing but redeem a code. The CA key is never
 //! needed by the coordinator: developer certificates are issued when the
-//! invite is created, helpers get the farm's helper certificate.
+//! invite is created, helpers get the farm's helper certificate. Invites of the
+//! web UI have the initiator certificate in [`INITIATOR_DIR`].
 //!
 //! After the handshake:
 //!
@@ -68,6 +68,9 @@ use crate::tls::{ClientStream, SERVER_NAME, ServerStream, TlsFiles};
 pub const JOIN_NAME: &str = "corefarm-join";
 /// Directory of the invites, next to the coordinator's state file.
 pub const JOIN_DIR: &str = "join";
+/// In the coordinator's TLS directory: the join bundle for machines that are
+/// added in the web UI. The setup makes it.
+pub const INITIATOR_DIR: &str = "initiator";
 /// No answer is larger; certificates are about 1 KiB.
 const MAX_ANSWER: usize = 1 << 20;
 const TIMEOUT: Duration = Duration::from_secs(15);

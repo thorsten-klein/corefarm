@@ -1,11 +1,20 @@
 """Automatic updates: a helper installs a newer build offered by the coordinator."""
 
+import functools
+import http.server
+import io
+import json
+import platform
 import shutil
 import subprocess
+import tarfile
+import threading
+import urllib.error
+import urllib.request
 
 import pytest
 
-from conftest import IS_LINUX, Helper, binary, wait_for
+from conftest import IS_LINUX, Coordinator, Helper, binary, free_port, wait_for
 
 pytestmark = pytest.mark.skipif(not IS_LINUX, reason="self-update by exec is tested on Linux")
 
@@ -54,3 +63,88 @@ def test_helper_updates_itself(farm, bin_dir, tmp_path):
     assert h.alive
     assert helper_view(c, "upd")["update"] is None, "nothing left to install"
     assert c.state()["update"]["offered"][0]["version"] == NEW_VERSION
+
+
+def all_systems_package(path, version, program):
+    """A package for all systems, with `program` as the coordinator."""
+    target = f"{platform.machine()}-unknown-linux-musl"
+
+    def add(tar, name, data):
+        info = tarfile.TarInfo(name)
+        info.size = len(data)
+        info.mode = 0o755
+        tar.addfile(info, io.BytesIO(data))
+
+    inner = io.BytesIO()
+    with tarfile.open(fileobj=inner, mode="w:gz") as tar:
+        add(tar, f"corefarm-{version}-{target}/corefarm-coordinator", program.encode())
+    with tarfile.open(path, "w:gz") as tar:
+        add(tar, f"corefarm-{version}-all-systems/packages/corefarm-{version}-{target}.tar.gz", inner.getvalue())
+    return path
+
+
+def test_coordinator_upgrade_in_web_ui(bin_dir, tmp_path):
+    real = binary(bin_dir, "corefarm-coordinator")
+    script = f'#!/bin/sh\nCOREFARM_VERSION_OVERRIDE={NEW_VERSION} exec "{real}" "$@"\n'
+    package = all_systems_package(tmp_path / "new.tar.gz", NEW_VERSION, script)
+    ports = ["--listen", f"127.0.0.1:{free_port()}", "--ui", f"127.0.0.1:{free_port()}"]
+    c = Coordinator(bin_dir, tmp_path / "c", extra=ports)
+
+    def version():
+        try:
+            return c.state()["version"]
+        except OSError:
+            return None  # it restarts
+
+    def send(file):
+        request = urllib.request.Request(f"http://{c.ui}/api/upgrade/file", file.read_bytes(), {"X-Corefarm": "1"})
+        try:
+            with urllib.request.urlopen(request, timeout=30) as r:
+                return r.status, json.loads(r.read())
+        except urllib.error.HTTPError as e:
+            return e.code, json.loads(e.read())
+
+    try:
+        old = version()
+        assert c.api("/api/upgrade", {"url": "file:///etc/passwd"})[0] == 400
+        assert c.api("/api/upgrade", {"url": "https://example.com"}, header=False)[0] == 403
+        assert c.api("/api/upgrade", {"url": "https://example.com"}, headers={"Host": "evil.example"})[0] == 403
+        (tmp_path / "page.html").write_text("<html>")
+        status, answer = send(tmp_path / "page.html")
+        assert status == 400
+        assert "need a login" in answer["error"]
+        assert version() == old
+
+        # From a link.
+        handler = functools.partial(http.server.SimpleHTTPRequestHandler, directory=tmp_path)
+        with http.server.ThreadingHTTPServer(("127.0.0.1", 0), handler) as web:
+            threading.Thread(target=web.serve_forever, daemon=True).start()
+            status, answer = c.api("/api/upgrade", {"url": f"http://127.0.0.1:{web.server_port}/{package.name}"})
+            web.shutdown()
+        assert (status, answer["version"], answer["restart"]) == (200, NEW_VERSION, True), answer
+        wait_for(lambda: version() == NEW_VERSION, "the new version")
+        assert c.alive, "the same process"
+        wait_for(lambda: "trial = false" in (tmp_path / "c" / "upgrade" / "current.toml").read_text(), "it works")
+        wait_for(lambda: [o["version"] for o in c.state()["update"]["offered"]] == [NEW_VERSION], "helpers get it, too")
+
+        # The service manager starts the installed program again.
+        c.stop()
+        c = Coordinator(bin_dir, tmp_path / "c", extra=ports)
+        assert version() == NEW_VERSION
+
+        # A version that does not start: the installed one is used again.
+        broken = '#!/bin/sh\n[ "$1" = --version ] && echo corefarm-coordinator 9.9.10\nexit 1\n'
+        assert send(all_systems_package(tmp_path / "broken.tar.gz", "9.9.10", broken))[0] == 200
+        wait_for(lambda: not c.alive, "the broken version to stop")
+        c = Coordinator(bin_dir, tmp_path / "c", extra=ports)
+        assert version() == old
+        assert "version 9.9.10 did not start" in c.text()
+        assert not list((tmp_path / "c" / "upgrade").iterdir()), "nothing is left behind"
+
+        # A version that is not the one in the file name is not started.
+        status, answer = send(all_systems_package(tmp_path / "odd.tar.gz", "9.9.11", script))
+        assert status == 400
+        assert "can't be started" in answer["error"]
+        assert version() == old
+    finally:
+        c.stop()

@@ -27,6 +27,8 @@ pub const DEFAULT_HISTORY_JOBS: usize = 50_000;
 const MAX_BUILDS: usize = 2_000;
 /// Utilization samples kept in memory: a day at one per 10 s.
 const UTIL_KEEP: usize = 8_640;
+/// How far the charts of a helper or initiator go back.
+const MACHINE_KEEP_SECS: u64 = 3600;
 /// On disk: a week.
 const UTIL_FILE_CAP: usize = 60_480;
 const AUDIT_KEEP: usize = 500;
@@ -42,26 +44,40 @@ pub struct HelperSettings {
     pub slots: Option<u32>,
     /// Overrides the helper's own pool.
     pub pool: Option<String>,
+    /// Instead of the farm's [`Settings::max_load`].
+    pub max_load: Option<f64>,
+    /// Instead of the farm's [`Settings::min_free_mem_mb`].
+    pub min_free_mem_mb: Option<u64>,
     /// Free text, only shown in the web UI.
     pub comment: Option<String>,
 }
 
 impl Default for HelperSettings {
     fn default() -> Self {
-        HelperSettings { enabled: true, slots: None, pool: None, comment: None }
+        HelperSettings { enabled: true, slots: None, pool: None, max_load: None, min_free_mem_mb: None, comment: None }
     }
 }
 
 /// Per-initiator settings made in the coordinator.
-#[derive(Serialize, Deserialize, Debug, Clone, Default, PartialEq)]
+#[derive(Serialize, Deserialize, Debug, Clone, PartialEq)]
 #[serde(default)]
 pub struct InitiatorSettings {
+    /// Off: it gets no helpers, so it runs all jobs itself.
+    pub enabled: bool,
+    /// Instead of the farm's [`Settings::max_remote_per_initiator`].
+    pub max_remote: Option<u32>,
     /// Overrides the initiator's own `--pool`.
     pub pool: Option<String>,
     /// Overrides the initiator's own `--priority`.
     pub priority: Option<u32>,
     /// Free text, only shown in the web UI.
     pub comment: Option<String>,
+}
+
+impl Default for InitiatorSettings {
+    fn default() -> Self {
+        InitiatorSettings { enabled: true, max_remote: None, pool: None, priority: None, comment: None }
+    }
 }
 
 /// Farm-wide settings.
@@ -263,6 +279,29 @@ pub struct UtilSample {
     pub demand: u32,
 }
 
+/// One point in the charts of a helper or initiator.
+#[derive(Serialize, Debug, Clone, PartialEq)]
+pub struct MachineSample {
+    /// Seconds since the Unix epoch.
+    pub t: u64,
+    /// Jobs running on this helper, or on helpers for this initiator.
+    pub running: u32,
+    /// Helpers: slots offered.
+    pub slots: Option<u32>,
+    /// Helpers: load per CPU without the farm's jobs.
+    pub load: Option<f64>,
+    pub free_mem_mb: Option<u64>,
+    /// Initiators: jobs that wait for a helper.
+    pub waiting: Option<u32>,
+}
+
+/// Helpers and initiators can have the same name.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord)]
+pub enum Kind {
+    Helper,
+    Initiator,
+}
+
 #[derive(Serialize, Deserialize, Debug, Clone, PartialEq)]
 pub struct AuditEntry {
     /// Seconds since the Unix epoch.
@@ -339,7 +378,7 @@ pub struct Totals {
 
 #[derive(Serialize, Debug)]
 pub struct Snapshot {
-    pub version: &'static str,
+    pub version: String,
     pub totals: Totals,
     pub settings: Settings,
     pub helpers: Vec<HelperView>,
@@ -406,6 +445,8 @@ pub struct State {
     builds: VecDeque<Build>,
     jobs: VecDeque<JobView>,
     util: VecDeque<UtilSample>,
+    /// The last hour of each machine. Not saved.
+    machines: BTreeMap<(Kind, String), VecDeque<MachineSample>>,
     audit: VecDeque<AuditEntry>,
     next_build: u64,
     next_conn: u64,
@@ -458,6 +499,7 @@ impl State {
             builds: VecDeque::new(),
             jobs: VecDeque::new(),
             util: VecDeque::new(),
+            machines: BTreeMap::new(),
             audit: VecDeque::new(),
             next_build: 1,
             next_conn: 1,
@@ -587,7 +629,8 @@ impl State {
             return Some("offline".into());
         }
         let Some(st) = &h.status else { return Some("starting".into()) };
-        if !self.helper_settings(name).enabled {
+        let own = self.helper_settings(name);
+        if !own.enabled {
             return Some("disabled".into());
         }
         if !st.accepting {
@@ -597,10 +640,10 @@ impl State {
             return Some("no slots".into());
         }
         let s = &self.persisted.settings;
-        if let Some(max) = s.max_load.filter(|max| st.load > *max) {
+        if let Some(max) = own.max_load.or(s.max_load).filter(|max| st.load > *max) {
             return Some(format!("busy (load {:.2} > {max})", st.load));
         }
-        match (s.min_free_mem_mb, st.free_mem_mb) {
+        match (own.min_free_mem_mb.or(s.min_free_mem_mb), st.free_mem_mb) {
             (Some(min), Some(free)) if free < min => Some(format!("low memory ({free} MB < {min} MB)")),
             _ => None,
         }
@@ -687,33 +730,57 @@ impl State {
         (pool.unwrap_or_else(|| DEFAULT_POOL.into()), prio.unwrap_or(1).max(1))
     }
 
+    /// Whether the initiator may use helpers.
+    fn initiator_enabled(&self, name: &str) -> bool {
+        self.persisted.initiators.get(name).is_none_or(|s| s.enabled)
+    }
+
+    /// Most remote jobs it may run, whatever the others do.
+    fn remote_cap(&self, name: &str) -> Option<u32> {
+        let own = self.persisted.initiators.get(name).and_then(|s| s.max_remote);
+        own.or(self.persisted.settings.max_remote_per_initiator)
+    }
+
+    /// Initiators that may use helpers now, and how many jobs they have for them.
+    fn demands(&self, now: Instant) -> impl Iterator<Item = (&String, u32)> {
+        let active = move |(n, i): &(&String, &Initiator)| Self::initiator_online(i, now) && self.initiator_enabled(n);
+        self.initiators.iter().filter(active).map(|(n, i)| (n, i.demand.total()))
+    }
+
     /// The helpers offered to one initiator: those of its pool.
     pub fn offered_to(&self, initiator: &str) -> Vec<HelperEntry> {
+        if !self.initiator_enabled(initiator) {
+            return Vec::new();
+        }
         self.offered(Some(&self.initiator_policy(initiator).0))
     }
 
     /// The initiator's limit on remote jobs: its fair share of its pool while
-    /// other initiators of the pool have work, bounded by the farm's
-    /// `max_remote_per_initiator`.
+    /// other initiators of the pool have work, bounded by its own limit or the
+    /// farm's `max_remote_per_initiator`.
     pub fn max_remote_for(&self, initiator: &str) -> Option<u32> {
-        let cap = self.persisted.settings.max_remote_per_initiator;
+        if !self.initiator_enabled(initiator) {
+            return Some(0);
+        }
+        let cap = self.remote_cap(initiator);
+        let bounded = |name: &str, want: u32| self.remote_cap(name).map_or(want, |cap| want.min(cap));
         let (pool, prio) = self.initiator_policy(initiator);
-        let now = Instant::now();
         let others: Vec<Claim> = self
-            .initiators
-            .iter()
-            .filter(|(n, i)| n.as_str() != initiator && Self::initiator_online(i, now) && i.demand.total() > 0)
-            .filter_map(|(n, i)| {
+            .demands(Instant::now())
+            .filter(|(n, want)| n.as_str() != initiator && *want > 0)
+            .filter_map(|(n, want)| {
                 let (p, w) = self.initiator_policy(n);
-                (p == pool).then_some(Claim { weight: w, want: i.demand.total() })
+                (p == pool).then_some(Claim { weight: w, want: bounded(n, want) })
             })
             .collect();
         if others.is_empty() {
             return cap;
         }
         let want = self.initiators.get(initiator).map_or(0, |i| i.demand.total()).max(1);
-        let claims: Vec<Claim> = std::iter::once(Claim { weight: prio, want }).chain(others).collect();
-        fairshare::shares(self.offered_slots(&pool), &claims, cap).first().copied()
+        let own = Claim { weight: prio, want: bounded(initiator, want) };
+        let claims: Vec<Claim> = std::iter::once(own).chain(others).collect();
+        let share = fairshare::shares(self.offered_slots(&pool), &claims, None).first().copied()?;
+        Some(bounded(initiator, share))
     }
 
     // -- jobs and builds -------------------------------------------------------
@@ -844,8 +911,50 @@ impl State {
         sample
     }
 
+    /// Adds a point for each machine that is online, and forgets old ones.
+    pub fn sample_machines(&mut self) {
+        let (now, t) = (Instant::now(), now_secs());
+        let helpers = self.helpers.iter().filter(|(_, h)| Self::online(h, now)).filter_map(|(name, h)| {
+            let s = h.status.as_ref()?;
+            let sample = MachineSample {
+                t,
+                running: s.running,
+                slots: Some(s.slots),
+                load: Some(s.load),
+                free_mem_mb: s.free_mem_mb,
+                waiting: None,
+            };
+            Some(((Kind::Helper, name.clone()), sample))
+        });
+        let initiators = self.initiators.iter().filter(|(_, i)| Self::initiator_online(i, now)).map(|(name, i)| {
+            let sample = MachineSample {
+                t,
+                running: i.demand.remote,
+                slots: None,
+                load: None,
+                free_mem_mb: None,
+                waiting: Some(i.demand.waiting),
+            };
+            ((Kind::Initiator, name.clone()), sample)
+        });
+        for (key, sample) in helpers.chain(initiators).collect::<Vec<_>>() {
+            self.machines.entry(key).or_default().push_back(sample);
+        }
+        self.machines.retain(|_, samples| {
+            while samples.front().is_some_and(|s| s.t + MACHINE_KEEP_SECS < t) {
+                samples.pop_front();
+            }
+            !samples.is_empty()
+        });
+    }
+
+    /// The last hour of a machine, oldest first.
+    pub fn machine_history(&self, kind: Kind, name: &str) -> Vec<MachineSample> {
+        self.machines.get(&(kind, name.to_owned())).map(|s| s.iter().cloned().collect()).unwrap_or_default()
+    }
+
     fn demand_total(&self, now: Instant) -> u32 {
-        self.initiators.values().filter(|i| Self::initiator_online(i, now)).map(|i| i.demand.total()).sum()
+        self.demands(now).map(|(_, want)| want).sum()
     }
 
     fn fallback_reasons(&self) -> Vec<Reason> {
@@ -975,8 +1084,8 @@ impl State {
     pub fn pool_loads(&self) -> Vec<PoolLoad> {
         let now = Instant::now();
         let mut demand: BTreeMap<String, u32> = BTreeMap::new();
-        for (name, i) in self.initiators.iter().filter(|(_, i)| Self::initiator_online(i, now)) {
-            *demand.entry(self.initiator_policy(name).0).or_default() += i.demand.total();
+        for (name, want) in self.demands(now) {
+            *demand.entry(self.initiator_policy(name).0).or_default() += want;
         }
         demand.into_iter().map(|(pool, demand)| PoolLoad { offered: self.offered_slots(&pool), pool, demand }).collect()
     }
@@ -1101,7 +1210,7 @@ impl State {
             demand: self.demand_total(now),
         };
         Snapshot {
-            version: env!("CARGO_PKG_VERSION"),
+            version: corefarm_proto::update::agent_version(),
             totals,
             settings: self.persisted.settings.clone(),
             helpers,
@@ -1346,6 +1455,36 @@ mod tests {
         assert_eq!(b.saved_ms(), 70_000, "no local slots compares with one");
         b.local_slots = 16;
         assert_eq!(b.saved_ms(), 0, "never negative");
+    }
+
+    #[test]
+    fn machines_have_their_own_limits() {
+        let mut s = State::new(Persisted::default());
+        for name in ["a", "b"] {
+            s.helper_connected(name, "x:1".into(), info(), None);
+            s.helper_status(name, status(4, 0.5));
+        }
+        s.persisted.settings.max_load = Some(0.4);
+        assert!(s.offered(None).is_empty(), "the farm's limit");
+        s.set_helper_settings("a", HelperSettings { max_load: Some(0.9), ..HelperSettings::default() });
+        assert_eq!(s.offered(None).len(), 1, "its own limit wins");
+
+        s.initiator_connected("me", hello(None, None));
+        s.persisted.settings.max_remote_per_initiator = Some(10);
+        s.set_initiator_settings("me", InitiatorSettings { max_remote: Some(3), ..InitiatorSettings::default() });
+        assert_eq!((s.max_remote_for("me"), s.offered_to("me").len()), (Some(3), 1));
+        s.initiator_seen("me", Demand { remote: 0, waiting: 5 });
+        assert_eq!(s.snapshot().totals.demand, 5);
+        s.set_initiator_settings("me", InitiatorSettings { enabled: false, ..InitiatorSettings::default() });
+        assert_eq!((s.max_remote_for("me"), s.offered_to("me").len()), (Some(0), 0), "it builds alone");
+        assert_eq!(s.snapshot().totals.demand, 0);
+        // Settings from an older version have no such field.
+        assert!(serde_json::from_str::<InitiatorSettings>("{}").unwrap().enabled);
+
+        s.sample_machines();
+        assert_eq!(s.machine_history(Kind::Helper, "a")[0].load, Some(0.5));
+        assert_eq!(s.machine_history(Kind::Initiator, "me")[0].waiting, Some(5));
+        assert!(s.machine_history(Kind::Helper, "me").is_empty());
     }
 
     #[test]

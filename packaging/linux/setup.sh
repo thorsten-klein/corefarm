@@ -516,6 +516,15 @@ if [ "$coordinator" = yes ] && [ -d "$prefix/ca" ]; then
         [ "$ui" != 0.0.0.0:7680 ] || echo "web = \"http://$address:7680\"" # NOSONAR: the web UI has no HTTPS
     } >"$prefix/ca/invite.toml"
 fi
+# For the join codes of the web UI: one certificate for all initiators added there.
+# The service can hand it out, but can't make others: only root reads the CA key.
+bundle=$prefix/tls/initiator
+if [ "$coordinator" = yes ] && [ -f "$prefix/ca/ca.key" ] && ! grep -qsF "\"$address:7690\"" "$bundle/config.toml"; then
+    rm -rf "$bundle"
+    "$prefix/corefarm" certs bundle --ca "$prefix/ca" --name web-ui --coordinator "$address:7690" -o "$bundle" >/dev/null
+    chown -R corefarm:corefarm "$bundle"
+    chmod 0700 "$bundle"
+fi
 # invite OPTION...: prints a join code.
 invite() {
     "$prefix/corefarm" certs invite --ca "$prefix/ca" "$@"

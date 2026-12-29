@@ -430,6 +430,15 @@ if ($isCoordinator -and (Test-Path $caDir)) {
     if ($ui -eq '0.0.0.0:7680') { $invite += "web = `"http://${Address}:7680`"" }
     Set-Content -Path (Join-Path $caDir 'invite.toml') -Encoding ascii -Value $invite
 }
+# For the join codes of the web UI: one certificate for all initiators added there.
+# The service can hand it out, but can't make others: only administrators read the CA key.
+$bundle = Join-Path $tlsDir 'initiator'
+$bundleConfig = Join-Path $bundle 'config.toml'
+if ($isCoordinator -and (Test-Path (Join-Path $caDir 'ca.key')) -and
+    -not ((Test-Path $bundleConfig) -and (Select-String -Quiet -SimpleMatch "`"${Address}:7690`"" $bundleConfig))) {
+    if (Test-Path $bundle) { Remove-Item -Recurse -Force $bundle }
+    Invoke-Checked $corefarm @('certs', 'bundle', '--ca', $caDir, '--name', 'web-ui', '--coordinator', "${Address}:7690", '-o', $bundle)
+}
 # Returns a join code.
 function New-JoinCode([string[]]$for) {
     $new = & $corefarm certs invite --ca $caDir @for

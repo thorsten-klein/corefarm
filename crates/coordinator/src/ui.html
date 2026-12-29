@@ -10,7 +10,7 @@
     --accent: #2f8f4e; --accent-soft: #e3f3e8; --warn: #a86b00; --warn-soft: #fbf0d9;
     --bad: #b3261e; --bad-soft: #fbe4e2; --off: #8a93a3; --off-soft: #eceef2;
     --c-remote: #2f8f4e; --c-local: #5b7fc7; --c-cached: #8a5cc7; --c-fallback: #d08a12; --c-failed: #c8372d;
-    --sel: #eef4ff;
+    --sel: #eef4ff; --c-line: #2f8f4e;
   }
   @media (prefers-color-scheme: dark) {
     :root {
@@ -18,7 +18,7 @@
       --accent: #5cc27f; --accent-soft: #1c3326; --warn: #e3a93b; --warn-soft: #3a2e17;
       --bad: #f2867e; --bad-soft: #3b1f1d; --off: #7b8494; --off-soft: #23272f;
       --c-remote: #5cc27f; --c-local: #7fa2e8; --c-cached: #b28cf0; --c-fallback: #e3a93b; --c-failed: #f2867e;
-      --sel: #1d2738;
+      --sel: #1d2738; --c-line: #3fa565;
     }
   }
   * { box-sizing: border-box; }
@@ -47,7 +47,7 @@
   tr:last-child td { border-bottom: 0; }
   td.num, th.num { text-align: right; }
   #builds tr[data-id] { cursor: pointer; }
-  #builds tr.selected td { background: var(--sel); }
+  #builds tr[data-id]:hover td { background: var(--sel); }
   .pill { display: inline-block; padding: 1px 8px; border-radius: 999px; font-size: 12px; }
   .ok { background: var(--accent-soft); color: var(--accent); }
   .warn { background: var(--warn-soft); color: var(--warn); }
@@ -59,19 +59,43 @@
   input[type=number], input[type=text] { width: 72px; padding: 4px 6px; border: 1px solid var(--line); border-radius: 6px;
                        background: var(--bg); color: var(--text); font: inherit; }
   input[type=text] { width: 96px; }
-  input.comment { width: 180px; }
   button { padding: 4px 10px; border: 1px solid var(--line); border-radius: 6px; background: var(--bg);
            color: var(--text); font: inherit; cursor: pointer; }
   button:hover { border-color: var(--accent); }
   button:disabled, input:disabled { opacity: .5; cursor: not-allowed; }
   button.primary { background: var(--accent); border-color: var(--accent); color: #fff; }
   button.fix { border-color: currentcolor; }
+  button.link { padding: 0; border: 0; background: none; color: var(--accent); font-weight: 600; text-align: left; }
+  button.link:hover { text-decoration: underline; }
+  .views { display: inline-flex; margin: 0; padding: 0; border: 0; }
+  .views button { border-radius: 0; font-size: 12px; }
+  .views button:first-child { border-radius: 6px 0 0 6px; }
+  .views button:last-child { border-radius: 0 6px 6px 0; margin-left: -1px; }
+  .views button[aria-pressed=true] { background: var(--accent-soft); color: var(--accent); }
+  .cards { display: grid; grid-template-columns: repeat(auto-fill, minmax(270px, 1fr)); gap: 12px; padding: 14px 16px; }
+  button.card { display: flex; flex-direction: column; gap: 10px; padding: 12px 14px; border-radius: 10px;
+                background: var(--panel); text-align: left; }
+  button.card:hover { box-shadow: 0 2px 10px rgb(0 0 0 / .12); }
+  .card > span { display: block; width: 100%; }
+  .card .head { display: flex; flex-wrap: wrap; align-items: center; gap: 6px; }
+  .card .head b { font-size: 15px; margin-right: auto; overflow-wrap: anywhere; }
+  .card .note { font-style: italic; overflow-wrap: anywhere; }
+  .card .foot { margin-top: auto; color: var(--muted); font-size: 12px; overflow-wrap: anywhere; }
+  .meter { display: grid; grid-template-columns: 76px 1fr auto; align-items: center; gap: 8px; font-size: 12px; }
+  .meter + .meter { margin-top: 4px; }
+  .meter > span:first-child { color: var(--muted); }
+  .meter .bar { width: 100%; margin: 0; }
+  .bar i.high { background: var(--c-fallback); }
+  #machine-table th { vertical-align: top; }
+  #machine-table th button { padding: 0; border: 0; background: none; color: inherit; font-weight: 600; }
+  #machine-table th input { display: block; width: 100%; min-width: 64px; margin-top: 4px; padding: 2px 6px; font-size: 12px; }
   .switch { display: inline-flex; align-items: center; gap: 6px; cursor: pointer; }
   form.settings { display: flex; flex-wrap: wrap; gap: 16px 24px; padding: 14px 16px; align-items: end; }
   form.settings label { display: grid; gap: 4px; color: var(--muted); font-size: 12px; }
   .muted { color: var(--muted); }
   dialog { width: min(680px, calc(100vw - 24px)); max-height: calc(100vh - 24px); padding: 0; color: var(--text);
            background: var(--panel); border: 1px solid var(--line); border-radius: 12px; }
+  dialog.wide { width: min(1080px, calc(100vw - 24px)); }
   dialog::backdrop { background: rgb(0 0 0 / .45); }
   dialog > div, dialog > form { padding: 14px 18px 18px; }
   dialog label { display: grid; gap: 4px; margin-bottom: 10px; color: var(--muted); font-size: 12px; }
@@ -81,6 +105,30 @@
               border-bottom: 1px solid var(--line); }
   dialog h2 button { margin-left: auto; }
   dialog p { margin: 12px 0 6px; }
+  dialog input[type=checkbox] { width: 16px; height: 16px; }
+  dialog label.role { display: flex; align-items: center; gap: 8px; margin: 0; color: var(--text); font-size: 14px; }
+  dialog fieldset { margin: 12px 0; padding: 10px 14px 4px; border: 1px solid var(--line); border-radius: 10px; }
+  dialog legend { padding: 0 6px; }
+  #machine-form > p { position: sticky; bottom: 0; margin: 0; padding: 10px 0; background: var(--panel); }
+  .fields { display: grid; grid-template-columns: repeat(auto-fit, minmax(190px, 1fr)); gap: 0 16px; margin-top: 10px; }
+  .fields input { width: 100%; }
+  .charts { display: grid; grid-template-columns: repeat(auto-fill, minmax(290px, 1fr)); gap: 12px; margin-top: 12px; }
+  .plot { position: relative; margin: 0; padding: 10px 12px; border: 1px solid var(--line); border-radius: 10px; }
+  .plot figcaption { color: var(--muted); font-size: 12px; }
+  .plot .now { font-size: 20px; font-weight: 650; }
+  .plot svg { display: block; width: 100%; height: auto; }
+  .plot text { fill: var(--muted); font-size: 11px; }
+  .plot .grid { stroke: var(--line); }
+  .plot .line { fill: none; stroke: var(--c-line); stroke-width: 2; stroke-linejoin: round; stroke-linecap: round; }
+  .plot .area { fill: var(--c-line); opacity: .1; }
+  .plot .dot { fill: var(--c-line); stroke: var(--panel); stroke-width: 2; }
+  .plot .limit { stroke: var(--muted); stroke-width: 1.5; stroke-dasharray: 6 4; }
+  .plot .cross { stroke: var(--muted); }
+  .tip { position: absolute; top: 8px; right: 12px; font-size: 12px; color: var(--muted); }
+  .tip b { color: var(--text); }
+  dl.facts { display: grid; grid-template-columns: repeat(auto-fit, minmax(150px, 1fr)); gap: 10px 16px; margin: 14px 0; }
+  .facts dt { color: var(--muted); font-size: 12px; }
+  .facts dd { margin: 0; overflow-wrap: anywhere; }
   dialog summary { cursor: pointer; margin-top: 14px; }
   dialog h3 { margin: 18px 0 4px; font-size: 14px; }
   .copy { display: flex; align-items: start; gap: 8px; padding: 8px; background: var(--bg);
@@ -95,6 +143,7 @@
   .empty { padding: 16px; color: var(--muted); }
   .err { color: var(--bad); }
   .ok-text { color: var(--accent); font-weight: 600; }
+  [hidden] { display: none !important; }
   .chart { padding: 12px 16px; }
   .chart svg { display: block; width: 100%; height: auto; }
   .chart text { fill: var(--muted); font-size: 11px; }
@@ -109,56 +158,34 @@
   .l-offered { stroke: var(--muted); fill: none; stroke-width: 1.5; }
   .l-busy { stroke: var(--c-remote); fill: var(--accent-soft); stroke-width: 1.5; }
   .l-demand { stroke: var(--c-fallback); fill: none; stroke-width: 1.5; stroke-dasharray: 4 3; }
-  .two { display: grid; grid-template-columns: repeat(auto-fit, minmax(420px, 1fr)); gap: 20px; }
-  @media (max-width: 640px) { header, main { padding-left: 16px; padding-right: 16px; } .two { grid-template-columns: 1fr; } }
+  @media (max-width: 640px) { header, main { padding-left: 16px; padding-right: 16px; } }
 </style>
 </head>
 <body>
 <header>
   <h1>core<b>farm</b> coordinator</h1>
   <span class="meta" id="meta">connecting…</span>
-  <span class="meta" id="who" hidden></span>
   <a href="/docs/" target="_blank" rel="noopener">Documentation</a>
   <button id="add" class="primary">Add a machine</button>
-  <button id="password" hidden>Change password</button>
-  <button id="logout" hidden>Sign out</button>
+  <button id="open-settings">Settings</button>
 </header>
 <main>
   <div class="tiles" id="tiles"></div>
 
   <section>
-    <h2>Helpers <small>donated slots and pool can be changed at runtime; empty means the helper's own setting</small></h2>
-    <div class="scroll"><table>
-      <thead><tr><th>Name</th><th>Address</th><th>Platform, version</th><th>Status</th><th>Busy</th>
-    <th class="num">Load/CPU</th><th class="num">Free mem</th><th class="num">Jobs</th>
-    <th>Donated slots</th><th>Pool</th><th>Enabled</th><th>Comment</th></tr></thead>
-      <tbody id="helpers"></tbody>
+    <h2>Machines <small id="machine-count"></small>
+      <span class="right"><fieldset class="views" aria-label="View">
+        <button data-view="cards">Cards</button><button data-view="list">List</button></fieldset></span></h2>
+    <div class="cards" id="machine-cards"></div>
+    <div class="scroll" id="machine-table" hidden><table>
+      <thead><tr id="machine-head"><th>Machine</th></tr></thead>
+      <tbody id="machine-rows"></tbody>
     </table></div>
+    <p class="empty" id="machine-empty" hidden></p>
   </section>
 
   <section>
-    <h2>Initiators <small>helpers of their pool are shared by priority while several have work</small></h2>
-    <div class="scroll"><table>
-      <thead><tr><th>Initiator</th><th>Status</th><th class="num">Local slots</th><th class="num">Demand</th>
-    <th class="num">Remote limit</th><th>Pool</th><th>Priority</th><th class="num">Jobs</th><th class="num">Builds</th>
-    <th class="num">Time saved</th><th>Comment</th></tr></thead>
-      <tbody id="initiators"></tbody>
-    </table></div>
-  </section>
-
-  <section>
-    <h2>Farm settings</h2>
-    <form class="settings" id="settings">
-      <label>Max remote jobs per initiator<input type="number" min="1" name="max_remote_per_initiator" placeholder="no limit"></label>
-      <label>Max load per CPU on helpers, in %<input type="number" min="5" step="5" name="max_load" placeholder="no limit"></label>
-      <label>Min free memory on helpers (MB)<input type="number" min="1" name="min_free_mem_mb" placeholder="no limit"></label>
-      <button class="primary" type="submit">Save</button>
-      <span id="settings-msg" class="muted"></span>
-    </form>
-  </section>
-
-  <section>
-    <h2>Builds <small>one per <code>corefarm run</code>; other jobs of an initiator split by pauses over 30 s; select one to see its timeline</small>
+    <h2>Builds <small>one per <code>corefarm run</code>; other jobs of an initiator split by pauses over 30 s; click one to see its timeline</small>
       <span class="right"><a href="/api/builds.csv">builds.csv</a><a href="/api/jobs.csv">jobs.csv</a></span></h2>
     <div class="scroll"><table>
       <thead><tr><th>#</th><th>Build</th><th>Initiator</th><th>Started</th><th class="num">Wall</th>
@@ -166,16 +193,6 @@
     <th class="num">Failed</th><th class="num">Job time</th><th class="num">Saved</th><th class="num">Served</th></tr></thead>
       <tbody id="builds"></tbody>
     </table></div>
-  </section>
-
-  <section>
-    <h2>Build timeline <small id="tl-title">no build selected</small></h2>
-    <div class="chart" id="timeline"><p class="empty">Select a build above.</p></div>
-    <div class="legend">
-      <span><i class="b-remote"></i>remote</span><span><i class="b-local"></i>local</span>
-      <span><i class="b-cached"></i>cached</span><span><i class="b-fallback"></i>fallback</span>
-      <span><i class="b-failed"></i>failed</span>
-    </div>
   </section>
 
   <section>
@@ -188,22 +205,13 @@
     </div>
   </section>
 
-  <div class="two">
-    <section>
-      <h2>Top fallback reasons</h2>
-      <div class="scroll"><table>
-        <thead><tr><th class="num">Jobs</th><th>Reason</th></tr></thead>
-        <tbody id="reasons"></tbody>
-      </table></div>
-    </section>
-    <section>
-      <h2>Audit log <small>who changed what</small></h2>
-      <div class="scroll"><table>
-        <thead><tr><th>When</th><th>Who</th><th>What</th><th>Change</th></tr></thead>
-        <tbody id="audit"></tbody>
-      </table></div>
-    </section>
-  </div>
+  <section>
+    <h2>Top fallback reasons</h2>
+    <div class="scroll"><table>
+      <thead><tr><th class="num" style="width: 80px">Jobs</th><th>Reason</th></tr></thead>
+      <tbody id="reasons"></tbody>
+    </table></div>
+  </section>
 
   <section>
     <h2>Recent jobs</h2>
@@ -222,22 +230,24 @@
       <div class="tabs" role="tablist" id="add-tabs"></div>
       <div role="tabpanel" id="add-panel">
         <p id="add-get"><span id="add-get-text"></span> <a id="add-link" href="/" target="_blank" rel="noopener">archive</a></p>
-        <p>The machine runs build jobs for others (helper) and sends its own builds to the farm (initiator).</p>
+        <p id="add-why"></p>
+        <p id="add-code-label"></p>
+        <div class="copy"><pre id="add-code"></pre><button data-copy="add-code">Copy</button></div>
+        <p class="muted" id="add-code-note"></p>
         <div id="add-admin">
           <p>1. Create a code on the coordinator's machine<span id="add-admin-shell"></span>. NAME is the name of the developer:</p>
           <div class="copy"><pre id="add-invite"></pre><button data-copy="add-invite">Copy</button></div>
         </div>
-        <p><span id="add-step"></span>un this on the new machine, <span class="add-shell"></span>:</p>
-        <div class="copy"><pre id="add-both"></pre><button data-copy="add-both">Copy</button></div>
-        <details>
+        <div id="add-both-part">
+          <p><span id="add-step"></span>un this on the new machine, <span class="add-shell"></span>:</p>
+          <div class="copy"><pre id="add-both"></pre><button data-copy="add-both">Copy</button></div>
+        </div>
+        <details id="add-only-helper">
           <summary>Only a helper</summary>
           <p>Run this on the new machine, <span class="add-shell"></span>:</p>
           <div class="copy"><pre id="add-helper"></pre><button data-copy="add-helper">Copy</button></div>
-          <p class="muted" id="add-code-note"></p>
-          <p id="add-code-label"></p>
-          <div class="copy"><pre id="add-code"></pre><button data-copy="add-code">Copy</button></div>
         </details>
-        <details>
+        <details id="add-only-initiator">
           <summary>Only an initiator</summary>
           <p>Run this on the new machine, <span class="add-shell"></span><span id="add-replace"></span>:</p>
           <div class="copy"><pre id="add-initiator"></pre><button data-copy="add-initiator">Copy</button></div>
@@ -267,16 +277,72 @@
     </details>
   </div>
 </dialog>
-<dialog id="password-dialog" aria-labelledby="password-title">
-  <h2><span id="password-title">Change password</span><button id="password-close">Close</button></h2>
-  <form id="password-form">
-    <label>Current password<input name="old" type="password" autocomplete="current-password" required></label>
-    <label>New password (at least 8 characters)
-      <input name="new" type="password" autocomplete="new-password" minlength="8" required></label>
-    <label>New password again<input name="again" type="password" autocomplete="new-password" required></label>
-    <p><button class="primary" type="submit">Change password</button> <output id="password-msg"></output></p>
-    <p class="muted">An admin's password can also add helper machines. Other browsers are signed out.</p>
-  </form>
+<dialog id="machine-dialog" class="wide" aria-labelledby="machine-title">
+  <h2><span id="machine-title"></span><button id="machine-close">Close</button></h2>
+  <div>
+    <div id="machine-status"></div>
+    <div class="charts" id="machine-charts"></div>
+    <details>
+      <summary>Values as a table</summary>
+      <div class="scroll"><table><thead><tr id="machine-values-head"><th>Time</th></tr></thead><tbody id="machine-values"></tbody></table></div>
+    </details>
+    <dl class="facts" id="machine-facts"></dl>
+    <form id="machine-form"></form>
+    <div id="machine-builds"></div>
+  </div>
+</dialog>
+<dialog id="build-dialog" class="wide" aria-labelledby="tl-title">
+  <h2><span id="tl-title"></span><button id="build-close">Close</button></h2>
+  <div>
+    <div class="chart" id="timeline"></div>
+    <div class="legend">
+      <span><i class="b-remote"></i>remote</span><span><i class="b-local"></i>local</span>
+      <span><i class="b-cached"></i>cached</span><span><i class="b-fallback"></i>fallback</span>
+      <span><i class="b-failed"></i>failed</span>
+    </div>
+  </div>
+</dialog>
+<dialog id="settings-dialog" class="wide" aria-labelledby="settings-title">
+  <h2><span id="settings-title">Settings</span><button id="settings-close">Close</button></h2>
+  <div>
+    <div class="tabs" role="tablist" id="settings-tabs"></div>
+    <div role="tabpanel" id="settings-panel">
+      <form id="farm-form" data-tab="Farm">
+        <p>These limits are for all machines. A machine can have its own ones: click it.</p>
+        <div class="fields">
+          <label>Max remote jobs per initiator<input type="number" min="1" name="max_remote_per_initiator" placeholder="no limit"></label>
+          <label>Max CPU load on helpers, in %<input type="number" min="1" name="max_load" placeholder="no limit"></label>
+          <label>Min free memory on helpers (MB)<input type="number" min="1" name="min_free_mem_mb" placeholder="no limit"></label>
+        </div>
+        <p><button class="primary" type="submit">Save</button> <output id="farm-msg"></output></p>
+      </form>
+      <form id="upgrade-form" data-tab="Upgrade">
+        <p id="upgrade-version"></p>
+        <p>Give the package for all systems, <code>corefarm-VERSION-all-systems.tar.gz</code>. An older version works, too.</p>
+        <label>Link<input name="url" type="url" placeholder="https://…/corefarm-VERSION-all-systems.tar.gz"></label>
+        <label>Or the file, for example from GitHub Actions<input name="file" type="file" accept=".gz,.tgz"></label>
+        <p><button class="primary" type="submit">Upgrade</button> <output id="upgrade-msg"></output></p>
+        <p class="muted">The coordinator restarts. Helpers install a newer version on their own when they have no jobs. Only use
+          packages you trust: they run on all these machines.</p>
+      </form>
+      <div class="scroll" data-tab="Audit log"><table>
+        <thead><tr><th>When</th><th>Who</th><th>What</th><th>Change</th></tr></thead>
+        <tbody id="audit"></tbody>
+      </table></div>
+      <div data-tab="Account">
+        <p>Signed in as <b id="who"></b>. <button id="logout">Sign out</button></p>
+        <h3>Change password</h3>
+        <form id="password-form">
+          <label>Current password<input name="old" type="password" autocomplete="current-password" required></label>
+          <label>New password (at least 8 characters)
+            <input name="new" type="password" autocomplete="new-password" minlength="8" required></label>
+          <label>New password again<input name="again" type="password" autocomplete="new-password" required></label>
+          <p><button class="primary" type="submit">Change password</button> <output id="password-msg"></output></p>
+          <p class="muted">An admin's password can also add helper machines. Other browsers are signed out.</p>
+        </form>
+      </div>
+    </div>
+  </div>
 </dialog>
 <script type="module">
 const $ = (id) => document.getElementById(id);
@@ -296,17 +362,17 @@ function fmtBytes(b) {
   return (b / 1048576).toFixed(1) + " MiB";
 }
 const valueOrNull = (v) => v.trim() === "" ? null : v.trim();
-let editing = false;
 let canEdit = true;
 let selectedBuild = null;
 let lastState = null;
 let stats = null;
 
 async function post(path, body) {
+  const file = body instanceof File;
   const r = await fetch(path, {
     method: "POST",
-    headers: { "Content-Type": "application/json", "X-Corefarm": "1" },
-    body: JSON.stringify(body),
+    headers: { "Content-Type": file ? "application/octet-stream" : "application/json", "X-Corefarm": "1" },
+    body: file ? body : JSON.stringify(body),
   });
   if (r.status === 401) { location.href = "/login"; return null; }
   if (!r.ok) throw new Error((await r.json().catch(() => ({}))).error || r.statusText);
@@ -320,11 +386,6 @@ async function getJson(path) {
   return r.json();
 }
 
-const disabled = () => canEdit ? "" : " disabled";
-
-const warningButton = (h) => h.online && h.unreachable
-  ? ' <button class="pill bad fix" title="Other machines can\'t connect to it">⚠ not reachable: fix</button>' : "";
-
 function statusPill(h) {
   if (!h.online) return '<span class="pill off">offline</span>';
   if (h.offered) return '<span class="pill ok">available</span>';
@@ -335,10 +396,10 @@ function statusPill(h) {
 }
 
 /** Version an agent reported in its last update check, and a pending update. */
-function versionCell(a) {
-  if (!a.version) return "";
+function versionText(a) {
+  if (!a?.version) return "";
   const pending = a.update ? ` <span class="pill warn" title="will install once idle">→ ${esc(a.update)}</span>` : "";
-  return ` <span class="muted" title="${esc(a.target ?? "")}">v${esc(a.version)}</span>${pending}`;
+  return `<span title="${esc(a.target ?? "")}">${esc(a.version)}</span>${pending}`;
 }
 
 /** Newest builds offered for automatic updates, for the header. */
@@ -348,70 +409,434 @@ function offeredText(u) {
   return versions.length ? ` · offering ${versions.join(", ")}` : "";
 }
 
-/** Free text about a machine; the tooltip shows all of a long one. */
-function commentCell(settings) {
-  const text = esc(settings.comment ?? "");
-  return `<td><input type="text" class="comment" maxlength="200" aria-label="Comment" value="${text}" title="${text}"${disabled()}>
-        <button class="set-comment"${disabled()}>Set</button></td>`;
-}
+// --- machines ---------------------------------------------------------------
 
-function helperRow(h) {
-  const pct = h.slots ? Math.min(100, (100 * h.running) / h.slots) : 0;
-  const mem = h.free_mem_mb == null ? "" : (h.free_mem_mb / 1024).toFixed(1) + " GiB";
-  return `<tr data-name="${esc(h.name)}">
-    <td><b>${esc(h.name)}</b></td>
-    <td class="muted">${esc(h.addr)}</td>
-    <td>${esc(h.platform)}${h.sandbox ? ' <span class="pill ok" title="exec mode">sandbox</span>' : ""}${versionCell(h)}</td>
-    <td>${statusPill(h)}${warningButton(h)}</td>
-    <td><span class="bar"><i style="width:${pct}%"></i></span>${h.running}/${h.slots}</td>
-    <td class="num">${h.online ? `${Math.round(h.load * 100)} %` : ""}</td>
-    <td class="num">${mem}</td>
-    <td class="num">${h.jobs_done}</td>
-    <td><input type="number" min="0" class="slots" value="${h.settings.slots ?? ""}" placeholder="${h.own_slots || ""}"${disabled()}>
-        <button class="set-slots"${disabled()}>Set</button></td>
-    <td><input type="text" class="pool" value="${esc(h.settings.pool ?? "")}" placeholder="${esc(h.own_pool || h.pool)}"${disabled()}>
-        <button class="set-pool"${disabled()}>Set</button></td>
-    <td><label class="switch"><input type="checkbox" class="enabled" ${h.settings.enabled ? "checked" : ""}${disabled()}>
-        ${h.settings.enabled ? "yes" : "no"}</label></td>
-    ${commentCell(h.settings)}</tr>`;
-}
+let machines = []; // {name, helper, initiators}, see groupMachines
+let openMachine = null; // name of the one in the dialog
 
-function renderHelpers(helpers) {
-  if (editing) return;
-  const t = $("helpers");
-  if (!helpers.length) {
-    t.innerHTML = '<tr><td class="empty" colspan="12">No helpers yet. Start one with <code>corefarm-helper --coordinator HOST:7690</code>.</td></tr>';
-    return;
+/** One entry per machine: its helper, and its initiators, which are called USER@MACHINE. */
+function groupMachines(st) {
+  const list = st.helpers.map((h) => ({ name: h.name, helper: h, initiators: [] }));
+  for (const i of st.initiators) {
+    const host = i.name.slice(i.name.lastIndexOf("@") + 1);
+    let m = list.find((x) => x.name === host) ?? list.find((x) => x.name.toLowerCase() === host.toLowerCase());
+    if (!m) {
+      m = { name: host, helper: null, initiators: [] };
+      list.push(m);
+    }
+    m.initiators.push(i);
   }
-  t.innerHTML = helpers.map(helperRow).join("");
+  return list.sort((a, b) => a.name.localeCompare(b.name));
 }
 
-function initiatorRow(i, tally) {
-  const online = i.online ? '<span class="pill ok">online</span>' : '<span class="pill off">offline</span>';
-  const demand = i.online ? `${i.demand.remote} + ${i.demand.waiting}` : "";
-  const limit = i.max_remote == null ? "none" : i.max_remote;
-  return `<tr data-name="${esc(i.name)}">
-    <td>${esc(i.name)}${versionCell(i)}</td><td>${online}</td><td class="num">${i.online ? i.local_slots : ""}</td>
-    <td class="num" title="running on helpers + waiting">${demand}</td>
-    <td class="num">${i.online ? limit : ""}</td>
-    <td><input type="text" class="pool" value="${esc(i.settings.pool ?? "")}" placeholder="${esc(i.own_pool || i.pool)}"${disabled()}>
-        <button class="set-pool"${disabled()}>Set</button></td>
-    <td><input type="number" min="1" max="1000" class="priority" value="${i.settings.priority ?? ""}" placeholder="${i.own_priority}"${disabled()}>
-        <button class="set-priority"${disabled()}>Set</button></td>
-    <td class="num">${tally ? tally.jobs : i.jobs}</td><td class="num">${tally ? tally.builds : 0}</td>
-    <td class="num">${tally ? fmtDur(tally.saved_ms) : ""}</td>
-    ${commentCell(i.settings)}</tr>`;
+const online = (m) => Boolean(m.helper?.online) || m.initiators.some((i) => i.online);
+const isHelper = (m) => Boolean(m.helper?.settings.enabled);
+const isInitiator = (m) => m.initiators.some((i) => i.settings.enabled);
+const commentOf = (m) => m.helper?.settings.comment ?? m.initiators.find((i) => i.settings.comment)?.settings.comment ?? "";
+const agentOf = (m) => m.helper?.version ? m.helper : m.initiators.find((i) => i.version);
+const sum = (list, value) => list.reduce((total, x) => total + value(x), 0);
+const percent = (x) => `${Math.round(x * 100)} %`;
+const gib = (mb) => `${(mb / 1024).toFixed(1)} GiB`;
+const poolsOf = (m) => [...new Set([m.helper, ...m.initiators].filter(Boolean).map((x) => x.pool))].join(", ");
+
+function machineStatus(m) {
+  if (m.helper && (m.helper.online || !online(m))) return statusPill(m.helper);
+  return online(m) ? '<span class="pill ok">online</span>' : '<span class="pill off">offline</span>';
 }
 
-function renderInitiators(list) {
-  if (editing) return;
-  const t = $("initiators");
-  if (!list.length) {
-    t.innerHTML = '<tr><td class="empty" colspan="11">No initiators yet. Start <code>corefarmd --coordinator HOST:7690</code>.</td></tr>';
-    return;
+function statusText(m) {
+  if (m.helper?.online) return m.helper.status;
+  return online(m) ? "online" : "offline";
+}
+
+const warningPill = (m) => m.helper?.online && m.helper.unreachable
+  ? '<span class="pill bad" title="Other machines can\'t connect to it">⚠ not reachable</span>' : "";
+
+function rolePills(m) {
+  const pill = (name, on) => `<span class="pill ${on ? "ok" : "off"}">${name}${on ? "" : " off"}</span>`;
+  return [m.helper && pill("helper", isHelper(m)), m.initiators.length && pill("initiator", isInitiator(m))]
+    .filter(Boolean).join(" ");
+}
+
+function meter(label, share, text) {
+  const width = Math.min(100, Math.round(share * 100));
+  return `<span class="meter"><span>${label}</span><span class="bar"><i class="${share > 0.9 ? "high" : ""}"
+    style="width:${width}%"></i></span><span>${text}</span></span>`;
+}
+
+function machineCard(m) {
+  const h = m.helper, parts = [];
+  parts.push(`<span class="head"><b>${esc(m.name)}</b>${machineStatus(m)}</span>`,
+    `<span>${rolePills(m)} ${warningPill(m)}</span>`);
+  if (commentOf(m)) parts.push(`<span class="note">${esc(commentOf(m))}</span>`);
+  if (h?.online) {
+    const memory = h.free_mem_mb == null ? "" : `<span class="meter"><span>Free memory</span><span></span><span>${gib(h.free_mem_mb)}</span></span>`;
+    const jobs = `${h.running} / ${h.slots}`;
+    parts.push(`<span>${meter("Farm jobs", h.slots ? h.running / h.slots : 0, jobs)}
+      ${meter("Other load", h.load, percent(h.load))}${memory}</span>`);
   }
-  const tallies = new Map((stats?.initiators ?? []).map((x) => [x.name, x]));
-  t.innerHTML = list.map((i) => initiatorRow(i, tallies.get(i.name))).join("");
+  const active = m.initiators.filter((i) => i.online);
+  if (active.length) {
+    parts.push(`<span><span class="meter"><span>Own jobs</span><span></span><span>${sum(active, (i) => i.demand.remote)} on helpers,
+      ${sum(active, (i) => i.demand.waiting)} waiting</span></span></span>`);
+  }
+  parts.push(`<span class="foot">${[esc(h?.platform ?? ""), versionText(agentOf(m))].filter(Boolean).join(" · ")}</span>`);
+  return parts.join("");
+}
+
+// Columns of the list. `value` is for sorting and filtering, `html` for display.
+const COLUMNS = [
+  { name: "Machine", value: (m) => m.name, html: (m) => `<button class="link">${esc(m.name)}</button>` },
+  { name: "Roles", value: (m) => [isHelper(m) && "helper", isInitiator(m) && "initiator"].filter(Boolean).join(" "), html: rolePills },
+  { name: "Status", value: (m) => statusText(m) + (warningPill(m) && " not reachable"), html: (m) => `${machineStatus(m)} ${warningPill(m)}` },
+  { name: "Farm jobs", num: true, value: (m) => m.helper?.online ? m.helper.running : null },
+  { name: "Slots", num: true, value: (m) => m.helper?.online ? m.helper.slots : null },
+  { name: "Load, %", num: true, value: (m) => m.helper?.online ? Math.round(m.helper.load * 100) : null },
+  { name: "Free mem, GiB", num: true, value: (m) => m.helper?.free_mem_mb == null ? null : Number((m.helper.free_mem_mb / 1024).toFixed(1)) },
+  { name: "Own jobs", num: true, value: (m) => m.initiators.length ? sum(m.initiators, (i) => i.demand.remote + i.demand.waiting) : null },
+  { name: "Pool", value: poolsOf },
+  { name: "Platform", value: (m) => m.helper?.platform ?? "" },
+  { name: "Address", value: (m) => m.helper?.addr ?? "" },
+  { name: "Version", value: (m) => agentOf(m)?.version ?? "", html: (m) => versionText(agentOf(m)) },
+  { name: "Comment", value: commentOf },
+];
+const filters = COLUMNS.map(() => "");
+let sorting = { column: 0, down: false };
+
+/** Text: contains. Numbers also: >5, <5. */
+function matches(value, filter) {
+  const text = filter.trim().toLowerCase();
+  if (!text) return true;
+  const compare = /^([<>])\s*(\d+(?:\.\d+)?)$/.exec(text);
+  if (!compare) return String(value ?? "").toLowerCase().includes(text);
+  if (typeof value !== "number") return false;
+  return compare[1] === ">" ? value > Number(compare[2]) : value < Number(compare[2]);
+}
+
+function compareValues(a, b) {
+  if (a === b) return 0;
+  // Machines without a value come last.
+  if (a == null || a === "") return 1;
+  if (b == null || b === "") return -1;
+  const order = typeof a === "number" ? a - b : a.localeCompare(b, undefined, { numeric: true });
+  return sorting.down ? -order : order;
+}
+
+function listedMachines() {
+  const { value } = COLUMNS[sorting.column];
+  return machines.filter((m) => COLUMNS.every((c, i) => matches(c.value(m), filters[i])))
+    .sort((a, b) => compareValues(value(a), value(b)));
+}
+
+const machineRow = (m) => COLUMNS.map((c) =>
+  `<td${c.num ? ' class="num"' : ""}>${c.html ? c.html(m) : esc(c.value(m))}</td>`).join("");
+
+function renderHead() {
+  $("machine-head").innerHTML = COLUMNS.map((c, i) => `<th${c.num ? ' class="num"' : ""}><button data-sort="${i}"></button>
+    <input type="text" data-filter="${i}" aria-label="Filter ${c.name}" placeholder="${c.num ? "&gt;0" : "filter"}"></th>`).join("");
+}
+
+function renderSorting() {
+  [...$("machine-head").children].forEach((th, i) => {
+    const active = i === sorting.column;
+    const arrow = sorting.down ? " ▼" : " ▲";
+    th.querySelector("button").textContent = COLUMNS[i].name + (active ? arrow : "");
+    if (active) th.setAttribute("aria-sort", sorting.down ? "descending" : "ascending");
+    else th.removeAttribute("aria-sort");
+  });
+}
+
+/** Updates the children of `box` in place, so clicks and the focus survive. */
+function renderKeyed(box, list, create, html) {
+  const old = new Map([...box.children].map((e) => [e.dataset.name, e]));
+  list.forEach((m, i) => {
+    const e = old.get(m.name) ?? create();
+    old.delete(m.name);
+    e.dataset.name = m.name;
+    const content = html(m);
+    if (e.shown !== content) {
+      const focused = e.contains(document.activeElement) && e !== document.activeElement;
+      e.innerHTML = e.shown = content;
+      if (focused) e.querySelector("button")?.focus();
+    }
+    if (box.children[i] !== e) box.insertBefore(e, box.children[i] ?? null);
+  });
+  for (const e of old.values()) e.remove();
+}
+
+let view = localStorage.getItem("machines-view") === "list" ? "list" : "cards";
+
+function renderMachines() {
+  const list = view === "list" ? listedMachines() : machines;
+  $("machine-cards").hidden = view === "list" || !machines.length;
+  $("machine-table").hidden = view !== "list" || !machines.length;
+  for (const b of document.querySelectorAll("[data-view]")) b.setAttribute("aria-pressed", String(b.dataset.view === view));
+  if (view === "list") {
+    renderSorting();
+    renderKeyed($("machine-rows"), list, () => document.createElement("tr"), machineRow);
+  } else {
+    renderKeyed($("machine-cards"), list, () => {
+      const card = document.createElement("button");
+      card.className = "card";
+      return card;
+    }, machineCard);
+  }
+  $("machine-count").textContent = list.length === machines.length
+    ? `${machines.length}, click one to see and change it` : `${list.length} of ${machines.length}`;
+  $("machine-empty").hidden = list.length > 0;
+  $("machine-empty").textContent = machines.length ? "No machine matches the filters." : "No machines yet. Click “Add a machine”.";
+}
+
+// --- charts of a machine ------------------------------------------------------
+
+const PLOT = { width: 320, height: 110, left: 34, bottom: 92, top: 8 };
+/** A longer pause is a gap in the line: the machine was offline. */
+const GAP = 30;
+
+function niceTop(max) {
+  const base = 10 ** Math.floor(Math.log10(Math.max(max, 1)));
+  return [1, 2, 5, 10].map((f) => f * base).find((v) => v >= max);
+}
+
+/** Lines of neighbouring points, split at gaps. */
+function segments(points) {
+  const out = [];
+  points.forEach((p, i) => {
+    if (i === 0 || p.t - points[i - 1].t > GAP) out.push([]);
+    out.at(-1).push(p);
+  });
+  return out;
+}
+
+/** `spec`: {title, value(sample), format(value), limit?, min?}. */
+function plot(spec, samples) {
+  const figure = document.createElement("figure");
+  figure.className = "plot";
+  const points = samples.map((s) => ({ t: s.t, v: spec.value(s) })).filter((p) => p.v != null);
+  const last = points.at(-1);
+  figure.innerHTML = `<figcaption>${esc(spec.title)}</figcaption><div class="now">${last ? spec.format(last.v) : "–"}</div><div class="tip"></div>`;
+  if (points.length < 2) {
+    figure.insertAdjacentHTML("beforeend", '<p class="muted">The chart starts in a few seconds.</p>');
+    return figure;
+  }
+  const { width, height, left, bottom, top } = PLOT;
+  const max = niceTop(Math.max(spec.min ?? 1, spec.limit ?? 0, ...points.map((p) => p.v)));
+  const t0 = points[0].t, span = Math.max(1, last.t - t0);
+  const x = (t) => left + ((t - t0) / span) * (width - left - 8);
+  const y = (v) => bottom - (v / max) * (bottom - top);
+  const lines = segments(points).map((part) => {
+    const path = part.map((p) => `${x(p.t).toFixed(1)},${y(p.v).toFixed(1)}`).join(" ");
+    return `<polygon class="area" points="${x(part[0].t)},${bottom} ${path} ${x(part.at(-1).t)},${bottom}"/><polyline class="line" points="${path}"/>`;
+  }).join("");
+  const limit = spec.limit
+    ? `<line class="limit" x1="${left}" x2="${width}" y1="${y(spec.limit)}" y2="${y(spec.limit)}"/>` : "";
+  figure.insertAdjacentHTML("beforeend", `<svg viewBox="0 0 ${width} ${height}" role="img" aria-label="${esc(spec.title)}, last hour">
+    <line class="grid" x1="${left}" x2="${width}" y1="${top}" y2="${top}"/><line class="grid" x1="${left}" x2="${width}" y1="${bottom}" y2="${bottom}"/>
+    <text x="0" y="${top + 4}">${spec.format(max, true)}</text><text x="0" y="${bottom + 3}">0</text>
+    <text x="${left}" y="${height - 3}">${fmtTime(t0)}</text><text x="${width}" y="${height - 3}" text-anchor="end">${fmtTime(last.t)}</text>
+    ${limit}${lines}<line class="cross" y1="${top}" y2="${bottom}" visibility="hidden"/>
+    <circle class="dot" r="4" cx="${x(last.t)}" cy="${y(last.v)}"/></svg>`);
+  const svg = figure.querySelector("svg"), dot = svg.querySelector(".dot"), cross = svg.querySelector(".cross");
+  const show = (p, hover) => {
+    dot.setAttribute("cx", x(p.t));
+    dot.setAttribute("cy", y(p.v));
+    cross.setAttribute("x1", x(p.t));
+    cross.setAttribute("x2", x(p.t));
+    cross.setAttribute("visibility", hover ? "visible" : "hidden");
+    figure.querySelector(".tip").innerHTML = hover ? `<b>${spec.format(p.v)}</b> at ${fmtTime(p.t)}` : "";
+  };
+  svg.addEventListener("pointermove", (e) => {
+    const box = svg.getBoundingClientRect();
+    const t = t0 + (((e.clientX - box.left) * (width / box.width) - left) / (width - left - 8)) * span;
+    show(points.reduce((best, p) => Math.abs(p.t - t) < Math.abs(best.t - t) ? p : best), true);
+  });
+  svg.addEventListener("pointerleave", () => show(last, false));
+  return figure;
+}
+
+function chartSpecs(m, samples) {
+  const specs = [];
+  if (m.helper) {
+    const slots = samples.helper.at(-1)?.slots;
+    const dashed = slots ? ` (dashed: ${slots} slots)` : "";
+    specs.push(
+      { title: `Farm jobs${dashed}`, name: "Farm jobs", from: "helper", value: (s) => s.running, format: String, limit: slots },
+      { title: "CPU load of other programs", from: "helper", value: (s) => s.load, format: percent, min: 1 });
+    if (samples.helper.some((s) => s.free_mem_mb != null)) {
+      specs.push({ title: "Free memory", from: "helper", value: (s) => s.free_mem_mb == null ? null : s.free_mem_mb / 1024,
+        format: (v, axis) => axis ? String(v) : `${v.toFixed(1)} GiB` });
+    }
+  }
+  for (const i of m.initiators) {
+    const whose = m.initiators.length > 1 ? ` of ${i.name}` : "";
+    specs.push({ title: `Own jobs on helpers${whose}`, from: i.name, value: (s) => s.running, format: String },
+      { title: `Own jobs that wait${whose}`, from: i.name, value: (s) => s.waiting, format: String });
+  }
+  return specs;
+}
+
+const pathOf = (kind, name) => `/api/${kind}s/${encodeURIComponent(name)}`;
+
+async function refreshCharts() {
+  const m = shownMachine(), box = $("machine-charts");
+  if (!m || box.matches(":hover")) return;
+  const samples = { helper: [] };
+  try {
+    if (m.helper) samples.helper = await getJson(`${pathOf("helper", m.helper.name)}/history`);
+    for (const i of m.initiators) samples[i.name] = await getJson(`${pathOf("initiator", i.name)}/history`);
+  } catch (e) { console.warn(e); return; }
+  if (openMachine !== m.name) return; // another one was opened meanwhile
+  const specs = chartSpecs(m, samples);
+  box.replaceChildren(...specs.map((s) => plot(s, samples[s.from])));
+  // One row per minute, newest first.
+  const rows = new Map();
+  specs.forEach((spec, column) => {
+    for (const s of samples[spec.from]) {
+      const minute = Math.floor(s.t / 60);
+      if (!rows.has(minute)) rows.set(minute, specs.map(() => ""));
+      const v = spec.value(s);
+      rows.get(minute)[column] = v == null ? "" : spec.format(v);
+    }
+  });
+  const titles = specs.map((s) => `<th class="num">${esc(s.name ?? s.title)}</th>`);
+  $("machine-values-head").innerHTML = `<th>Time</th>${titles.join("")}`;
+  $("machine-values").innerHTML = [...rows].sort((a, b) => b[0] - a[0]).map(([minute, values]) => {
+    const cells = values.map((v) => `<td class="num">${v}</td>`);
+    return `<tr><td>${fmtTime(minute * 60)}</td>${cells.join("")}</tr>`;
+  }).join("");
+}
+
+// --- dialog of a machine --------------------------------------------------------
+
+const shownMachine = () => $("machine-dialog").open ? machines.find((m) => m.name === openMachine) : null;
+
+function machineFacts(m) {
+  const h = m.helper, facts = [];
+  if (h) {
+    facts.push(["Address", h.addr], ["Platform", h.platform + (h.sandbox ? ", sandbox" : "")], ["Jobs done for others", h.jobs_done]);
+  }
+  for (const i of m.initiators) {
+    const tally = stats?.initiators.find((x) => x.name === i.name);
+    const limit = i.max_remote ?? "none";
+    facts.push(["Initiator", `${i.name} (${i.online ? "online" : "offline"})`], ["Local slots", i.online ? i.local_slots : "–"],
+      ["Limit on helpers now", i.online ? limit : "–"], ["Own jobs", tally?.jobs ?? i.jobs], ["Builds", tally?.builds ?? 0],
+      ["Time saved", tally ? fmtDur(tally.saved_ms) : "–"]);
+  }
+  const html = facts.map(([k, v]) => `<div><dt>${k}</dt><dd>${esc(v)}</dd></div>`);
+  if (agentOf(m)) html.push(`<div><dt>Version</dt><dd>${versionText(agentOf(m))}</dd></div>`);
+  return html.join("");
+}
+
+/** The parts that change by themselves; the form keeps what the user types. */
+function renderMachineDialog() {
+  const m = shownMachine();
+  if (!m) return;
+  const fix = m.helper?.online && m.helper.unreachable
+    ? `<p class="err">⚠ Other machines can't connect to its helper. <button class="fix">How to fix it</button></p>` : "";
+  const status = `${machineStatus(m)} ${rolePills(m)}${fix}`;
+  if ($("machine-status").shown !== status) $("machine-status").innerHTML = $("machine-status").shown = status;
+  $("machine-facts").innerHTML = machineFacts(m);
+  const names = new Set(m.initiators.map((i) => i.name));
+  const builds = lastState.builds.filter((b) => names.has(b.initiator)).slice(0, 5);
+  const html = builds.map((b) => `<li><button class="link" data-build="${b.id}">Build ${b.id}</button> ${esc(b.label)}
+    <span class="muted">${fmtDateTime(b.started)}, ${fmtDur(b.wall_ms)}, ${b.remote} jobs on helpers</span></li>`).join("");
+  const list = html && `<h3>Last builds</h3><ul>${html}</ul>`;
+  if ($("machine-builds").shown !== list) $("machine-builds").innerHTML = $("machine-builds").shown = list;
+}
+
+/** An input for the setting `key` at `paths`. Only changed ones are saved. */
+function field(label, paths, key, value, options = {}) {
+  const { kind = "number", placeholder = "", min = 1, max = "" } = options;
+  const limits = kind === "text" ? 'maxlength="200"' : `min="${min}" max="${max}"`;
+  return `<label>${label}<input type="${kind === "text" ? "text" : "number"}" data-paths="${esc(JSON.stringify(paths))}" data-key="${key}"
+    data-kind="${kind}" value="${esc(value ?? "")}" placeholder="${esc(placeholder)}" ${limits}${canEdit ? "" : " disabled"}></label>`;
+}
+
+function roleBox(name, text, paths, on) {
+  return `<legend><label class="role"><input type="checkbox" data-role="${name}" data-key="enabled" data-kind="flag"
+    data-paths="${esc(JSON.stringify(paths))}"${on ? " checked" : ""}${canEdit ? "" : " disabled"}><b>${text}</b></label></legend>`;
+}
+
+const toPercent = (x) => x == null ? null : Math.round(x * 100);
+const ownDefault = (value) => `its own: ${value}`;
+const farmDefault = (value, unit) => value == null ? "farm: no limit" : `farm: ${value}${unit}`;
+
+function helperFields(h, farm) {
+  const path = [pathOf("helper", h.name)], s = h.settings;
+  return `<div class="fields">
+    ${field("Donated cores", path, "slots", s.slots, { min: 0, placeholder: ownDefault(h.own_slots || "?") })}
+    ${field("Max CPU load, in %", path, "max_load", toPercent(s.max_load), { kind: "percent", placeholder: farmDefault(toPercent(farm.max_load), " %") })}
+    ${field("Min free memory (MB)", path, "min_free_mem_mb", s.min_free_mem_mb, { placeholder: farmDefault(farm.min_free_mem_mb, " MB") })}
+    ${field("Pool", path, "pool", s.pool, { kind: "text", placeholder: ownDefault(h.own_pool || h.pool) })}</div>`;
+}
+
+function initiatorFields(i, farm) {
+  const path = [pathOf("initiator", i.name)], s = i.settings;
+  return `<p class="muted">${esc(i.name)}</p><div class="fields">
+    ${field("Max jobs on helpers", path, "max_remote", s.max_remote, { placeholder: farmDefault(farm.max_remote_per_initiator, "") })}
+    ${field("Priority (1 to 1000)", path, "priority", s.priority, { max: 1000, placeholder: ownDefault(i.own_priority) })}
+    ${field("Pool", path, "pool", s.pool, { kind: "text", placeholder: ownDefault(i.own_pool || i.pool) })}</div>`;
+}
+
+function renderMachineForm(m) {
+  const helper = m.helper ? [pathOf("helper", m.helper.name)] : [];
+  const initiators = m.initiators.map((i) => pathOf("initiator", i.name));
+  const farm = lastState.settings;
+  $("machine-form").innerHTML = `<div class="fields">${field("Comment", [...helper, ...initiators], "comment", commentOf(m), { kind: "text" })}</div>
+    <fieldset>${roleBox("helper", "Helper: runs jobs for other machines", helper, isHelper(m))}
+      ${m.helper ? helperFields(m.helper, farm) : '<p class="muted">Not set up on this machine.</p>'}</fieldset>
+    <fieldset>${roleBox("initiator", "Initiator: its own builds use the farm", initiators, isInitiator(m))}
+      ${m.initiators.map((i) => initiatorFields(i, farm)).join("") || '<p class="muted">Not set up on this machine.</p>'}</fieldset>
+    <p><button class="primary" type="submit"${canEdit ? "" : " disabled"}>Save</button> <output id="machine-msg"></output>
+      <span class="muted">An empty field means: the value that is shown in gray.</span></p>`;
+}
+
+function showMachine(name) {
+  openMachine = name;
+  const m = machines.find((x) => x.name === name);
+  if (!m) return;
+  $("machine-title").textContent = name;
+  $("machine-charts").replaceChildren();
+  $("machine-values").innerHTML = "";
+  renderMachineForm(m);
+  $("machine-dialog").showModal();
+  renderMachineDialog();
+  refreshCharts();
+}
+
+/** The value of an input for the API. */
+function fieldValue(input) {
+  if (input.dataset.kind === "flag") return input.checked;
+  const text = valueOrNull(input.value);
+  if (text === null || input.dataset.kind === "text") return text;
+  return input.dataset.kind === "percent" ? Number(text) / 100 : Number(text);
+}
+
+async function saveMachine() {
+  const changes = new Map(); // path -> body
+  for (const input of $("machine-form").querySelectorAll("[data-key]")) {
+    const same = input.dataset.kind === "flag" ? input.checked === input.defaultChecked : input.value === input.defaultValue;
+    if (same) continue;
+    for (const path of JSON.parse(input.dataset.paths)) {
+      changes.set(path, { ...changes.get(path), [input.dataset.key]: fieldValue(input) });
+    }
+  }
+  const show = (text, cls) => { $("machine-msg").textContent = text; $("machine-msg").className = cls; };
+  try {
+    for (const [path, body] of changes) await post(path, body);
+    await refresh();
+    const m = shownMachine();
+    if (m) renderMachineForm(m);
+    show(changes.size ? "Saved." : "Nothing was changed.", "ok-text");
+    refreshStats();
+  } catch (err) { show(err.message, "err"); }
+}
+
+/** The tab with the commands for the system of a machine. */
+function systemOf(m) {
+  const target = agentOf(m)?.target ?? "", platform = m.helper?.platform ?? "";
+  if (target.includes("windows") || platform.startsWith("windows")) return 2;
+  return target.startsWith("aarch64") || platform.endsWith("aarch64") ? 1 : 0;
 }
 
 function buildLabel(b) {
@@ -420,12 +845,11 @@ function buildLabel(b) {
 }
 
 function buildRow(b) {
-  const sel = b.id === selectedBuild ? ' class="selected"' : "";
   const wall = b.wall_ms >= 1000 ? fmtDur(b.wall_ms) : "&lt; 1 s";
   const fallback = b.fallback ? `<span class="pill warn">${b.fallback}</span>` : 0;
   const failed = b.failed ? `<span class="pill bad">${b.failed}</span>` : 0;
-  return `<tr data-id="${b.id}"${sel}>
-      <td class="muted">${b.id}</td><td>${buildLabel(b)}</td><td>${esc(b.initiator)}</td><td>${fmtTime(b.started)}</td>
+  return `<tr data-id="${b.id}">
+      <td><button class="link">${b.id}</button></td><td>${buildLabel(b)}</td><td>${esc(b.initiator)}</td><td>${fmtTime(b.started)}</td>
       <td class="num">${wall}</td>
       <td class="num">${b.remote}</td><td class="num">${b.local}</td><td class="num">${b.cached}</td>
       <td class="num">${fallback}</td><td class="num">${failed}</td>
@@ -455,7 +879,7 @@ function renderJobs(jobs) {
 }
 
 function renderSettings(s) {
-  const f = $("settings");
+  const f = $("farm-form");
   for (const el of f.elements) el.disabled = !canEdit;
   if (f.contains(document.activeElement)) return;
   for (const k of ["max_remote_per_initiator", "min_free_mem_mb"]) f.elements[k].value = s[k] ?? "";
@@ -539,9 +963,10 @@ function selectSystem(index) {
   document.querySelectorAll(".add-shell").forEach((e) => { e.textContent = s.shell; });
   const helper = g.code ?? `${g.address} ${s.noTls}`;
   $("add-helper").textContent = web ? s.install(web, "helper ", helper) : s.manual(file, helper);
-  const initiator = g.code ? "CODE" : g.address;
+  const code = g.initiator ? g.code : "CODE"; // else the web UI only has codes for helpers
+  const initiator = g.code ? code : g.address;
   const init = `${s.corefarm} init ${g.code ? "--join" : "--coordinator"} ${initiator}`;
-  const both = g.code ? "CODE" : helper;
+  const both = g.code ? code : helper;
   $("add-both").textContent = web ? s.install(web, "", both) : `${s.manual(file, both)}${s.and}${init}`;
   $("add-initiator").textContent = web ? s.install(web, "initiator ", initiator) : init;
 }
@@ -555,7 +980,8 @@ function renderAddStatus() {
     : "Waiting for the new machine…";
 }
 
-async function openAddDialog() {
+/** `role`: only this one, for the existing machine `name`. */
+async function openAddDialog(role = "", name = "", system = 0) {
   addKnown = new Set((lastState?.helpers ?? []).filter((h) => h.online).map((h) => h.name));
   addGuide = null;
   $("add-body").hidden = $("add-error").hidden = true;
@@ -568,19 +994,31 @@ async function openAddDialog() {
     return;
   }
   const g = addGuide;
-  $("add-code-label").textContent = g.code ? "Join code for helpers" : "Address of the coordinator";
+  const label = g.initiator ? "Join code" : "Join code for helpers";
+  $("add-code-label").textContent = g.code ? `${label}:` : "Address of the coordinator:";
   $("add-code").textContent = g.code ?? g.address;
-  const orPassword = hasLogin ? ` Or give the setup ${g.address} and the password of the user admin.` : "";
+  const uses = g.initiator ? "for one machine. Open this dialog again for the next one" : "on any number of machines";
+  const orPassword = hasLogin ? ` For only a helper you can also give the setup ${g.address} and the password of the user admin.` : "";
   $("add-code-note").textContent = g.code
-    ? `Works for ${g.hours} hours, on any number of machines. Keep it secret, like a password.${orPassword}`
+    ? `Works for ${g.hours} hours, ${uses}. Keep it secret, like a password.${orPassword}`
     : "This coordinator runs without TLS, so machines need no code.";
   const program = g.windows ? `& "${g.corefarm}"` : `sudo ${g.corefarm}`;
   $("add-admin-shell").textContent = g.windows ? ", in PowerShell as administrator" : "";
   $("add-invite").textContent = `${program} certs invite --name NAME`;
-  $("add-admin").hidden = !g.code;
-  $("add-step").textContent = g.code ? "2. Put the code in and r" : "R";
-  $("add-replace").textContent = g.code ? ", with a code from step 1" : "";
-  selectSystem(0);
+  const byAdmin = g.code && !g.initiator;
+  $("add-admin").hidden = !byAdmin;
+  $("add-step").textContent = byAdmin ? "2. Put that code in and r" : "R";
+  $("add-replace").textContent = byAdmin ? ", with a code from step 1" : "";
+  $("add-title").textContent = role ? `${name} as ${role}` : "Add a machine";
+  $("add-why").textContent = role
+    ? `This role is not set up on ${name} yet. A command on that machine does it.`
+    : "The machine runs build jobs for others (helper) and sends its own builds to the farm (initiator).";
+  $("add-both-part").hidden = Boolean(role);
+  for (const r of ["helper", "initiator"]) {
+    $(`add-only-${r}`).hidden = Boolean(role) && r !== role;
+    $(`add-only-${r}`).open = r === role;
+  }
+  selectSystem(system);
   renderAddStatus();
   $("add-body").hidden = false;
 }
@@ -665,13 +1103,15 @@ function render(st) {
   renderAddStatus();
   renderFixStatus();
   renderTiles(st);
-  renderHelpers(st.helpers);
-  renderInitiators(st.initiators);
+  machines = groupMachines(st);
+  renderMachines();
+  renderMachineDialog();
   renderSettings(st.settings);
   renderBuilds(st.builds);
   renderJobs(st.jobs);
   $("meta").textContent = `version ${st.version}${offeredText(st.update)} · updated ${new Date().toLocaleTimeString()}`;
   $("meta").classList.remove("err");
+  $("upgrade-version").textContent = `This coordinator runs version ${st.version}.`;
 }
 
 // --- timeline -------------------------------------------------------------
@@ -715,7 +1155,7 @@ function axis(t0, span, x, height) {
 function renderTimeline(detail) {
   const { build, jobs } = detail;
   const live = build.ended_ms > Date.now() - 30000 ? " · live" : "";
-  $("tl-title").textContent = `build ${build.id}${build.label ? " (" + build.label + ")" : ""} of ${build.initiator} · ${jobs.length} jobs · wall ${fmtDur(build.wall_ms)}${live}`;
+  $("tl-title").textContent = `Build ${build.id}${build.label ? " (" + build.label + ")" : ""} of ${build.initiator} · ${jobs.length} jobs · wall ${fmtDur(build.wall_ms)}${live}`;
   if (!jobs.length) { $("timeline").innerHTML = '<p class="empty">The jobs of this build are no longer in the history.</p>'; return; }
   const keys = new Map();
   for (const j of jobs) { const l = laneOf(j); keys.set(l.join("\u0000"), l); }
@@ -740,8 +1180,16 @@ function renderTimeline(detail) {
   $("timeline").innerHTML = `<svg viewBox="0 0 ${TL_WIDTH} ${height + TL_AXIS}" role="img" aria-label="build timeline">${svg}</svg>`;
 }
 
+function openBuild(id) {
+  selectedBuild = id;
+  $("tl-title").textContent = `Build ${id}`;
+  $("timeline").innerHTML = "";
+  $("build-dialog").showModal();
+  refreshTimeline(true);
+}
+
 async function refreshTimeline(force) {
-  if (selectedBuild == null) return;
+  if (!$("build-dialog").open) return;
   const b = lastState?.builds.find((x) => x.id === selectedBuild);
   const live = b && b.ended_ms > Date.now() - 30000;
   if (!force && !live) return;
@@ -797,15 +1245,14 @@ async function refreshStats() {
     renderUtilization(s.utilization);
     renderReasons(s.fallback_reasons);
     renderAudit(audit);
-    if (lastState) { renderTiles(lastState); renderInitiators(lastState.initiators); }
+    if (lastState) { renderTiles(lastState); renderMachines(); }
   } catch (e) { console.warn(e); }
 }
 
 async function refresh() {
   try {
     render(await getJson("/api/state"));
-    if (selectedBuild == null && lastState.builds.length) { selectedBuild = lastState.builds[0].id; refreshTimeline(true); }
-    else refreshTimeline(false);
+    refreshTimeline(false);
   } catch (e) {
     $("meta").textContent = "coordinator unreachable: " + e.message;
     $("meta").classList.add("err");
@@ -814,80 +1261,75 @@ async function refresh() {
 
 // --- events ---------------------------------------------------------------
 
-function trackEditing(table) {
-  table.addEventListener("focusin", (e) => { if (e.target.matches("input[type=number], input[type=text]")) editing = true; });
-  table.addEventListener("focusout", () => { setTimeout(() => {
-    const a = document.activeElement;
-    editing = [$("helpers"), $("initiators")].some((t) => t.contains(a)) && a.matches("input[type=number], input[type=text]");
-  }, 0); });
-  table.addEventListener("keydown", (e) => {
-    if (e.key === "Enter" && e.target.matches("input")) e.target.parentElement.querySelector("button")?.click();
+for (const id of ["machine-cards", "machine-rows"]) {
+  $(id).addEventListener("click", (e) => {
+    // In the list, only the name opens the dialog, so other text can be selected.
+    const target = e.target.closest(id === "machine-rows" ? "button.link" : ".card");
+    if (target) showMachine(target.closest("[data-name]").dataset.name);
   });
 }
-trackEditing($("helpers"));
-trackEditing($("initiators"));
-
-async function apply(path, body) {
-  try { await post(path, body); editing = false; document.activeElement.blur(); refresh(); refreshStats(); }
-  catch (err) { alert(err.message); }
+for (const b of document.querySelectorAll("[data-view]")) {
+  b.addEventListener("click", () => {
+    view = b.dataset.view;
+    localStorage.setItem("machines-view", view);
+    renderMachines();
+  });
 }
-
-$("helpers").addEventListener("click", (e) => {
-  const row = e.target.closest("tr[data-name]");
-  if (!row) return;
-  const path = "/api/helpers/" + encodeURIComponent(row.dataset.name);
-  if (e.target.matches("button.set-slots")) {
-    const v = valueOrNull(row.querySelector("input.slots").value);
-    apply(path, { slots: v === null ? null : Number(v) });
-  } else if (e.target.matches("button.set-pool")) {
-    apply(path, { pool: valueOrNull(row.querySelector("input.pool").value) });
-  } else if (e.target.matches("button.set-comment")) {
-    apply(path, { comment: valueOrNull(row.querySelector("input.comment").value) });
-  } else if (e.target.matches("button.fix")) {
-    openFixDialog(lastState.helpers.find((h) => h.name === row.dataset.name));
-  }
+renderHead();
+$("machine-head").addEventListener("click", (e) => {
+  if (!e.target.dataset.sort) return;
+  const column = Number(e.target.dataset.sort);
+  sorting = { column, down: column === sorting.column && !sorting.down };
+  renderMachines();
 });
-$("helpers").addEventListener("change", (e) => {
-  if (!e.target.matches("input.enabled")) return;
-  apply("/api/helpers/" + encodeURIComponent(e.target.closest("tr[data-name]").dataset.name), { enabled: e.target.checked });
+$("machine-head").addEventListener("input", (e) => {
+  filters[Number(e.target.dataset.filter)] = e.target.value;
+  renderMachines();
 });
-$("initiators").addEventListener("click", (e) => {
-  const row = e.target.closest("tr[data-name]");
-  if (!row) return;
-  const path = "/api/initiators/" + encodeURIComponent(row.dataset.name);
-  if (e.target.matches("button.set-pool")) {
-    apply(path, { pool: valueOrNull(row.querySelector("input.pool").value) });
-  } else if (e.target.matches("button.set-priority")) {
-    const v = valueOrNull(row.querySelector("input.priority").value);
-    apply(path, { priority: v === null ? null : Number(v) });
-  } else if (e.target.matches("button.set-comment")) {
-    apply(path, { comment: valueOrNull(row.querySelector("input.comment").value) });
-  }
+$("machine-form").addEventListener("submit", (e) => { e.preventDefault(); saveMachine(); });
+$("machine-form").addEventListener("change", (e) => {
+  const { role, paths } = e.target.dataset;
+  if (!role || JSON.parse(paths).length) return;
+  // The coordinator can't start a program on another machine.
+  e.target.checked = false;
+  const m = shownMachine();
+  openAddDialog(role, m.name, systemOf(m));
+});
+$("machine-dialog").addEventListener("click", (e) => {
+  if (e.target.matches("button.fix")) openFixDialog(shownMachine().helper);
+  if (e.target.dataset.build) openBuild(Number(e.target.dataset.build));
 });
 $("builds").addEventListener("click", (e) => {
   const row = e.target.closest("tr[data-id]");
-  if (!row) return;
-  selectedBuild = Number(row.dataset.id);
-  for (const r of $("builds").querySelectorAll("tr")) r.classList.toggle("selected", r === row);
-  refreshTimeline(true);
+  if (row) openBuild(Number(row.dataset.id));
 });
-$("settings").addEventListener("submit", async (e) => {
+$("farm-form").addEventListener("submit", async (e) => {
   e.preventDefault();
   const f = e.target, num = (k) => f.elements[k].value.trim() === "" ? null : Number(f.elements[k].value);
   try {
     await post("/api/settings", {
       max_remote_per_initiator: num("max_remote_per_initiator"), max_load: num("max_load") && num("max_load") / 100, min_free_mem_mb: num("min_free_mem_mb"),
     });
-    $("settings-msg").textContent = "saved";
-    setTimeout(() => ($("settings-msg").textContent = ""), 2000);
+    $("farm-msg").textContent = "Saved.";
+    setTimeout(() => ($("farm-msg").textContent = ""), 2000);
     document.activeElement.blur();
     refresh();
     refreshStats();
-  } catch (err) { $("settings-msg").textContent = err.message; }
+  } catch (err) { $("farm-msg").textContent = err.message; }
 });
-/** Tabs, close button and copy buttons of the dialog `id`. */
-function setUpDialog(id, entries, select) {
-  const dialog = $(`${id}-dialog`), list = $(`${id}-tabs`);
+/** Close button, backdrop and copy buttons of the dialog `id`. */
+function setUpDialog(id) {
+  const dialog = $(`${id}-dialog`);
+  $(`${id}-close`).addEventListener("click", () => dialog.close());
+  dialog.addEventListener("click", (e) => {
+    if (e.target === dialog) dialog.close(); // the backdrop
+    if (e.target.matches("[data-copy]")) copyText(e.target);
+  });
+}
+/** The same for a dialog with tabs. */
+function setUpTabs(id, entries, select) {
+  setUpDialog(id);
+  const list = $(`${id}-tabs`);
   list.innerHTML = entries.map((s, i) =>
     `<button role="tab" id="${id}-tab-${i}" aria-controls="${id}-panel">${esc(s.name)}</button>`).join("");
   list.addEventListener("click", (e) => {
@@ -902,21 +1344,12 @@ function setUpDialog(id, entries, select) {
     select(index);
     tabs[index].focus();
   });
-  $(`${id}-close`).addEventListener("click", () => dialog.close());
-  dialog.addEventListener("click", (e) => {
-    if (e.target === dialog) dialog.close(); // the backdrop
-    if (e.target.matches("[data-copy]")) copyText(e.target);
-  });
 }
-setUpDialog("add", SYSTEMS, selectSystem);
-setUpDialog("fix", FIXES, selectFix);
-$("add").addEventListener("click", openAddDialog);
-$("password").addEventListener("click", () => {
-  $("password-form").reset();
-  $("password-msg").textContent = "";
-  $("password-dialog").showModal();
-});
-$("password-close").addEventListener("click", () => $("password-dialog").close());
+setUpTabs("add", SYSTEMS, selectSystem);
+setUpTabs("fix", FIXES, selectFix);
+setUpDialog("machine");
+setUpDialog("build");
+$("add").addEventListener("click", () => openAddDialog());
 $("password-form").addEventListener("submit", async (e) => {
   e.preventDefault();
   const f = e.target.elements, msg = $("password-msg");
@@ -928,25 +1361,65 @@ $("password-form").addEventListener("submit", async (e) => {
     show("Password changed.", true);
   } catch (err) { show(err.message, false); }
 });
+/** Waits until the coordinator runs again after an upgrade, then loads its page. */
+async function reloadWhenBack() {
+  const wait = (ms) => new Promise((done) => { setTimeout(done, ms); });
+  await wait(3000);
+  while (!(await fetch("/login", { cache: "no-store" }).catch(() => null))?.ok) await wait(1000);
+  location.reload();
+}
+$("upgrade-form").addEventListener("submit", async (e) => {
+  e.preventDefault();
+  const f = e.target.elements, msg = $("upgrade-msg"), button = e.submitter;
+  const show = (text, cls) => { msg.textContent = text; msg.className = cls; };
+  const file = f.file.files[0], url = f.url.value.trim();
+  if (Boolean(file) === Boolean(url)) { show("Give either a link or a file.", "err"); return; }
+  button.disabled = true;
+  show(file ? "Sending the file…" : "Downloading…", "muted");
+  try {
+    const r = await (file ? post("/api/upgrade/file", file) : post("/api/upgrade", { url }));
+    if (r?.restart) {
+      show(`Starting version ${r.version}…`, "ok-text");
+      await reloadWhenBack();
+    } else if (r?.supported) {
+      show(`Version ${r.version} is running already.`, "ok-text");
+    } else if (r) {
+      show(`Helpers get version ${r.version}. On Windows, upgrade the coordinator with: corefarm upgrade FILE`, "ok-text");
+    }
+  } catch (err) { show(err.message, "err"); }
+  button.disabled = false;
+});
 $("logout").addEventListener("click", async () => {
   await fetch("/api/logout", { method: "POST", headers: { "X-Corefarm": "1" } });
   location.href = "/login";
 });
 
+let settingsTabs = ["Farm"];
+function selectSettings(index) {
+  markTab("settings", index);
+  for (const part of $("settings-panel").children) part.hidden = part.dataset.tab !== settingsTabs[index];
+}
 try {
   const me = await getJson("/api/me");
   canEdit = me.role === "admin";
-  if (me.login) {
-    $("who").textContent = `${me.user} (${me.role})`;
-    $("who").hidden = false;
-    $("logout").hidden = $("password").hidden = false;
-    hasLogin = true;
-  }
+  hasLogin = me.login;
+  $("who").textContent = `${me.user} (${me.role})`;
+  if (canEdit && me.upgrade) settingsTabs.push("Upgrade");
 } catch (e) { console.warn(e); }
+settingsTabs.push("Audit log");
+if (hasLogin) settingsTabs.push("Account");
+setUpTabs("settings", settingsTabs.map((name) => ({ name })), selectSettings);
+$("open-settings").addEventListener("click", () => {
+  for (const id of ["farm-msg", "upgrade-msg", "password-msg"]) $(id).textContent = "";
+  $("password-form").reset();
+  selectSettings(0);
+  $("settings-dialog").showModal();
+});
 await refresh();
 await refreshStats();
 setInterval(refresh, 2000);
 setInterval(refreshStats, 10000);
+setInterval(refreshCharts, 10000);
 </script>
 </body>
 </html>

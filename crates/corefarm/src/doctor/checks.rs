@@ -191,7 +191,7 @@ fn check_daemon(r: &mut Report, no_start: bool) -> Option<DaemonStatus> {
     };
     let c = r.add(DAEMON, Level::Ok, format!("running: pid {}, version {}, at {}", st.pid, st.version, st.endpoint));
     c.detail(format!("config: {}", st.config.as_deref().unwrap_or("none (defaults and command line)")));
-    let mine = env!("CARGO_PKG_VERSION");
+    let mine = corefarm_proto::VERSION;
     if st.version != mine {
         r.add(DAEMON, Level::Warn, format!("corefarmd is version {}, corefarm is {mine}", st.version))
             .fix("restart corefarmd so both are the same version");

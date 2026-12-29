@@ -233,6 +233,8 @@ pub struct CoordinatorConfig {
     pub update_dir: Option<PathBuf>,
     /// Offer this version even if newer ones are there (rollback).
     pub update_pin: Option<String>,
+    /// Whether admins may upgrade in the web UI (default: true).
+    pub web_upgrade: Option<bool>,
 }
 
 /// Accepts `"a"` as well as `["a", "b"]`.
