@@ -86,9 +86,9 @@ directory the CI system saves and restores (see the GitHub example).
 
 .. note::
 
-   The examples download corefarm from a GitHub release. There is :ref:`no release
-   yet <download>`, so ``v0.2.0`` is only an example. Until then, put the
-   ``corefarm`` and ``corefarmd`` programs into your CI image.
+   The examples download corefarm from a :ref:`GitHub release <download>`. The package
+   has the archives for all systems. The first ``tar`` takes out the one for Linux, the
+   second one unpacks it.
 
 GitHub Actions
 --------------
@@ -111,7 +111,7 @@ network.
      build:
        runs-on: [self-hosted, linux]
        env:
-         COREFARM_VERSION: v0.2.0
+         COREFARM_VERSION: v0.1.1
          COREFARM_SOCKET: ${{ runner.temp }}/corefarm.sock
          COREFARM_CONFIG: ${{ runner.temp }}/corefarm.toml
          COREFARM_CACHE: "1"
@@ -121,7 +121,9 @@ network.
          - name: Install corefarm
            run: |
              mkdir "$RUNNER_TEMP/bin"
-             curl -fsSL "https://github.com/thorsten-klein/corefarm/releases/download/$COREFARM_VERSION/corefarm-$COREFARM_VERSION-x86_64-unknown-linux-musl.tar.gz" \
+             name=corefarm-$COREFARM_VERSION
+             curl -fsSL "https://github.com/thorsten-klein/corefarm/releases/download/$COREFARM_VERSION/$name-all-systems.tar.gz" \
+               | tar xzO "$name-all-systems/packages/$name-x86_64-unknown-linux-musl.tar.gz" \
                | tar xz --strip-components=1 -C "$RUNNER_TEMP/bin"
              echo "$RUNNER_TEMP/bin" >> "$GITHUB_PATH"
 
@@ -190,12 +192,13 @@ as masked variables; make the read-write token (``CACHE_TOKEN_RW``) a
    build:
      image: debian:bookworm
      variables:
-       COREFARM_VERSION: v0.2.0
+       COREFARM_VERSION: v0.1.1
        COREFARM_SOCKET: /tmp/corefarm.sock
        COREFARM_CACHE: "1"
      before_script:
        - apt-get update -qq && apt-get install -y -qq curl make gcc
-       - curl -fsSL "https://github.com/thorsten-klein/corefarm/releases/download/$COREFARM_VERSION/corefarm-$COREFARM_VERSION-x86_64-unknown-linux-musl.tar.gz"
+       - curl -fsSL "https://github.com/thorsten-klein/corefarm/releases/download/$COREFARM_VERSION/corefarm-$COREFARM_VERSION-all-systems.tar.gz"
+           | tar xzO "corefarm-$COREFARM_VERSION-all-systems/packages/corefarm-$COREFARM_VERSION-x86_64-unknown-linux-musl.tar.gz"
            | tar xz --strip-components=1 -C /usr/local/bin
        - mkdir -m 700 /tmp/tls
        - cp "$COREFARM_CA" /tmp/tls/ca.pem
@@ -255,7 +258,8 @@ start of its line):
              sh '''
                set -e
                mkdir -p "$WORKSPACE_TMP/bin"; export PATH="$WORKSPACE_TMP/bin:$PATH"
-               command -v corefarm || curl -fsSL https://github.com/thorsten-klein/corefarm/releases/download/v0.2.0/corefarm-v0.2.0-x86_64-unknown-linux-musl.tar.gz \
+               command -v corefarm || curl -fsSL https://github.com/thorsten-klein/corefarm/releases/download/v0.1.1/corefarm-v0.1.1-all-systems.tar.gz \
+                 | tar xzO corefarm-v0.1.1-all-systems/packages/corefarm-v0.1.1-x86_64-unknown-linux-musl.tar.gz \
                  | tar xz --strip-components=1 -C "$WORKSPACE_TMP/bin"
                tls="$WORKSPACE_TMP/tls"; mkdir -p -m 700 "$tls"
                cp "$CA" "$tls/ca.pem"; cp "$CERT" "$tls/initiator.pem"; cp "$KEY" "$tls/initiator.key"

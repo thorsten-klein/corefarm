@@ -4,8 +4,7 @@ name: Build
 # All builds speak the same wire protocol (see crates/proto), so any initiator
 # works with any helper. The documentation is built as PDF and HTML. One archive
 # holds the packages for all systems and the HTML (packaging/bundle.sh). Publishing a
-# release on GitHub adds all of it to the release, with a SHA256SUMS file. A pushed tag
-# alone starts nothing.
+# release on GitHub adds this archive to the release. A pushed tag alone starts nothing.
 
 on:
   push:
@@ -250,26 +249,20 @@ jobs:
 
   release:
     name: release
-    needs: [build, bundle-setup, docs]
+    needs: [version, bundle-setup]
     if: startsWith(github.ref, 'refs/tags/v') || inputs.tag != ''
     runs-on: ubuntu-latest
     permissions:
       contents: write
+    env:
+      PACKAGE: corefarm-${{ needs.version.outputs.version }}-all-systems.tar.gz
     steps:
-      - uses: actions/checkout@v7
-        with:
-          ref: ${{ inputs.tag }}
-
       - uses: actions/download-artifact@v8
         with:
-          path: dist
-          merge-multiple: true
-
-      - name: Checksums
-        run: |
-          cd dist && sha256sum -- ./* > SHA256SUMS && cat SHA256SUMS
+          name: ${{ env.PACKAGE }}
 
       - uses: softprops/action-gh-release@4b16ca36ffa01f3b44351ceb81325d21f48602d5 # v3.1.1
         with:
           tag_name: ${{ inputs.tag || github.ref_name }}
-          files: dist/*
+          files: ${{ env.PACKAGE }}
+          fail_on_unmatched_files: true

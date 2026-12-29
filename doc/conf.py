@@ -56,7 +56,7 @@ copybutton_prompt_text = r"\$ "
 copybutton_prompt_is_regexp = True
 copybutton_only_copy_prompt_lines = False
 
-# PDF (``sphinx-build -M latexpdf``), attached to every release. XeLaTeX with
+# PDF (``sphinx-build -M latexpdf``), an artifact of each *Build* run. XeLaTeX with
 # DejaVu fonts, because the diagrams use box-drawing characters.
 latex_engine = "xelatex"
 latex_use_xindy = False

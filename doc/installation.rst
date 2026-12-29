@@ -53,41 +53,34 @@ somewhere else, use that path. In the text, the program is just called
 Download
 --------
 
-Releases are on the `releases page
+Download ``corefarm-<version>-all-systems.tar.gz`` from the `releases page
 <https://github.com/thorsten-klein/corefarm/releases>`_.
 
-.. note::
-
-   There is **no release yet**. Until then, take the newest build of the
-   ``develop`` branch: open the `Build workflow
-   <https://github.com/thorsten-klein/corefarm/actions/workflows/build.yml?query=branch%3Adevelop>`_,
-   click the newest green run and download
-   ``corefarm-<version>-all-systems.tar.gz`` under *Artifacts*. This needs a GitHub
-   login.
+For the newest build of the ``develop`` branch, open the `Build workflow
+<https://github.com/thorsten-klein/corefarm/actions/workflows/build.yml?query=branch%3Adevelop>`_,
+click the newest green run and download the same file under *Artifacts*. This needs a
+GitHub login.
 
 .. _prebuilt-binaries:
 
 Prebuilt binaries
 -----------------
 
-Every release contains:
+A release is one file, ``corefarm-<version>-all-systems.tar.gz``. It has the
+:ref:`setup script <setup-script>`, this documentation, and one archive for each system
+in ``packages/``:
 
 .. list-table::
    :header-rows: 1
 
    * - Platform
-     - Files
+     - Archive
    * - Linux x86_64 (static)
      - ``corefarm-<version>-x86_64-unknown-linux-musl.tar.gz``
    * - Linux aarch64 (static)
      - ``corefarm-<version>-aarch64-unknown-linux-musl.tar.gz``
    * - Windows x86_64
      - ``corefarm-<version>-x86_64-pc-windows-msvc.zip``
-   * - all
-     - ``SHA256SUMS`` (checksums of all files),
-       ``corefarm-<version>-docs.pdf`` (this documentation as PDF),
-       ``corefarm-<version>-all-systems.tar.gz`` (the archives for all systems, for the
-       :ref:`setup script <setup-script>`)
 
 Each archive contains all four binaries. The Linux binaries are
 static, so the same files work on every distribution, with glibc (tested from
@@ -240,13 +233,13 @@ options: ``./setup.sh --help`` or ``powershell Get-Help .\setup.ps1 -Detailed``.
 Without the setup script
 ^^^^^^^^^^^^^^^^^^^^^^^^
 
-A build container, for example, only needs the programs. Unpack the archive for
-its system and put them on the ``PATH``:
+A build container, for example, only needs the programs. Unpack the package, then the
+archive for its system in it. Put the programs on the ``PATH``:
 
 .. code-block:: console
 
-   $ sha256sum --check --ignore-missing SHA256SUMS
-   $ tar xf corefarm-<version>-x86_64-unknown-linux-musl.tar.gz
+   $ tar xf corefarm-<version>-all-systems.tar.gz
+   $ tar xf corefarm-<version>-all-systems/packages/corefarm-<version>-x86_64-unknown-linux-musl.tar.gz
    $ sudo install corefarm-<version>-x86_64-unknown-linux-musl/corefarm* /usr/local/bin/
 
 The Linux archives also have the systemd units (``systemd/``) and an example
