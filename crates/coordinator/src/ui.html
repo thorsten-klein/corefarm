@@ -259,7 +259,7 @@
 
   <section>
     <h2>Builds <small>one per <code>corefarm run</code>; other jobs of an initiator split by pauses over 30 s; click one to see its timeline and jobs</small>
-      <span class="right"><button id="build-columns">Columns</button><a class="button" href="/api/builds.json" download="corefarm-builds.json" title="All builds in the history with their jobs">Download JSON</a></span></h2>
+      <span class="right"><button id="build-columns">Columns</button><a class="button" href="/api/builds.json" download="corefarm-builds.json" title="All builds in the history with their jobs">Download JSON</a><button id="builds-clear" hidden>Clear</button></span></h2>
     <div class="scroll filtered"><table>
       <thead><tr id="build-head"><th>Build</th></tr></thead>
       <tbody id="builds"></tbody>
@@ -1535,6 +1535,7 @@ function renderBuilds(builds) {
   // Only on a change, so clicks and the focus survive.
   if (t.shown !== html) t.innerHTML = t.shown = html;
   $("build-pages").hidden = !builds.length;
+  $("builds-clear").hidden = !canEdit || !builds.length;
   $("build-previous").disabled = buildPage === 0;
   $("build-next").disabled = first + rows.length >= list.length;
   const which = builds.length < BUILDS_SENT ? "" : ` (the newest ${BUILDS_SENT}; the download has all)`;
@@ -2193,6 +2194,16 @@ $("timeline").addEventListener("click", (e) => {
 });
 $("build-previous").addEventListener("click", () => showBuildPage(buildPage - 1));
 $("build-next").addEventListener("click", () => showBuildPage(buildPage + 1));
+$("builds-clear").addEventListener("click", async () => {
+  const text = `<p>This deletes all builds and their jobs, also from the disk. You can't undo it.
+    <b>Download JSON</b> saves them first.</p>
+    <p>The job counters and the fallback reasons start again. Settings, charts and the audit log stay.</p>`;
+  if (await ask("Clear all builds?", text, "Clear builds") === null) return;
+  try {
+    await post("/api/builds/clear", {});
+    await Promise.all([refresh(), refreshStats()]);
+  } catch (err) { alert(err.message); }
+});
 $("reasons-clear").addEventListener("click", async (e) => {
   e.target.disabled = true;
   try {

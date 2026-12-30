@@ -415,7 +415,7 @@ def test_running_jobs_can_be_stopped(farm, project, needs_sandbox):
         assert c.api("/api/helpers/h0/cancel", {"job": job["id"]})[0] == 200
         assert p.wait(30) == 0, "the job runs again on the initiator"
         wait_for(lambda: not jobs(), "the job to end")
-        assert farm.daemon.lines("canceled in the coordinator"), farm.logs()
+        assert "rejected job: canceled in the coordinator" in farm.daemon.text(), farm.logs()
         assert c.state()["helpers"][0]["online"]
     finally:
         p.kill()

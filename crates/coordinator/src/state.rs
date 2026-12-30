@@ -1067,6 +1067,20 @@ impl State {
         }
     }
 
+    /// Deletes all builds and their jobs, also from the disk.
+    pub fn clear_builds(&mut self) -> std::io::Result<()> {
+        if let Some(f) = &mut self.files {
+            f.jobs.clear()?;
+        }
+        self.builds.clear();
+        self.jobs.clear();
+        self.commands = Commands { last_id: self.commands.last_id, ..Commands::default() };
+        (self.totals_jobs, self.totals_cached, self.totals_remote) = (0, 0, 0);
+        self.helpers.values_mut().for_each(|h| h.jobs_done = 0);
+        self.initiators.values_mut().for_each(|i| i.jobs = 0);
+        Ok(())
+    }
+
     /// The full command of a job, if it is still known.
     pub fn command(&self, id: u64) -> Option<&str> {
         self.commands.get(id)
@@ -1922,6 +1936,18 @@ mod tests {
         s.initiator_connected("me@box", hello(None, None));
         s.record("me@box", vec![job(JobOutcome::Local, 99_000_000)], Vec::new());
         assert_eq!(s.snapshot().builds[0].id, last_build + 1, "new ids continue after the loaded ones");
+
+        s.clear_builds().unwrap();
+        let snap = s.snapshot();
+        assert!(snap.builds.is_empty() && snap.jobs.is_empty());
+        assert_eq!((snap.totals.jobs, snap.initiators[0].jobs), (0, 0));
+        s.record("me@box", vec![job(JobOutcome::Local, 99_000_000)], Vec::new());
+        assert_eq!(s.snapshot().builds[0].id, last_build + 2, "no id is used twice");
+        s.clear_builds().unwrap();
+        drop(s);
+        let s = State::with_history(Persisted::default(), &state_file, 3);
+        assert!(s.snapshot().builds.is_empty(), "also cleared on the disk");
+        assert_eq!(s.audit_log().len(), 1, "the audit log stays");
         let _ = std::fs::remove_dir_all(&dir);
     }
 
