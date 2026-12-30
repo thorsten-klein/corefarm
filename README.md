@@ -10,88 +10,122 @@
   <a href="https://github.com/thorsten-klein/corefarm/actions/workflows/build.yml"><img src="https://github.com/thorsten-klein/corefarm/actions/workflows/build.yml/badge.svg" alt="Build"></a>
   <a href="https://thorsten-klein.github.io/corefarm/"><img src="https://img.shields.io/badge/docs-gh--pages-2ea043" alt="Documentation"></a>
   <img src="https://img.shields.io/badge/platforms-linux%20%7C%20macOS%20%7C%20windows-2ea043" alt="Platforms: Linux, macOS, Windows">
-  <img src="https://img.shields.io/badge/status-M8%20preview-d29922" alt="Status: M8 preview">
+  <img src="https://img.shields.io/badge/status-preview-d29922" alt="Status: preview">
 </p>
 
 <p align="center">
   <b>Turn the idle CPU cores on your network into one big build machine.</b><br>
-  Keep your build system. Run <code>corefarm run -- make -j64</code>.
+  Keep your build system. Just wrap your build with <code>corefarm run</code>.
+</p>
+
+<p align="center">
+  <a href="https://thorsten-klein.github.io/corefarm/">Documentation</a> ·
+  <a href="https://thorsten-klein.github.io/corefarm/getting-started.html">Getting started</a> ·
+  <a href="https://thorsten-klein.github.io/corefarm/installation.html#download">Download</a> ·
+  <a href="https://thorsten-klein.github.io/corefarm/comparison.html">Comparison</a>
 </p>
 
 ---
 
-corefarm spreads the compile jobs of your build across helper machines on
-your network. Your build system stays the same: make, Ninja and CMake all
-still decide what to build and in what order. corefarm only changes **where**
-each compile runs.
+corefarm sends the compile jobs of your build to other machines on your network.
+make, Ninja and CMake still decide what to build and in what order. corefarm only
+changes **where** each compile runs.
+
+Put `corefarm run --` in front of your build command (Linux):
 
 ```sh
-/opt/corefarm/corefarm run -- make -j64                        # Linux: intercepts every compiler call
-make -j64 CC="/opt/corefarm/corefarm gcc" CXX="/opt/corefarm/corefarm g++"   # any OS: explicit wrapper
+corefarm run -- make
+corefarm run -- cmake --build build
 ```
 
-- **Little to configure.** Tell it once where the helpers (or the coordinator)
-  are with `corefarm init`; nothing to declare per project, nothing to keep in
-  sync with your build. `corefarm doctor` checks the setup and prints the fix
-  for anything that keeps jobs local.
-- **Local first.** Your own cores fill up first; helpers take the overflow.
-- **Never breaks your build.** Any failure (helper down, network gone, daemon not
-  running) falls back to compiling that one job locally.
-- **No toolchain on helpers (Linux).** Jobs run in a sandbox on the helper that
-  sees your machine's compiler, headers and sources, fetched on demand and cached.
-- **Cross-platform.** Linux, macOS and Windows binaries all speak the same protocol.
-  Any helper with clang can compile for any initiator's target, MSVC (`cl.exe`)
-  included, via `clang-cl` ([Visual Studio guide](https://thorsten-klein.github.io/corefarm/examples/visual-studio.html)).
-- **One place to steer the farm.** An optional [coordinator](https://thorsten-klein.github.io/corefarm/configuration/corefarm-coordinator.html)
-  finds helpers for you, shows builds in a web UI, and lets you change donated
-  cores, schedules and limits at runtime.
-- **Result cache.** Identical compiles are answered from a local [cache](https://thorsten-klein.github.io/corefarm/cache.html)
-  with ccache-style keys, optionally backed by a shared cache server that CI fills.
-- **More than compiles.** Allowed tools (code generators, shader compilers) run on
-  helpers too, and [task files](https://thorsten-klein.github.io/corefarm/tasks.html) distribute work without a build
-  system, such as shader batches or test shards.
-- **Small.** Four self-contained binaries of a few MB each; the Linux builds are fully static.
+It catches every compiler call. It also tells make and CMake how many jobs the farm
+can run, unless you set `-j` yourself. Ninja needs its own `-j`.
+
+On macOS and Windows, set corefarm as the compiler wrapper. This also works on Linux:
+
+```sh
+make -j64 CC="corefarm gcc" CXX="corefarm g++"
+```
+
+> [!TIP]
+> If your shell doesn't find `corefarm`, use the full path. On Linux it is
+> `/opt/corefarm/corefarm`.
+
+## Why corefarm?
+
+- **Little to configure.** Set up each machine once. There is nothing to set up per
+  project. `corefarm doctor` finds problems and shows how to fix them.
+- **Local first.** Your own cores fill up first. Helpers take the rest.
+- **Never breaks your build.** If a helper or the network fails, the job runs on your
+  machine.
+- **No compiler on the helpers (Linux).** Jobs run in a sandbox. It gets your compiler,
+  headers and sources when a job needs them, and caches them.
+- **Mixed systems.** Linux, macOS and Windows work together. A helper with clang can
+  compile for all of them, also for MSVC
+  ([Visual Studio guide](https://thorsten-klein.github.io/corefarm/examples/visual-studio.html)).
+- **Web UI.** The optional [coordinator](https://thorsten-klein.github.io/corefarm/configuration/corefarm-coordinator.html)
+  finds the helpers and shows all builds. You can change cores, pools, schedules and
+  limits while builds run.
+- **Result cache.** If you switch it on, a compile that ran before is not run again. The
+  [cache](https://thorsten-klein.github.io/corefarm/cache.html) is on your machine, and
+  can also be shared with your team and CI.
+- **More than compiles.** Code generators and other tools can run on helpers, too.
+  [Task files](https://thorsten-klein.github.io/corefarm/tasks.html) spread work without a build system, such as test shards.
+- **Small.** Four programs of a few MB each, with no dependencies on Linux.
+
+## How fast is it?
+
+A full build of Catch2 (164 C++ files) on a laptop with 16 threads:
+
+| Build | Time | Speed |
+|---|---|---|
+| One PC | 35.1 s | 1× |
+| PC and one helper | 20.6 s | 1.7× |
+| Result cache, nothing changed | 2.7 s | 13× |
+
+More helpers and bigger projects can gain more. The [benchmark](https://thorsten-klein.github.io/corefarm/benchmark.html)
+shows how we measured.
 
 > [!NOTE]
-> corefarm is a preview (milestone **M8**). Exec mode, interception and the
-> sandbox are Linux only; macOS and Windows use compile mode. Expect rough
-> edges, and see the [roadmap](https://thorsten-klein.github.io/corefarm/roadmap.html) for what's next.
-
-**Documentation: <https://thorsten-klein.github.io/corefarm/>**, with a
-[getting started guide](https://thorsten-klein.github.io/corefarm/getting-started.html),
-configuration reference and examples.
+> corefarm is a preview. Expect rough edges. `corefarm run` and the sandbox only work on
+> Linux. For macOS there is no download yet: build it from source. The [roadmap](https://thorsten-klein.github.io/corefarm/roadmap.html) shows what comes next.
 
 ## Quick start
 
-1. [Download](https://thorsten-klein.github.io/corefarm/installation.html#download)
-   `corefarm-<version>-all-systems.tar.gz` to the machine that will be the
-   coordinator. Unpack it and run `./setup.sh` (Windows: `setup.cmd`). Set a
-   password for the web UI.
-2. Open `http://HOST:7680/`, click *Add a machine* and run the shown command on
-   each other machine. On Linux it looks like this:
+1. **Set up the first machine.** [Download](https://thorsten-klein.github.io/corefarm/installation.html#download)
+   `corefarm-<version>-all-systems.tar.gz` and unpack it. Run `./setup.sh` (Windows:
+   `setup.cmd`) and set a password for the web UI.
+2. **Add the other machines.** Open `http://HOST:7680/` and click *Add a machine*. Run
+   the shown command on each machine. On Linux it looks like this:
 
    ```sh
    curl -fsS http://HOST:7680/install.sh | sh -s CODE
    ```
 
-3. Build:
+3. **Check the setup:**
 
    ```sh
-   /opt/corefarm/corefarm doctor                      # ✓/✗ for daemon, helpers, TLS, cache, each with its fix
-   /opt/corefarm/corefarm doctor -- make -j32         # where would the first jobs go, which files aren't exported?
-   /opt/corefarm/corefarm run -- make -j32            # Linux; any OS: make -j32 CC="/opt/corefarm/corefarm gcc" CXX="/opt/corefarm/corefarm g++"
+   corefarm doctor
    ```
 
-`corefarmd` starts in the background when a build needs it (`corefarm init
---service` makes it a systemd user service instead). The build ends with a
-summary: `[corefarm] build finished in 41.2 s: 412 jobs (380 remote, 32 local, ...)`
-and, if jobs stayed local, the top reasons why. The
-[getting started guide](https://thorsten-klein.github.io/corefarm/getting-started.html)
-walks through it, also without a coordinator.
+4. **Build:**
+
+   ```sh
+   corefarm run -- make
+   ```
+
+At the end, corefarm shows where the jobs ran:
+
+```text
+[corefarm] build finished in 41.2 s: 412 jobs (380 remote, 32 local, ...)
+```
+
+The [getting started guide](https://thorsten-klein.github.io/corefarm/getting-started.html) explains each step, also without a
+coordinator.
 
 ## How it works
 
-A job runs in one of two modes. `corefarmd` picks the best one for each helper.
+A job runs in one of two modes. corefarm picks the best one for each helper.
 
 - **Exec mode** (Linux). The helper runs your original command in a sandbox. The
   sandbox sees your machine's files, sent on demand and cached. The helper needs no
@@ -99,12 +133,15 @@ A job runs in one of two modes. `corefarmd` picks the best one for each helper.
 - **Compile mode** (any OS). Your machine preprocesses the source. The helper
   compiles it with its own compiler and returns the object file.
 
-| Binary | Runs on | Role |
+The *initiator* is the machine where you start the build. A *helper* runs jobs for it. One
+machine can be both.
+
+| Program | Runs on | What it does |
 |---|---|---|
-| `corefarm` | initiator | Compiler wrapper (`corefarm gcc ...`) and interceptor (`corefarm run -- make`). |
-| `corefarmd` | initiator | Scheduler daemon. Hands out local slots first, then helper slots. Serves files to sandboxed jobs, checks their results, handles failures. |
-| `corefarm-helper` | helper | Runs jobs: sandboxed (exec mode) or as plain compiles in a scratch directory (compile mode). |
-| `corefarm-coordinator` | any one machine (optional) | Knows all helpers and tells initiators which ones to use. Web UI with runtime settings and a build monitor. Jobs don't pass through it. |
+| `corefarm` | initiator | Wraps a build (`corefarm run -- make`) or a single compiler (`corefarm gcc ...`). |
+| `corefarmd` | initiator | Decides where each job runs and sends it there. Starts by itself when a build needs it. |
+| `corefarm-helper` | helper | Runs the jobs of other machines. |
+| `corefarm-coordinator` | any one machine (optional) | Knows all helpers and has the web UI. Jobs don't pass through it. |
 
 [Concepts](https://thorsten-klein.github.io/corefarm/concepts.html) explains the details.
 
@@ -120,6 +157,7 @@ A job runs in one of two modes. `corefarmd` picks the best one for each helper.
 | Certificates, sandbox, what a job can read | [Security](https://thorsten-klein.github.io/corefarm/security.html) |
 | Linux, macOS and Windows together | [Mixed OS](https://thorsten-klein.github.io/corefarm/examples/mixed-os.html) |
 | CI | [CI](https://thorsten-klein.github.io/corefarm/examples/ci.html) |
+| Benchmark | [Benchmark](https://thorsten-klein.github.io/corefarm/benchmark.html) |
 | Something doesn't work | [Troubleshooting](https://thorsten-klein.github.io/corefarm/troubleshooting.html) |
 | Build from source, tests, code layout | [Development](https://thorsten-klein.github.io/corefarm/development.html) |
 | Milestones and known limitations | [Roadmap](https://thorsten-klein.github.io/corefarm/roadmap.html) |
