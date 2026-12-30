@@ -53,8 +53,8 @@ use anyhow::{Context, Result, bail};
 use corefarm_proto::gcc::GccNeed;
 use corefarm_proto::ipc::{self, LocalStream};
 use corefarm_proto::{
-    Blob, CompileJob, DaemonMsg, Digest, ExecJob, Lang, Mode, Modes, StubMsg, compiler_basename, exit_code,
-    is_compiler_name, read_frame, write_frame,
+    Blob, CompileJob, DaemonMsg, Digest, ExecJob, ExecRules, Lang, Mode, Modes, StubMsg, compiler_basename, exit_code,
+    is_compiler_name, read_frame, write_frame, write_frame_with,
 };
 
 /// Set in the environment of everything this wrapper runs locally, so the
@@ -456,14 +456,14 @@ fn modes_for(program: &str, args: &[String], plan: Option<&args::Plan>) -> Modes
     let name = compiler_basename(program);
     let exec_supported = cfg!(target_os = "linux") && std::env::var_os("COREFARM_NO_EXEC").is_none();
     let exec = exec_supported
-        && if is_compiler_name(name) { args::exec_eligible(args) } else { tool_may_run_remotely(program) };
+        && if is_compiler_name(name) { args::exec_eligible(args) } else { tool_may_run_remotely(program, args) };
     Modes { compile: plan.is_some(), exec }
 }
 
 /// A non-compiler program may go to a helper when it is allowed and isn't
 /// reading data from stdin.
-fn tool_may_run_remotely(program: &str) -> bool {
-    if !programs::is_remote_tool(program) {
+fn tool_may_run_remotely(program: &str, args: &[String]) -> bool {
+    if !programs::is_remote_tool(program) && !programs::is_remote_test(program, args) {
         return false;
     }
     if stdin_carries_data() {
@@ -796,7 +796,8 @@ fn remote_exec(sock: &mut LocalStream, argv: &[String]) -> Result<Outcome> {
         project: String::new(),
         allow_network: allow_network(),
     };
-    write_frame(sock, &StubMsg::ExecScoped { job, scope: job_scope() })?;
+    let rules = ExecRules { test: programs::is_remote_test(program, args) };
+    write_frame_with(sock, &StubMsg::ExecScoped { job, scope: job_scope() }, &rules)?;
     let msg = match await_reply(sock, argv)? {
         Reply::Msg(msg) => msg,
         Reply::Raced(code) => return Ok(Outcome::Raced(code)),

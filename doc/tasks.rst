@@ -176,6 +176,9 @@ shards. Make sure the tests are hermetic enough for a sandbox (no network,
 no fixed ports, temporary files only in ``/tmp``), or run them with
 ``remote = false`` to use only your own cores.
 
+A test that fails on a helper runs again on your machine. To avoid that, add its command to
+:ref:`remote_tests <remote-tests>`.
+
 GoogleTest splits a test binary into shards with two environment variables:
 
 .. code-block:: toml

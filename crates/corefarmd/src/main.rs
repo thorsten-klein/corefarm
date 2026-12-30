@@ -37,9 +37,9 @@ use corefarm_proto::ipc::{self, LocalStream};
 use corefarm_proto::names::{host_name, initiator_name};
 use corefarm_proto::status::BuildTag;
 use corefarm_proto::{
-    CompileJob, Conn, CoordReply, CoordRequest, DaemonMsg, ExecEvent, ExecJob, HelperReply, HelperRequest, JobOutcome,
-    JobReport, JobScope, Mode, PAUSED_PREFIX, PROTOCOL_VERSION, Platform, StubMsg, read_frame, write_frame,
-    write_frame_with,
+    CompileJob, Conn, CoordReply, CoordRequest, DaemonMsg, ExecEvent, ExecJob, ExecRules, HelperReply, HelperRequest,
+    JobOutcome, JobReport, JobScope, Mode, PAUSED_PREFIX, PROTOCOL_VERSION, Platform, StubMsg, read_frame,
+    read_frame_with, write_frame, write_frame_with,
 };
 
 use crate::denials::Denials;
@@ -726,7 +726,11 @@ impl Daemon {
         let addr = self.sched.helper_addr(i);
         let lane = LaneGuard::new(&self.lanes, &addr);
         write_frame(s, &DaemonMsg::RunRemote(mode))?;
-        let job = match (mode, read_frame(s)) {
+        let (msg, rules) = match read_frame_with::<_, StubMsg, ExecRules>(s) {
+            Ok((msg, rules)) => (Ok(msg), rules),
+            Err(e) => (Err(e), ExecRules::default()),
+        };
+        let job = match (mode, msg) {
             (Mode::Compile, Ok(StubMsg::Compile(mut job))) => {
                 match need {
                     // MSVC jobs: tell the helper which of its toolchains matched.
@@ -750,9 +754,8 @@ impl Daemon {
         let key = job.key();
         let command = self.reports.is_some().then(|| job.command());
         // The MSVC driver handles failures itself and doesn't race.
-        let job_ctx = JobCtx { label, addr: &addr, mode, msvc: matches!(need, Some(Need::Msvc(_))) };
-        let may_speculate = self.policy.speculate && !job_ctx.msvc;
-        let ended = self.watch(s, i, label, &key, may_speculate, |cancel| self.run_remote(i, label, job, cancel));
+        let job_ctx = JobCtx { label, addr: &addr, mode, msvc: matches!(need, Some(Need::Msvc(_))), test: rules.test };
+        let ended = self.watch(s, i, &job_ctx, &key, |cancel| self.run_remote(i, label, job, cancel));
         let (outcome, success, served, reply) = self.conclude(ended, &job_ctx);
         if let (JobOutcome::Remote { .. }, true) = (&outcome, success) {
             self.history.record(&key, start.elapsed());
@@ -778,14 +781,15 @@ impl Daemon {
         &self,
         s: &LocalStream,
         i: usize,
-        label: &str,
+        job: &JobCtx,
         key: &str,
-        may_speculate: bool,
         work: impl FnOnce(&Cancel) -> (DaemonMsg, u64) + Send,
     ) -> Ended {
         let cancel = Cancel::default();
         let late = self.history.late_after(key, self.policy.straggler);
         let start = Instant::now();
+        let may_speculate = self.policy.speculate && !job.msvc && !job.test;
+        let stopped = job.test.then(|| stub_gone(s)).flatten();
         thread::scope(|sc| {
             let (tx, rx) = mpsc::channel();
             let c = &cancel;
@@ -802,7 +806,7 @@ impl Daemon {
                     }
                     Err(mpsc::RecvTimeoutError::Timeout) => {}
                 }
-                let watched = Watched { s, i, label, start, late, may_speculate };
+                let watched = Watched { s, i, label: job.label, start, late, may_speculate, stopped: stopped.as_ref() };
                 if let Some(ended) = self.check(&watched, &cancel, &mut race) {
                     return ended;
                 }
@@ -817,6 +821,15 @@ impl Daemon {
             cancel.cancel();
             let why = race.take().map(|r| r.why).unwrap_or_default();
             return Some(Ended::LocalWon { exit_code, why });
+        }
+        // A test has its own time limit: whoever started it then stops the stub.
+        if let Some(stopped) = w.stopped {
+            if stopped.try_recv().is_ok() {
+                cancel.cancel();
+                eprintln!("[corefarmd] stopped {}: {}", w.label, self.sched.helper_addr(w.i));
+                return Some(Ended::Stopped);
+            }
+            return None;
         }
         let elapsed = w.start.elapsed();
         if elapsed >= self.policy.timeout {
@@ -858,6 +871,7 @@ impl Daemon {
                 eprintln!("[corefarmd] fallback {}: {reason}", job.label);
                 return (JobOutcome::FallbackFrom { helper, reason }, exit_code == Some(0), 0, None);
             }
+            Ended::Stopped => return (JobOutcome::Remote { helper, mode: job.mode }, false, 0, None),
             Ended::Reply { msg, served, speculating } => (msg, served, speculating),
         };
         let msg = self.retry_if_failed(msg, job, speculating);
@@ -879,7 +893,7 @@ impl Daemon {
             DaemonMsg::ExecDone(r) => r.exit_code,
             _ => return msg,
         };
-        if code == 0 || job.msvc || !(self.policy.retry_failed_locally || speculating) {
+        if code == 0 || job.msvc || job.test || !(self.policy.retry_failed_locally || speculating) {
             return msg;
         }
         eprintln!("[corefarmd] fallback {}: {} exited with {code}; {}", job.label, job.addr, watch::RETRY_REASON);
@@ -923,6 +937,8 @@ struct JobCtx<'a> {
     addr: &'a str,
     mode: Mode,
     msvc: bool,
+    /// From `remote_tests`: runs only once.
+    test: bool,
 }
 
 /// A remote job being watched.
@@ -934,6 +950,8 @@ struct Watched<'a> {
     /// When it counts as late.
     late: Duration,
     may_speculate: bool,
+    /// Only for a test: gets a message when the stub is gone.
+    stopped: Option<&'a mpsc::Receiver<()>>,
 }
 
 /// How a watched remote job ended.
@@ -942,6 +960,8 @@ enum Ended {
     Reply { msg: DaemonMsg, served: u64, speculating: bool },
     /// The stub's local run finished first (`None`: the stub went away).
     LocalWon { exit_code: Option<i32>, why: String },
+    /// The stub is gone, so nobody waits for the result.
+    Stopped,
 }
 
 /// The stub runs the job locally as well; this learns when that run ends.
@@ -973,6 +993,18 @@ impl Speculation {
     fn local_finished(&self) -> Option<Option<i32>> {
         self.local.try_recv().ok()
     }
+}
+
+/// Gives a message once the stub closes its connection.
+fn stub_gone(s: &LocalStream) -> Option<mpsc::Receiver<()>> {
+    let mut reader = s.try_clone().ok()?;
+    let (tx, rx) = mpsc::channel();
+    // Ends with the stub's connection at the latest.
+    thread::spawn(move || {
+        while matches!(reader.read(&mut [0u8; 64]), Ok(n) if n > 0) {}
+        let _ = tx.send(());
+    });
+    Some(rx)
 }
 
 fn tcp(addr: &str, timeout: Duration) -> Result<TcpStream> {

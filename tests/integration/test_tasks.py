@@ -1,10 +1,11 @@
 """`corefarm tasks` (task files) and the `[daemon] remote_tools` allow list."""
 
 import json
+import subprocess
 
 import pytest
 
-from conftest import IS_LINUX
+from conftest import IS_LINUX, wait_for
 
 # Tools from system directories only, so sandboxed jobs don't touch
 # unexported directories while searching PATH.
@@ -184,3 +185,38 @@ def test_excluded_script_with_the_name_of_the_tool(exec_farm, project):
     ):
         assert len(build(settings)) == 1, exec_farm.logs()
     assert not build('remote_tools = ["upper"]\nexclude = ["upper"]')
+
+
+def test_remote_tests_run_only_once(exec_farm, project):
+    config = project / "corefarm.toml"
+    config.write_text('[daemon]\nremote_tests = [["sh", "check.sh"]]\n')
+    script = 'echo x >> runs\necho "result $1"\nsleep "$2"\nexit "$1"\n'
+    for name in ("check.sh", "other.sh"):
+        (project / name).write_text(script)
+    env = {"PATH": SYSTEM_PATH, "COREFARM_CONFIG": str(config)}
+
+    def run(command):
+        (project / "runs").unlink(missing_ok=True)
+        before = len(exec_farm.daemon.jobs("exec"))
+        r = exec_farm.run([exec_farm.wrapper(), "run", "--", "env", *command.split()], cwd=project, check=False, **env)
+        assert f"result {r.returncode}" in r.stdout, r.stderr
+        assert (project / "runs").read_text() == "x\n", exec_farm.logs()
+        return r.returncode, len(exec_farm.daemon.jobs("exec")) - before
+
+    assert run("sh check.sh 0 0") == (0, 1), exec_farm.logs()
+    assert run("sh check.sh 3 0") == (3, 1), "a failed test stays failed"
+    assert run("sh other.sh 3 0") == (3, 0), "not a test"
+    assert not exec_farm.daemon.lines("fallback"), exec_farm.logs()
+
+    # Stopped by the test tool: it also ends on the helper.
+    p = subprocess.Popen([exec_farm.wrapper(), "sh", "check.sh", "0", "300"], cwd=project, env=exec_farm.env(**env),
+                         stdin=subprocess.DEVNULL)
+    wait_for(lambda: running("sleep 300"), "the test to start")
+    p.kill()
+    p.wait()
+    wait_for(lambda: exec_farm.daemon.lines("stopped"), "corefarmd to notice")
+    wait_for(lambda: not running("sleep 300"), "the test to end on the helper")
+
+
+def running(command):
+    return subprocess.run(["pgrep", "-fx", command], capture_output=True).returncode == 0

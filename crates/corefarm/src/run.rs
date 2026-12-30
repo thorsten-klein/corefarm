@@ -176,13 +176,14 @@ fn run(args: &[std::ffi::OsString]) -> anyhow::Result<i32> {
 
     // The allow list from the config file: these tools may go to helpers,
     // so they have to be intercepted. Everything else runs locally.
-    for t in corefarm_proto::config::Config::load().daemon.remote_tools {
+    let config = corefarm_proto::config::Config::load().daemon;
+    for t in config.remote_tools {
         if !exec.contains(&t) {
             exec.push(t);
         }
     }
     let mut names = intercept.unwrap_or_else(|| vec![ALL_COMPILERS.to_owned()]);
-    for e in &exec {
+    for e in exec.iter().chain(crate::programs::test_programs(&config.remote_tests)) {
         if !names.contains(e) {
             names.push(e.clone());
         }
@@ -232,9 +233,11 @@ fn run(args: &[std::ffi::OsString]) -> anyhow::Result<i32> {
 #[cfg(corefarm_shim)]
 pub fn trace_env() -> anyhow::Result<Vec<(String, String)>> {
     use anyhow::Context;
-    let exec = corefarm_proto::config::Config::load().daemon.remote_tools;
+    let config = corefarm_proto::config::Config::load().daemon;
+    let exec = config.remote_tools;
     let mut names = vec![ALL_COMPILERS.to_owned()];
-    names.extend(exec.iter().filter(|e| !names.contains(e)).cloned().collect::<Vec<_>>());
+    let tests = crate::programs::test_programs(&config.remote_tests);
+    names.extend(exec.iter().chain(tests).filter(|e| !names.contains(e)).cloned().collect::<Vec<_>>());
     let stub = std::env::current_exe().context("locate corefarm executable")?;
     Ok(vec![
         ("LD_PRELOAD".into(), shim::install()?.display().to_string()),

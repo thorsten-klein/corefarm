@@ -187,13 +187,59 @@ Paths are compared as the program is called; symlinks aren't followed.
 a sandbox, on a local slot, or, when nothing else works, locally. Programs
 that aren't listed are not intercepted at all.
 
+.. _remote-tests:
+
+Tests
+~~~~~
+
+``[daemon] remote_tests`` lists test commands that may run on helpers. Each one is a
+list: the program, then its first arguments:
+
+.. code-block:: toml
+
+   [daemon]
+   remote_tests = [["python3", "-m", "pytest"], ["*/build/unit_tests"]]
+
+Here, ``python3 -m pytest -v tests/a`` can run on a helper. Other Python scripts are left
+alone. The program is a file name or a path, as in ``remote_tools``. The arguments must be
+the same as in the list, without ``*``.
+
+Tests differ from other jobs:
+
+* **A failed test stays failed.** Other jobs that fail on a helper run again on your
+  machine. For a test, this would hide that it only fails sometimes.
+* **A slow test is not started a second time** on your machine.
+* **corefarmd has no time limit for it.** Use the one of your test tool: if it stops the
+  test, the test also ends on the helper. The limit of the helper
+  (:option:`corefarm-helper --timeout`, 10 minutes by default) still counts.
+
+If the helper fails, or the test reads a file that helpers may not read, the test does run
+again on your machine.
+
+A test and all programs it starts run together on one helper, in a :doc:`sandbox
+<../security>`. They have their own ``127.0.0.1`` and ``/tmp``. So tests with the same port
+don't disturb each other, but a test can't reach servers on your machine. You see the
+output when the test ends.
+
+Python also reads its packages. If they are in your home directory, helpers may only read
+them if you list the directory in ``exports``. On Debian and Ubuntu, Python also needs
+``/etc/python3.12`` (with your version):
+
+.. code-block:: toml
+
+   [daemon]
+   exports = ["~/.local/lib/python3.12", "/etc/python3.12"]
+
+A test that waits for a free slot already uses up the time limit of your test tool. So
+don't start many more tests at once than the farm has slots.
+
 .. _exclude:
 
 Excluded programs
 ~~~~~~~~~~~~~~~~~
 
 ``[daemon] exclude`` lists programs that corefarm leaves alone, also compilers. It
-wins over ``remote_tools``. The entries look the same, and ``*`` may also be in the
+wins over ``remote_tools`` and ``remote_tests``. The entries look the same, and ``*`` may also be in the
 file name.
 
 The programs that an excluded one starts are intercepted as usual. This helps with a

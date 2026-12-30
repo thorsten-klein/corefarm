@@ -45,6 +45,8 @@ pub const SYSTEM_ROOTS: &[&str] = &[
     "/etc/ld.so.conf.d",
     // Programs read it with most locales: /usr/share/locale/locale.alias is a link to it on Debian.
     "/etc/locale.alias",
+    // Anything that prints a local time reads it. It is a link, so it can't be exported by hand.
+    "/etc/localtime",
 ];
 
 #[derive(Debug, PartialEq, Eq)]

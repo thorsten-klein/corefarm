@@ -1,5 +1,7 @@
 //! Which programs may run on helpers, and which are left alone.
 //!
+//! `remote_tests` has whole commands: such a program and its first arguments.
+//!
 //! An entry of `remote_tools`, `exclude`, `COREFARM_EXEC` or `--intercept` is a
 //! file name (`clang-tidy`) or, with a `/`, a path (`/usr/bin/clang-tidy`). `*`
 //! stands for any text. Paths are compared as the program is called: symlinks
@@ -92,11 +94,42 @@ pub fn is_remote_tool(program: &str) -> bool {
     remote_tools(Config::load()).iter().any(|e| p.is(e))
 }
 
-/// Whether `program` is none of corefarm's business: it is excluded, or it only
-/// has the name of a listed one.
-fn is_left_alone(program: &str, exclude: &[String], listed: &[String]) -> bool {
-    let p = Program::new(program);
-    exclude.iter().any(|e| p.is(e)) || (listed.iter().any(|e| p.is_namesake(e)) && !listed.iter().any(|e| p.is(e)))
+/// Whether the command is one of `[daemon] remote_tests`.
+pub fn is_remote_test(program: &str, args: &[String]) -> bool {
+    matches_test(&Program::new(program), args, &Config::load().daemon.remote_tests)
+}
+
+fn matches_test(p: &Program, args: &[String], tests: &[Vec<String>]) -> bool {
+    tests.iter().filter_map(|t| t.split_first()).any(|(program, first)| args.starts_with(first) && p.is(program))
+}
+
+/// The programs of `remote_tests`, for the interception shim.
+pub fn test_programs(tests: &[Vec<String>]) -> impl Iterator<Item = &String> {
+    tests.iter().filter_map(|t| t.first())
+}
+
+/// What the user listed.
+#[derive(Default)]
+struct Lists {
+    exclude: Vec<String>,
+    tools: Vec<String>,
+    tests: Vec<Vec<String>>,
+}
+
+impl Lists {
+    /// Whether a command is none of corefarm's business: its program is
+    /// excluded, only has the name of a listed one, or is there for its tests
+    /// and this isn't one.
+    fn leave_alone(&self, program: &str, args: &[String]) -> bool {
+        let p = Program::new(program);
+        if self.exclude.iter().any(|e| p.is(e)) {
+            return true;
+        }
+        if self.tools.iter().any(|e| p.is(e)) || matches_test(&p, args, &self.tests) {
+            return false;
+        }
+        self.tools.iter().any(|e| p.is_namesake(e)) || test_programs(&self.tests).any(|e| p.is(e) || p.is_namesake(e))
+    }
 }
 
 /// Becomes the program if corefarm leaves it alone. The programs it starts are
@@ -104,11 +137,15 @@ fn is_left_alone(program: &str, exclude: &[String], listed: &[String]) -> bool {
 /// to a helper.
 pub fn leave_alone(argv: &[OsString]) {
     let Some(program) = argv.first().and_then(|a| a.to_str()) else { return };
+    let args: Vec<String> = argv[1..].iter().map(|a| a.to_string_lossy().into_owned()).collect();
     let mut config = Config::load();
     let exclude = std::mem::take(&mut config.daemon.exclude);
-    let mut listed = remote_tools(config);
-    listed.extend(split(&std::env::var("COREFARM_INTERCEPT").unwrap_or_else(|_| ALL_COMPILERS.into())));
-    if is_left_alone(program, &exclude, &listed) {
+    let tests = std::mem::take(&mut config.daemon.remote_tests);
+    let mut tools = remote_tools(config);
+    let intercepted = std::env::var("COREFARM_INTERCEPT").unwrap_or_else(|_| ALL_COMPILERS.into());
+    // `corefarm run` adds the programs of the tests to it.
+    tools.extend(split(&intercepted).filter(|e| !test_programs(&tests).any(|t| t == e)));
+    if (Lists { exclude, tools, tests }).leave_alone(program, &args) {
         if crate::verbose() {
             eprintln!("corefarm: {program} is not for corefarm; running it as it is");
         }
@@ -198,7 +235,9 @@ mod tests {
     #[test]
     fn names_and_paths() {
         let v = |a: &[&str]| a.iter().map(ToString::to_string).collect::<Vec<_>>();
-        let alone = |program: &str, exclude: &[&str], listed: &[&str]| is_left_alone(program, &v(exclude), &v(listed));
+        let alone = |program: &str, exclude: &[&str], listed: &[&str]| {
+            Lists { exclude: v(exclude), tools: v(listed), tests: Vec::new() }.leave_alone(program, &[])
+        };
         assert!(!alone("/bin/sh", &[], &["sh"]));
         assert!(!alone("/bin/sh", &[], &["/bin/sh"]));
         assert!(!alone("/bin/../bin/sh", &[], &["/bin/sh"]));
@@ -211,5 +250,25 @@ mod tests {
         assert!(!alone("/bin/sh", &["/opt/*"], &["sh"]));
         assert!(alone("gcc", &["gcc"], &["@compilers"]));
         assert!(!alone("gcc", &[], &["/opt/bin/gcc", "@compilers"]));
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn tests_by_their_arguments() {
+        let v = |a: &[&str]| a.iter().map(ToString::to_string).collect::<Vec<_>>();
+        let tests = vec![v(&["sh", "-m", "pytest"]), v(&["*/my tools/run"])];
+        let is_test = |program: &str, args: &[&str]| matches_test(&Program::new(program), &v(args), &tests);
+        assert!(is_test("/bin/sh", &["-m", "pytest", "-v"]));
+        assert!(is_test("sh", &["-m", "pytest"]));
+        for args in [&["-m"][..], &["-m", "pip"], &["-v", "-m", "pytest"], &["-m pytest"], &[]] {
+            assert!(!is_test("/bin/sh", args), "{args:?}");
+        }
+        let lists =
+            |exclude: &[&str], tools: &[&str]| Lists { exclude: v(exclude), tools: v(tools), tests: tests.clone() };
+        assert!(!lists(&[], &[]).leave_alone("sh", &v(&["-m", "pytest"])));
+        assert!(lists(&[], &[]).leave_alone("sh", &v(&["build.sh"])), "not a test");
+        assert!(!lists(&[], &["sh"]).leave_alone("sh", &v(&["build.sh"])), "also a tool");
+        assert!(lists(&["sh"], &[]).leave_alone("sh", &v(&["-m", "pytest"])));
+        assert!(!lists(&[], &[]).leave_alone("ls", &[]));
     }
 }
