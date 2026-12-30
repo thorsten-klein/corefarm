@@ -207,7 +207,8 @@ fn spawn(endpoint: &str, log: &Path) -> Result<Child, String> {
     // Nothing of the build: no preload shim, no wrapper state.
     for (k, _) in std::env::vars_os() {
         let k = k.to_string_lossy();
-        let keep = matches!(k.as_ref(), "COREFARM_SOCKET" | "COREFARM_CONFIG" | "COREFARM_CONFIGS");
+        let keep =
+            matches!(k.as_ref(), "COREFARM_SOCKET" | "COREFARM_CONFIG" | "COREFARM_CONFIGS" | "COREFARM_LOCAL_SLOTS");
         if k == "LD_PRELOAD" || (k.starts_with("COREFARM_") && !keep) {
             cmd.env_remove(k.as_ref());
         }

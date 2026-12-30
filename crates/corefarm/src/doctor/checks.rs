@@ -2,7 +2,7 @@
 
 use std::net::{TcpStream, ToSocketAddrs};
 use std::path::{Path, PathBuf};
-use std::time::Duration;
+use std::time::{Duration, Instant};
 
 use corefarm_proto::config::Config;
 use corefarm_proto::ipc::{self, LocalStream};
@@ -145,10 +145,11 @@ fn how_to_start() -> Vec<String> {
     fix
 }
 
-fn connect_daemon(r: &mut Report, no_start: bool) -> Option<LocalStream> {
+/// The connection, and whether corefarmd was only started now.
+fn connect_daemon(r: &mut Report, no_start: bool) -> Option<(LocalStream, bool)> {
     let endpoint = ipc::default_endpoint();
     if let Ok(s) = ipc::connect(&endpoint) {
-        return Some(s);
+        return Some((s, false));
     }
     if no_start || !autostart::enabled() {
         let c = r.add(DAEMON, Level::Fail, format!("corefarmd is not running (nothing listens on {endpoint})"));
@@ -164,7 +165,7 @@ fn connect_daemon(r: &mut Report, no_start: bool) -> Option<LocalStream> {
             r.add(DAEMON, Level::Info, "corefarmd was not running; started it in the background")
                 .detail(format!("log: {log}"))
                 .detail("builds start it the same way when needed (COREFARM_AUTOSTART=0 turns that off)");
-            Some(s)
+            Some((s, true))
         }
         Err(why) => {
             let c = r.add(DAEMON, Level::Fail, "corefarmd is not running and could not be started");
@@ -177,10 +178,28 @@ fn connect_daemon(r: &mut Report, no_start: bool) -> Option<LocalStream> {
     }
 }
 
+/// A new corefarmd needs a moment to get its helpers from the coordinator.
+fn wait_for_farm(mut st: DaemonStatus, cwd: &str) -> DaemonStatus {
+    let deadline = Instant::now() + Duration::from_secs(3);
+    while is_connecting(&st) && Instant::now() < deadline {
+        std::thread::sleep(Duration::from_millis(100));
+        let Ok(sock) = ipc::connect(&st.endpoint) else { break };
+        let Ok(next) = query(sock, cwd, Vec::new()) else { break };
+        st = next;
+    }
+    st
+}
+
+fn is_connecting(st: &DaemonStatus) -> bool {
+    let settled = st.coordinator_error.is_some() || st.switched_off || only_own_helper(st);
+    !st.coordinators.is_empty() && !settled && !st.helpers.iter().any(usable)
+}
+
 fn check_daemon(r: &mut Report, no_start: bool) -> Option<DaemonStatus> {
-    let sock = connect_daemon(r, no_start)?;
+    let (sock, started) = connect_daemon(r, no_start)?;
     let cwd = std::env::current_dir().unwrap_or_default().display().to_string();
-    let st = match query(sock, &cwd, Vec::new()) {
+    let first = query(sock, &cwd, Vec::new());
+    let st = match first.map(|st| if started { wait_for_farm(st, &cwd) } else { st }) {
         Ok(st) => st,
         Err(why) => {
             r.add(DAEMON, Level::Fail, "corefarmd answers but can't report its status")

@@ -33,6 +33,7 @@ run (Linux) starts <command> with process interception:
   --exec PROG,...       non-compiler programs that may run remotely in the sandbox; they are
                         intercepted too. Only list deterministic tools that read files and write
                         files, nothing else (code generators, compilers for other languages).
+                        A name, or a path if only that one is meant.
                         Adds to [daemon] remote_tools from the config file.
   --export DIR          let remote jobs of this build read DIR too (adds to COREFARM_EXPORT);
                         repeatable
@@ -84,6 +85,15 @@ fn split_list(v: &str) -> Vec<String> {
     v.split([',', ':']).filter(|s| !s.is_empty()).map(String::from).collect()
 }
 
+/// A program of `--exec`. A path becomes absolute, as the build changes directories.
+fn program_entry(e: &str) -> String {
+    if !e.contains('/') || e.starts_with('*') {
+        return e.to_owned();
+    }
+    let p = corefarm_proto::config::expand(e);
+    std::path::absolute(&p).map_or(p, |abs| abs.display().to_string())
+}
+
 /// Options of `corefarm run`.
 #[derive(Debug, Default, PartialEq)]
 struct Options {
@@ -101,7 +111,7 @@ fn parse(args: &[String]) -> anyhow::Result<Options> {
         let value = || args.get(i + 1).with_context(|| format!("{} needs a value", args[i]));
         match args[i].as_str() {
             "--intercept" => o.intercept = Some(split_list(value()?)),
-            "--exec" => o.exec.extend(split_list(value()?)),
+            "--exec" => o.exec.extend(split_list(value()?).iter().map(|e| program_entry(e))),
             "--export" => o.exports.push(value()?.clone()),
             "--" => {
                 i += 1;
@@ -290,6 +300,17 @@ mod tests {
         assert!(parse(&v(&["--export"])).is_err());
         assert!(parse(&v(&["--bogus", "x"])).is_err());
         assert!(parse(&v(&["--"])).is_err());
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn exec_paths_are_absolute() {
+        assert_eq!(
+            parse(&v(&["--exec", "gen,/opt/gen,*/bin/gen", "x"])).unwrap().exec,
+            ["gen", "/opt/gen", "*/bin/gen"]
+        );
+        let here = std::env::current_dir().unwrap().join("bin/gen").display().to_string();
+        assert_eq!(parse(&v(&["--exec", "bin/gen", "x"])).unwrap().exec, [here]);
     }
 
     #[test]

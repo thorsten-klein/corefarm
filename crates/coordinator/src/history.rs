@@ -74,20 +74,6 @@ pub fn sibling(state: &Path, what: &str) -> PathBuf {
     state.with_file_name(format!("{stem}-{what}.jsonl"))
 }
 
-/// One CSV field, quoted when needed (RFC 4180). Fields starting with a
-/// formula character get a leading quote so spreadsheets don't evaluate
-/// job labels as formulas.
-pub fn csv_field(s: &str) -> String {
-    let s = if s.starts_with(['=', '+', '-', '@']) { format!("'{s}") } else { s.to_owned() };
-    if s.contains([',', '"', '\n', '\r']) { format!("\"{}\"", s.replace('"', "\"\"")) } else { s }
-}
-
-pub fn csv_row(fields: &[String]) -> String {
-    let mut row = fields.iter().map(|f| csv_field(f)).collect::<Vec<_>>().join(",");
-    row.push_str("\r\n");
-    row
-}
-
 /// Averages `values` into at most `max` buckets, keeping the time series'
 /// shape for a chart without sending every sample.
 pub fn downsample<T: Clone>(values: &[T], max: usize, merge: impl Fn(&[T]) -> T) -> Vec<T> {
@@ -127,13 +113,8 @@ mod tests {
     }
 
     #[test]
-    fn names_and_csv() {
+    fn names() {
         assert_eq!(sibling(Path::new("/s/coordinator.json"), "jobs"), Path::new("/s/coordinator-jobs.jsonl"));
-        assert_eq!(csv_field("a.c"), "a.c");
-        assert_eq!(csv_field("a,b"), "\"a,b\"");
-        assert_eq!(csv_field("say \"hi\""), "\"say \"\"hi\"\"\"");
-        assert_eq!(csv_field("=cmd()"), "'=cmd()");
-        assert_eq!(csv_row(&["1".into(), "x y".into()]), "1,x y\r\n");
     }
 
     #[test]

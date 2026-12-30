@@ -205,6 +205,9 @@ fn render(o: &Opts, snippet: &Config) -> Result<String> {
     if !d.remote_tools.is_empty() {
         out += &format!("remote_tools = {}\n", list(d.remote_tools.iter().map(String::as_str)));
     }
+    if !d.exclude.is_empty() {
+        out += &format!("exclude = {}\n", list(d.exclude.iter().map(String::as_str)));
+    }
     out += &render_cache(o, snippet);
     Ok(out)
 }

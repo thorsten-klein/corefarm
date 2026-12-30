@@ -16,6 +16,7 @@ mod download;
 mod fairshare;
 mod history;
 mod http;
+mod pools;
 mod reach;
 mod release;
 mod state;
@@ -31,6 +32,7 @@ use std::thread;
 use std::time::{Duration, Instant};
 
 use anyhow::{Context, Result, bail};
+use corefarm_proto::machine::MachineInfo;
 use corefarm_proto::tls::{Accepted, ServerStream, TlsFiles};
 use corefarm_proto::{
     Conn, CoordReply, CoordRequest, HelperInfo, PROTOCOL_VERSION, read_frame, read_frame_with, write_frame,
@@ -202,6 +204,10 @@ struct HelperJoin {
     pool: Option<String>,
 }
 
+/// What a removed machine gets when it connects.
+const REMOVED: &str =
+    "this machine was removed from the farm and is banned (to allow it again: web UI, Settings, Machines)";
+
 fn version_error(version: u32) -> Option<String> {
     (version != PROTOCOL_VERSION)
         .then(|| format!("protocol version {version} not supported (coordinator speaks {PROTOCOL_VERSION})"))
@@ -254,25 +260,26 @@ impl Coordinator {
             }
             None => Box::new(s),
         };
-        match read_frame(&mut conn)? {
+        let (request, machine) = read_frame_with(&mut conn)?;
+        match request {
             CoordRequest::HelperHello { version, name, port, advertise, info } => {
                 let join = HelperJoin { version, name, port, advertise, info, pool: None };
-                self.serve_helper(&mut *conn, peer, join)
+                self.serve_helper(&mut *conn, peer, join, machine)
             }
             CoordRequest::HelperRegister { version, name, port, advertise, info, pool } => {
                 let join = HelperJoin { version, name, port, advertise, info, pool };
-                self.serve_helper(&mut *conn, peer, join)
+                self.serve_helper(&mut *conn, peer, join, machine)
             }
             CoordRequest::DaemonHello { version, name } => {
                 let hello = InitiatorHello { pool: None, priority: None, local_slots: 0 };
-                self.serve_daemon(&mut *conn, peer, version, &name, hello)
+                self.serve_daemon(&mut *conn, peer, version, &name, hello, machine)
             }
             CoordRequest::DaemonRegister { version, name, pool, priority, local_slots } => {
                 let hello = InitiatorHello { pool, priority, local_slots };
-                self.serve_daemon(&mut *conn, peer, version, &name, hello)
+                self.serve_daemon(&mut *conn, peer, version, &name, hello, machine)
             }
             // Whatever protocol version the agent speaks (see `corefarm_proto::update`).
-            CoordRequest::UpdateCheck { build, want } => self.update_check(&mut *conn, peer, build, want),
+            CoordRequest::UpdateCheck { build, want } => self.update_check(&mut *conn, peer, build, want, machine),
             CoordRequest::UpdateFetch { program, version, target } => {
                 self.update_fetch(&mut *conn, &program, &version, &target)
             }
@@ -299,14 +306,14 @@ impl Coordinator {
         Ok(())
     }
 
-    fn serve_helper(&self, conn: &mut dyn Conn, peer: SocketAddr, j: HelperJoin) -> Result<()> {
+    fn serve_helper(&self, conn: &mut dyn Conn, peer: SocketAddr, j: HelperJoin, machine: MachineInfo) -> Result<()> {
         if let Some(why) = version_error(j.version) {
             return write_frame(conn, &CoordReply::Rejected(why));
         }
         let addr = j.advertise.unwrap_or_else(|| SocketAddr::new(peer.ip(), j.port).to_string());
         let name = j.name;
-        eprintln!(
-            "[coordinator] helper {name} at {addr}: {}/{}, sandbox: {}, slots: {}, pool: {}",
+        let about = format!(
+            "{}/{}, sandbox: {}, slots: {}, pool: {}",
             j.info.platform.os,
             j.info.platform.arch,
             if j.info.sandbox { "yes" } else { "no" },
@@ -315,12 +322,18 @@ impl Coordinator {
         );
         let id = {
             let mut st = self.state.lock().unwrap();
+            if st.is_removed(state::Kind::Helper, &name) {
+                drop(st);
+                return write_frame(conn, &CoordReply::Rejected(REMOVED.into()));
+            }
             if let Some(other) = st.name_taken(&name, &addr) {
                 drop(st);
                 let why = format!("helper name {name} is already used by {other} (pick another with --name)");
                 eprintln!("[coordinator] rejected helper at {addr}: {why}");
                 return write_frame(conn, &CoordReply::Rejected(why));
             }
+            eprintln!("[coordinator] helper {name} at {addr}: {about}");
+            st.set_machine_info(state::Kind::Helper, &name, machine);
             st.helper_connected(&name, addr, j.info, j.pool)
         };
         write_frame(conn, &CoordReply::Welcome)?;
@@ -337,9 +350,13 @@ impl Coordinator {
         version: u32,
         name: &str,
         hello: InitiatorHello,
+        machine: MachineInfo,
     ) -> Result<()> {
         if let Some(why) = version_error(version) {
             return write_frame(conn, &CoordReply::Rejected(why));
+        }
+        if self.state.lock().unwrap().is_removed(state::Kind::Initiator, name) {
+            return write_frame(conn, &CoordReply::Rejected(REMOVED.into()));
         }
         eprintln!(
             "[coordinator] initiator {name} connected from {} (pool: {}, priority: {})",
@@ -347,7 +364,11 @@ impl Coordinator {
             hello.pool.as_deref().unwrap_or(state::DEFAULT_POOL),
             hello.priority.unwrap_or(1)
         );
-        let id = self.state.lock().unwrap().initiator_connected(name, hello);
+        let id = {
+            let mut st = self.state.lock().unwrap();
+            st.set_machine_info(state::Kind::Initiator, name, machine);
+            st.initiator_connected(name, hello)
+        };
         write_frame(conn, &CoordReply::Welcome)?;
         let r = self.daemon_loop(name, conn);
         self.state.lock().unwrap().initiator_disconnected(name, id);
@@ -361,6 +382,11 @@ impl Coordinator {
                 CoordRequest::HelperStatus(status) => {
                     let reply = {
                         let mut st = self.state.lock().unwrap();
+                        if !st.is_registered(state::Kind::Helper, name) {
+                            drop(st);
+                            // Removed. It keeps the last settings, so switch it off.
+                            return write_frame(conn, &CoordReply::HelperSettings { enabled: false, slots: None });
+                        }
                         let s = st.helper_status(name, status);
                         if st.take_upgrade(state::Kind::Helper, name) {
                             CoordReply::UpdateNow
@@ -387,6 +413,11 @@ impl Coordinator {
             };
             let reply = {
                 let mut st = self.state.lock().unwrap();
+                if !st.is_registered(state::Kind::Initiator, name) {
+                    drop(st);
+                    // Removed. It keeps the last helpers, so give it none.
+                    return write_frame(conn, &CoordReply::Helpers { helpers: Vec::new(), max_remote: Some(0) });
+                }
                 st.initiator_seen(name, demand);
                 st.record(name, reports, commands);
                 if st.take_upgrade(state::Kind::Initiator, name) {

@@ -70,7 +70,8 @@ directory down:
   ``~/.config/corefarm/tls`` (the key with mode 0600), and ``[daemon] tls``
   points there;
 * optionally ``config.toml``: its ``[daemon]`` settings (``coordinator``,
-  ``helpers``, ``pool``, ``local_slots``, ``exports``, ``remote_tools``) and
+  ``helpers``, ``pool``, ``local_slots``, ``exports``, ``remote_tools``,
+  ``exclude``) and
   ``[cache]`` settings (``enabled``, ``remote``, ``remote_token``,
   ``remote_read_only``) become defaults; command line options win.
 
@@ -179,6 +180,6 @@ directory's name (nearest ``.git``), the working directory and the command.
 Wrappers pass it to ``corefarmd`` (in :envvar:`COREFARM_BUILD`), which reports
 it with each job. The coordinator groups the jobs of one ``corefarm run`` into
 one build, even across pauses, and shows the label in the Builds table; the
-API (``/api/state``, ``/api/builds/ID``) and ``builds.csv`` have ``label``,
+API (``/api/state``, ``/api/builds/ID``) and ``builds.json`` have ``label``,
 ``project``, ``cwd`` and ``command``. Jobs of builds started without
 ``corefarm run`` are grouped by pauses as before.

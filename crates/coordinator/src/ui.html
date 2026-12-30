@@ -11,7 +11,7 @@
     --accent: #2f8f4e; --accent-soft: #e3f3e8; --warn: #a86b00; --warn-soft: #fbf0d9;
     --bad: #b3261e; --bad-soft: #fbe4e2; --off: #8a93a3; --off-soft: #eceef2;
     --c-remote: #2f8f4e; --c-local: #5b7fc7; --c-cached: #8a5cc7; --c-fallback: #d08a12; --c-failed: #c8372d;
-    --sel: #eef4ff; --c-line: #2f8f4e; --info: #2f5fb3; --info-soft: #e4ecfa;
+    --sel: #eef4ff; --c-line: #2f8f4e; --info: #2f5fb3; --info-soft: #e4ecfa; --card: #f1f6ff;
   }
   @media (prefers-color-scheme: dark) {
     :root {
@@ -19,7 +19,7 @@
       --accent: #5cc27f; --accent-soft: #1c3326; --warn: #e3a93b; --warn-soft: #3a2e17;
       --bad: #f2867e; --bad-soft: #3b1f1d; --off: #7b8494; --off-soft: #23272f;
       --c-remote: #5cc27f; --c-local: #7fa2e8; --c-cached: #b28cf0; --c-fallback: #e3a93b; --c-failed: #f2867e;
-      --sel: #1d2738; --c-line: #3fa565; --info: #8fb0ee; --info-soft: #1d2a44;
+      --sel: #1d2738; --c-line: #3fa565; --info: #8fb0ee; --info-soft: #1d2a44; --card: #172031;
     }
   }
   * { box-sizing: border-box; }
@@ -37,6 +37,8 @@
   header .meta:empty { display: none; }
   /* The buttons stay together: on a narrow screen, all go to the next line. */
   .actions { display: flex; gap: 12px; margin-left: auto; white-space: nowrap; }
+  .actions > * { display: inline-flex; align-items: center; gap: 6px; }
+  .actions svg { width: 16px; height: 16px; fill: none; stroke: currentcolor; stroke-width: 1.5; stroke-linecap: round; stroke-linejoin: round; }
   #release { display: flex; align-items: center; gap: 12px; flex-wrap: wrap; padding: 8px 24px;
              border-bottom: 1px solid var(--line); background: var(--accent-soft); }
   #release[hidden] { display: none; }
@@ -47,15 +49,15 @@
   footer a { color: inherit; display: inline-flex; }
   footer a:hover { color: var(--text); }
   footer svg { width: 20px; height: 20px; fill: currentcolor; }
-  .tiles { display: grid; grid-template-columns: repeat(auto-fit, minmax(150px, 1fr)); gap: 12px; }
-  .tile { background: var(--panel); border: 1px solid var(--line); border-radius: 10px; padding: 12px 14px; }
+  .tiles { display: grid; grid-template-columns: repeat(auto-fit, minmax(150px, 1fr)); gap: 12px; padding: 14px 16px; }
+  .tile { background: var(--panel); border: 1px solid var(--line); border-radius: 10px; padding: 12px 14px; text-align: center; }
   .tile .v { font-size: 24px; font-weight: 650; font-variant-numeric: tabular-nums; }
   .tile .k { color: var(--muted); font-size: 12px; }
   section { background: var(--panel); border: 1px solid var(--line); border-radius: 10px; overflow: hidden; }
   section > h2 { margin: 0; padding: 12px 16px; font-size: 14px; font-weight: 650; flex-wrap: wrap;
                  border-bottom: 1px solid var(--line); display: flex; gap: 8px; align-items: center; }
   section > h2 small { color: var(--muted); font-weight: 400; }
-  section > h2 .right { margin-left: auto; font-weight: 400; font-size: 12px; display: flex; gap: 10px; }
+  section > h2 .right { margin-left: auto; font-weight: 400; font-size: 12px; display: flex; align-items: center; gap: 10px; }
   a { color: var(--accent); }
   .scroll { overflow-x: auto; }
   table { width: 100%; border-collapse: collapse; font-variant-numeric: tabular-nums; }
@@ -64,8 +66,8 @@
   tr:last-child td { border-bottom: 0; }
   td.num, th.num { text-align: right; }
   .pages { display: flex; gap: 10px; align-items: center; margin: 0; padding: 10px 16px; border-top: 1px solid var(--line); }
-  #builds tr[data-id] { cursor: pointer; }
-  #builds tr[data-id]:hover td { background: var(--sel); }
+  #builds tr[data-id], #build-jobs tr[data-job], #timeline [data-job] { cursor: pointer; }
+  #builds tr[data-id]:hover td, #build-jobs tr[data-job]:hover td { background: var(--sel); }
   .pill { display: inline-block; padding: 1px 8px; border-radius: 999px; font-size: 12px; }
   .ok { background: var(--accent-soft); color: var(--accent); }
   .info { background: var(--info-soft); color: var(--info); }
@@ -93,7 +95,7 @@
   .views button[aria-pressed=true] { background: var(--accent-soft); color: var(--accent); }
   .cards { display: grid; grid-template-columns: repeat(auto-fill, minmax(270px, 1fr)); gap: 12px; padding: 14px 16px; }
   button.card { display: flex; flex-direction: column; gap: 10px; padding: 12px 14px; border-radius: 10px;
-                background: var(--panel); text-align: left; }
+                background: var(--card); text-align: left; }
   button.card:hover { box-shadow: 0 2px 10px rgb(0 0 0 / .12); }
   .card > span { display: block; width: 100%; }
   .card .head { display: flex; flex-wrap: wrap; align-items: center; gap: 6px; }
@@ -103,7 +105,7 @@
   .meter { display: grid; grid-template-columns: 76px 1fr auto; align-items: center; gap: 8px; font-size: 12px; }
   .meter + .meter { margin-top: 4px; }
   .meter > span:first-child { color: var(--muted); }
-  .meter .bar { width: 100%; margin: 0; }
+  .meter .bar { width: 100%; margin: 0; background: var(--line); }
   .bar i.high { background: var(--c-fallback); }
   .filtered th { vertical-align: top; }
   .filtered th button { padding: 0; border: 0; background: none; color: inherit; font-weight: 600; }
@@ -134,6 +136,22 @@
   dialog > .save { margin: 0; padding: 12px 18px; }
   .fields { display: grid; grid-template-columns: repeat(auto-fit, minmax(190px, 1fr)); gap: 0 16px; margin-top: 10px; }
   .fields input { width: 100%; }
+  .help { cursor: help; }
+  .field { color: var(--muted); font-size: 12px; }
+  .chips { display: flex; flex-wrap: wrap; align-items: center; gap: 4px; min-height: 28px; }
+  .chips .pill { background: var(--accent-soft); color: var(--accent); }
+  .chips .pill button { padding: 0 2px; border: 0; background: none; color: inherit; font-size: 14px; line-height: 1; }
+  .chips .pill button:hover { color: var(--bad); }
+  .choice { display: flex; align-items: center; gap: 8px; margin: 0; padding: 6px 0; color: var(--text); font-size: 14px; }
+  .choice input { width: 16px; height: 16px; }
+  .choice small { margin-left: auto; color: var(--muted); }
+  .add-row { display: flex; align-items: center; gap: 8px; }
+  dialog .add-row select { flex: 1; min-width: 0; padding: 5px 6px; border: 1px solid var(--line); border-radius: 6px; background: var(--bg);
+                           color: var(--text); font: inherit; }
+  dialog .add-row input { flex: 1; width: auto; min-width: 0; margin: 0; }
+  .fields small { display: flex; flex-wrap: wrap; gap: 0 10px; margin-top: 2px; }
+  .fields small button { padding: 0; border: 0; background: none; color: var(--accent, inherit); font: inherit;
+                         text-decoration: underline; cursor: pointer; }
   .charts { display: grid; grid-template-columns: repeat(auto-fill, minmax(290px, 1fr)); gap: 12px; margin-top: 12px; }
   .plot { position: relative; margin: 0; padding: 10px 12px; border: 1px solid var(--line); border-radius: 10px; }
   .plot figcaption { color: var(--muted); font-size: 12px; }
@@ -193,6 +211,8 @@
   .l-busy { stroke: var(--c-remote); fill: var(--accent-soft); stroke-width: 1.5; }
   .l-demand { stroke: var(--c-fallback); fill: none; stroke-width: 1.5; stroke-dasharray: 4 3; }
   @media (max-width: 640px) { header, main { padding-left: 16px; padding-right: 16px; } #clock { display: none; } }
+  .audit-search { display: flex; align-items: center; gap: 12px; }
+  .audit-search input { flex: 0 1 320px; }
 </style>
 </head>
 <body>
@@ -200,30 +220,33 @@
   <h1><img src="/favicon.svg" alt="">core<b>farm</b> coordinator</h1>
   <span class="meta" id="meta">connecting…</span>
   <div class="actions">
-    <button id="add" class="primary">Add a machine</button>
-    <button id="open-settings">Settings</button>
-    <a class="button" href="/docs/" target="_blank" rel="noopener">Help</a>
+    <button id="add" class="primary"><svg viewBox="0 0 16 16" aria-hidden="true"><path d="M8 3v10M3 8h10"/></svg>Add a machine</button>
+    <button id="open-settings"><svg viewBox="0 0 16 16" aria-hidden="true"><path d="M2 4.5h6M12 4.5h2M2 11.5h2M8 11.5h6"/><circle cx="10" cy="4.5" r="2"/><circle cx="6" cy="11.5" r="2"/></svg>Settings</button>
+    <a class="button" href="/docs/" target="_blank" rel="noopener"><svg viewBox="0 0 16 16" aria-hidden="true"><circle cx="8" cy="8" r="6.25"/><path d="M6.2 6.3a1.8 1.8 0 1 1 2.6 1.6c-.5.3-.8.6-.8 1.3M8 11.4v.1"/></svg>Help</a>
   </div>
 </header>
 <div id="release" hidden><output id="release-text"></output>
   <a id="release-notes" target="_blank" rel="noopener">Release notes</a>
   <button id="release-upgrade" class="primary" hidden>Upgrade</button></div>
 <main>
-  <div class="tiles" id="tiles"></div>
+  <section>
+    <h2>Overview</h2>
+    <div class="tiles" id="tiles"></div>
+  </section>
 
   <section>
     <h2>Farm utilization <small id="util-range">sampled every 10 s</small></h2>
     <div class="chart" id="util"><p class="empty">No samples yet.</p></div>
     <div class="legend">
-      <span><i style="background:var(--muted)"></i>slots offered</span>
+      <span><i style="background:var(--muted)"></i>cores in the farm</span>
       <span><i class="b-remote"></i>jobs running on helpers</span>
-      <span><i class="b-fallback"></i>demand</span>
+      <span><i class="b-fallback"></i>demand (jobs running and queued)</span>
     </div>
   </section>
 
   <section>
     <h2>Machines <small id="machine-count"></small>
-      <span class="right"><fieldset class="views" aria-label="View">
+      <span class="right"><button id="machine-columns" hidden>Columns</button><fieldset class="views" aria-label="View">
         <button data-view="cards">Cards</button><button data-view="list">List</button></fieldset></span></h2>
     <div class="cards" id="machine-cards"></div>
     <div class="scroll filtered" id="machine-table" hidden><table>
@@ -235,7 +258,7 @@
 
   <section>
     <h2>Builds <small>one per <code>corefarm run</code>; other jobs of an initiator split by pauses over 30 s; click one to see its timeline and jobs</small>
-      <span class="right"><a href="/api/builds.csv">builds.csv</a><a href="/api/jobs.csv">jobs.csv</a></span></h2>
+      <span class="right"><button id="build-columns">Columns</button><a class="button" href="/api/builds.json" download="corefarm-builds.json" title="All builds in the history with their jobs">Download JSON</a></span></h2>
     <div class="scroll filtered"><table>
       <thead><tr id="build-head"><th>Build</th></tr></thead>
       <tbody id="builds"></tbody>
@@ -299,9 +322,10 @@
   </div>
 </dialog>
 <dialog id="machine-dialog" class="wide" aria-labelledby="machine-title">
-  <h2><span id="machine-title"></span><button id="machine-close">Close</button></h2>
+  <h2><span><span id="machine-title"></span> <span id="machine-pills"></span></span><button id="machine-close">Close</button></h2>
   <div>
     <div id="machine-status"></div>
+    <dl class="facts" id="machine-hardware"></dl>
     <div class="charts" id="machine-charts"></div>
     <details>
       <summary>Values as a table</summary>
@@ -332,7 +356,55 @@
         <tbody id="build-jobs"></tbody>
       </table></div>
     </details>
-    <a class="button" id="build-json">Download as JSON</a></div>
+    <a class="button" id="build-json">Download JSON</a></div>
+  </div>
+</dialog>
+<dialog id="pools-dialog" aria-labelledby="pools-title">
+  <h2><span id="pools-title"></span><button id="pools-close">Close</button></h2>
+  <div>
+    <p id="pools-note"></p>
+    <form id="pools-choice"></form>
+  </div>
+  <p class="save"><button class="primary" type="submit" form="pools-choice">Apply</button>
+    <button type="button" id="pools-manage">Manage pools</button> <output id="pools-choice-msg" class="err"></output></p>
+</dialog>
+<dialog id="members-dialog" aria-labelledby="members-title">
+  <h2><span id="members-title"></span><button id="members-close">Close</button></h2>
+  <div>
+    <div class="tabs" role="tablist" id="members-tabs"></div>
+    <div role="tabpanel" id="members-panel">
+      <p id="members-note"></p>
+      <table><thead><tr><th>Machine</th><th>Other pools</th><th class="num">Action</th></tr></thead><tbody id="members-list"></tbody></table>
+      <form id="members-form" class="add-row"><select name="machine" aria-label="Machine to add" required></select>
+        <button class="primary" type="submit">Add</button></form>
+      <p><output id="members-msg"></output></p>
+    </div>
+  </div>
+</dialog>
+<dialog id="ask-dialog" aria-labelledby="ask-title">
+  <h2><span id="ask-title"></span><button id="ask-close">Cancel</button></h2>
+  <div>
+    <div id="ask-text"></div>
+    <form id="ask-form"><label id="ask-label">New name<input type="text" name="answer" maxlength="64" pattern="[A-Za-z0-9._\-]+"
+      title="Letters, digits, dots, _ and -"></label></form>
+  </div>
+  <p class="save"><button class="primary" type="submit" form="ask-form" id="ask-ok"></button></p>
+</dialog>
+<dialog id="columns-dialog" aria-labelledby="columns-title">
+  <h2><span id="columns-title"></span><button id="columns-close">Close</button></h2>
+  <div>
+    <p class="muted">Changes work at once. This browser remembers them.</p>
+    <div id="columns-list"></div>
+  </div>
+  <p class="save"><button type="button" id="columns-all">Show all</button></p>
+</dialog>
+<dialog id="job-dialog" class="wide" aria-labelledby="job-title">
+  <h2><span id="job-title"></span><button id="job-close">Close</button></h2>
+  <div>
+    <dl class="facts" id="job-facts"></dl>
+    <h3>Command</h3>
+    <div class="copy" id="job-copy"><pre id="job-command"></pre><button data-copy="job-command">Copy</button></div>
+    <p class="muted" id="job-no-command"></p>
   </div>
 </dialog>
 <dialog id="settings-dialog" class="wide" aria-labelledby="settings-title">
@@ -343,12 +415,28 @@
       <form id="farm-form" data-tab="Farm">
         <p>These limits are for all machines. A machine can have its own ones: click it.</p>
         <div class="fields">
-          <label>Max remote jobs per initiator<input type="number" min="1" name="max_remote_per_initiator" placeholder="no limit"></label>
-          <label>Max CPU load on helpers, in %<input type="number" min="1" name="max_load" placeholder="no limit"></label>
-          <label>Min free memory on helpers (MB)<input type="number" min="1" name="min_free_mem_mb" placeholder="no limit"></label>
+          <label data-help="farm_max_remote" data-range="max_remote"><span>Max remote jobs per initiator</span><input type="number" name="max_remote_per_initiator" data-default="0"></label>
+          <label data-help="max_load" data-range="max_load"><span>Max CPU load on helpers, in %</span><input type="number" name="max_load" data-default="0"></label>
+          <label data-help="min_free_mem_mb" data-range="min_free_mem_mb"><span>Min free memory on helpers (MB)</span><input type="number" name="min_free_mem_mb" data-default="0"></label>
         </div>
         <p class="save"><button class="primary" type="submit">Save</button> <output id="farm-msg"></output></p>
       </form>
+      <form id="pools-form" data-tab="Pools">
+        <p>An initiator only gets helpers of its pool. A helper can be in several pools. Click a pool to see and change its machines.</p>
+        <table><thead><tr><th>Pool</th><th class="num">Action</th></tr></thead><tbody id="pools-list"></tbody></table>
+        <p class="add-row"><input type="text" name="name" aria-label="Name of the new pool" placeholder="New pool" required maxlength="64" pattern="[A-Za-z0-9._\-]+"
+          title="Letters, digits, dots, _ and -"><button class="primary" type="submit">Add pool</button></p>
+        <p class="muted">1 to 64 letters, digits, dots, _ and -. Only a pool that no machine uses can be removed.</p>
+        <p><output id="pools-msg"></output></p>
+      </form>
+      <div data-tab="Machines">
+        <p>The machines of the farm. For the settings of a machine, click its name.</p>
+        <table><thead><tr><th>Machine</th><th>Roles</th><th>Status</th><th class="num">Action</th></tr></thead><tbody id="member-list"></tbody></table>
+        <p><output id="removed-msg"></output></p>
+        <h3>Banned machines:</h3>
+        <p class="muted">A removed machine is banned: it can't connect until you allow it again.</p>
+        <table><thead><tr><th>Machine</th><th>Role</th><th class="num">Action</th></tr></thead><tbody id="removed-list"></tbody></table>
+      </div>
       <form id="upgrade-form" data-tab="Upgrade">
         <p><span id="upgrade-version"></span> <button type="button" id="release-check">Check for new release</button>
           <output id="release-msg"></output></p>
@@ -359,10 +447,14 @@
           packages you trust: they run on all these machines.</p>
         <p class="save"><button class="primary" type="submit">Upgrade</button> <output id="upgrade-msg"></output></p>
       </form>
-      <div class="scroll" data-tab="Audit log"><table>
-        <thead><tr><th>When</th><th>Who</th><th>What</th><th>Change</th></tr></thead>
-        <tbody id="audit"></tbody>
-      </table></div>
+      <div data-tab="Audit log">
+        <p class="audit-search"><input type="search" id="audit-search" placeholder="Search in all columns" aria-label="Search in the audit log">
+          <span class="muted" id="audit-count"></span></p>
+        <div class="scroll filtered"><table>
+          <thead><tr id="audit-head"><th>When</th></tr></thead>
+          <tbody id="audit"></tbody>
+        </table></div>
+      </div>
       <div class="account" data-tab="Account">
         <p>Signed in as <b id="who"></b>. <button id="logout">Sign out</button></p>
         <h3>Change password</h3>
@@ -467,7 +559,9 @@ const agentOf = (m) => m.helper?.version ? m.helper : m.initiators.find((i) => i
 const sum = (list, value) => list.reduce((total, x) => total + value(x), 0);
 const percent = (x) => `${Math.round(x * 100)} %`;
 const gib = (mb) => `${(mb / 1024).toFixed(1)} GiB`;
-const poolsOf = (m) => [...new Set([m.helper, ...m.initiators].filter(Boolean).map((x) => x.pool))].join(", ");
+/** The names in a list of pools with commas. */
+const namesOf = (pools) => pools.split(",").filter(Boolean);
+const poolsOf = (m) => [...new Set([m.helper, ...m.initiators].filter(Boolean).flatMap((x) => namesOf(x.pool)))].join(", ");
 
 function machineStatus(m) {
   if (m.helper && (m.helper.online || !online(m))) return statusPill(m.helper);
@@ -556,8 +650,9 @@ function compareValues(a, b, down) {
 
 /** Column titles that sort and filter a list. `changed` shows it again. */
 class ListHead {
-  constructor(row, columns, sorting, changed) {
-    Object.assign(this, { row, columns, sorting, filters: columns.map(() => "") });
+  /** The browser remembers the hidden columns under `key`. Without one, all columns are shown. */
+  constructor(row, columns, sorting, changed, key) {
+    Object.assign(this, { row, columns, sorting, firstSorting: sorting, changed, key, filters: columns.map(() => ""), hidden: new Set() });
     row.innerHTML = columns.map((c, i) => `<th${c.num ? ' class="num"' : ""}><button data-sort="${i}"></button>
       <input type="text" data-filter="${i}" aria-label="Filter ${c.name}" placeholder="${esc(c.num ? c.example ?? ">0" : "filter")}"></th>`).join("");
     row.addEventListener("click", (e) => {
@@ -570,7 +665,24 @@ class ListHead {
       this.filters[Number(e.target.dataset.filter)] = e.target.value;
       changed();
     });
+    try { if (key) this.hide(JSON.parse(localStorage.getItem(key)) ?? []); } catch (e) { console.warn(e); }
   }
+
+  /** Hides the columns with these names. They don't filter or sort any more. */
+  hide(names) {
+    this.hidden = new Set(this.optional.filter((name) => names.includes(name)));
+    localStorage.setItem(this.key, JSON.stringify([...this.hidden]));
+    this.columns.forEach((c, i) => {
+      if (!this.hidden.has(c.name)) return;
+      this.filters[i] = this.row.children[i].querySelector("input").value = "";
+      if (this.sorting.column === i) this.sorting = this.firstSorting;
+    });
+  }
+
+  /** The first column stays: it opens the dialog of the row. */
+  get optional() { return this.columns.slice(1).map((c) => c.name); }
+
+  get shown() { return this.columns.filter((c) => !this.hidden.has(c.name)); }
 
   /** The rows that match the filters, sorted. */
   apply(rows) {
@@ -581,6 +693,7 @@ class ListHead {
 
   render() {
     [...this.row.children].forEach((th, i) => {
+      th.hidden = this.hidden.has(this.columns[i].name);
       const active = i === this.sorting.column;
       const arrow = this.sorting.down ? " ▼" : " ▲";
       th.querySelector("button").textContent = this.columns[i].name + (active ? arrow : "");
@@ -590,10 +703,25 @@ class ListHead {
   }
 }
 
-const machineHead = new ListHead($("machine-head"), COLUMNS, { column: 0, down: false }, renderMachines);
+const machineHead = new ListHead($("machine-head"), COLUMNS, { column: 0, down: false }, renderMachines, "machines-hidden-columns");
 
-const machineRow = (m) => COLUMNS.map((c) =>
+const machineRow = (m) => machineHead.shown.map((c) =>
   `<td${c.num ? ' class="num"' : ""}>${c.html ? c.html(m) : esc(c.value(m))}</td>`).join("");
+
+/** The table whose columns are in the dialog. */
+let columnsOf = machineHead;
+
+function renderColumnChoice() {
+  $("columns-list").innerHTML = columnsOf.optional.map((name) => `<label class="choice"><input type="checkbox" value="${esc(name)}"${
+    columnsOf.hidden.has(name) ? "" : " checked"}>${esc(name)}</label>`).join("");
+}
+
+function openColumns(head, title) {
+  columnsOf = head;
+  $("columns-title").textContent = title;
+  renderColumnChoice();
+  $("columns-dialog").showModal();
+}
 
 /** Updates the children of `box` in place, so clicks and the focus survive. */
 function renderKeyed(box, list, create, html) {
@@ -618,6 +746,7 @@ let view = localStorage.getItem("machines-view") === "list" ? "list" : "cards";
 function renderMachines() {
   const list = view === "list" ? machineHead.apply(machines) : machines;
   $("machine-cards").hidden = view === "list" || !machines.length;
+  $("machine-columns").hidden = view !== "list";
   $("machine-table").hidden = view !== "list" || !machines.length;
   for (const b of document.querySelectorAll("[data-view]")) b.setAttribute("aria-pressed", String(b.dataset.view === view));
   if (view === "list") {
@@ -759,6 +888,28 @@ async function refreshCharts() {
 
 const shownMachine = () => $("machine-dialog").open ? machines.find((m) => m.name === openMachine) : null;
 
+const fmtGHz = (mhz) => (mhz / 1000).toFixed(2) + " GHz";
+
+/** Processor, memory and system, as the machine told when it connected. */
+function machineHardware(m) {
+  const info = Object.assign({}, ...m.initiators.map((i) => i.machine), m.helper?.machine);
+  const free = m.helper?.online ? m.helper.free_mem_mb : null;
+  const { cores, threads } = info;
+  const facts = [
+    ["Processor", info.processor],
+    ["CPU cores", cores ? `${cores} cores, ${threads} threads` : threads && `${threads} threads`],
+    ["Frequency", info.max_mhz ? `up to ${fmtGHz(info.max_mhz)}` : info.mhz && fmtGHz(info.mhz)],
+    ["CPU cache", info.cache],
+    ["Memory", info.memory_mb && gib(info.memory_mb) + (free == null ? "" : `, ${gib(free)} free`)],
+    ["System", info.system],
+    ["Kernel", info.kernel],
+    ["Model", info.model && info.model + (info.virtual ? " (virtual machine)" : "")],
+  ].filter(([, v]) => v);
+  if (!facts.length) return online(m) ? "<div><dt>Hardware</dt><dd>Not known. Its corefarm is too old to tell.</dd></div>" : "";
+  if (info.virtual && !info.model) facts.push(["Model", "Virtual machine"]);
+  return facts.map(([k, v]) => `<div><dt>${k}</dt><dd>${esc(v)}</dd></div>`).join("");
+}
+
 function machineFacts(m) {
   const h = m.helper, facts = [];
   if (h) {
@@ -782,9 +933,11 @@ function versionLine(kind, label, a) {
   if (a.upgrading) {
     action = `Upgrade to ${esc(a.update)} requested. It starts when no job is running. If nothing happens, run on the machine:
       <code>${program} upgrade</code>`;
-  } else if (a.update) {
-    const off = canEdit && a.online ? "" : " disabled";
-    action = `<button data-upgrade="${esc(pathOf(kind, a.name))}"${off}>Upgrade to ${esc(a.update)}</button>`;
+  } else {
+    const why = canEdit ? a.not_upgradable : "Only an admin can upgrade a machine.";
+    const tip = why ?? "Starts when no job is running.";
+    const text = a.update ? `Upgrade to ${a.update}` : "Upgrade";
+    action = `<span title="${esc(tip)}"><button data-upgrade="${esc(pathOf(kind, a.name))}"${why ? " disabled" : ""}>${esc(text)}</button></span>`;
   }
   // Older programs only report it every 10 minutes, not when they connect.
   const missing = a.online ? "not reported yet, this can take 10 minutes" : "unknown until it connects";
@@ -816,8 +969,11 @@ function renderMachineDialog() {
   if (!m) return;
   const fix = m.helper?.online && m.helper.unreachable
     ? `<p class="err">⚠ Other machines can't connect to its helper. <button class="fix">How to fix it</button></p>` : "";
-  const status = `${machineStatus(m)} ${rolePills(m)}${fix}`;
-  if ($("machine-status").shown !== status) $("machine-status").innerHTML = $("machine-status").shown = status;
+  const pills = `${machineStatus(m)} ${rolePills(m)}`;
+  if ($("machine-pills").shown !== pills) $("machine-pills").innerHTML = $("machine-pills").shown = pills;
+  if ($("machine-status").shown !== fix) $("machine-status").innerHTML = $("machine-status").shown = fix;
+  const hardware = machineHardware(m);
+  if ($("machine-hardware").shown !== hardware) $("machine-hardware").innerHTML = $("machine-hardware").shown = hardware;
   $("machine-facts").innerHTML = machineFacts(m);
   const versions = machineVersions(m);
   if ($("machine-versions").shown !== versions) $("machine-versions").innerHTML = $("machine-versions").shown = versions;
@@ -829,51 +985,416 @@ function renderMachineDialog() {
   if ($("machine-builds").shown !== list) $("machine-builds").innerHTML = $("machine-builds").shown = list;
 }
 
-/** An input for the setting `key` at `paths`. Only changed ones are saved. */
+/** What the settings do, shown as tooltips. */
+const HELP = {
+  comment: "Free text about this machine, for example where it is or whom to ask. At most 200 characters. " +
+    "It changes nothing else. Everybody who can sign in sees it.",
+  helper: "On: this machine runs jobs for the builds of other machines.\n\n" +
+    "Off: it finishes its running jobs and takes no new ones. Its own builds can still use the farm.",
+  initiator: "On: the builds of this machine can send jobs to the helpers of the farm.\n\n" +
+    "Off: it gets no helpers from the coordinator, so it runs its builds itself. It can still help others.",
+  slots: "How many jobs of other machines this helper runs at the same time. One job uses about one CPU core.\n\n" +
+    "Lower it if the machine gets slow or runs out of memory while others build. 0: it gets no jobs.\n\n" +
+    "A change works within seconds. Running jobs above a lower limit finish normally. " +
+    "The machine's own builds are not limited by it.",
+  max_load: "The helper gets no new jobs while its CPUs are busier than this with other work. " +
+    "Jobs of the farm don't count. 0: no limit.\n\n" +
+    "It is the average load of the last minute per CPU core. 50 %: half of the cores are busy with other work. " +
+    "It can be above 100 % if programs wait for a CPU.\n\nRunning jobs finish normally.",
+  min_free_mem_mb: "The helper gets no new jobs while it has less available memory than this, in MB. 0: no limit.\n\n" +
+    "It keeps the machine from running out of memory. 2048 means 2 GB. Running jobs finish normally.\n\n" +
+    "Only Linux helpers report their memory. Others are not limited by it.",
+  helper_pool: "The groups this helper works for. It can be in several pools and gets jobs from the machines of all of them.\n\n" +
+    "Use pools to keep machines apart, for example build servers only for releases. " +
+    "You make new pools in Settings, Pools.",
+  max_remote: "How many jobs this machine runs on helpers at the same time, for all its builds together. 0: no limit.\n\n" +
+    "Use it to leave helpers free for others. Jobs on the machine itself are not limited by it.\n\n" +
+    "It can be less if several machines build at once, as they share the helpers by priority.",
+  priority: "The share of the helpers this machine gets when several machines build at the same time.\n\n" +
+    "Example with 12 donated cores: a machine with priority 3 may use 9, one with priority 1 may use 3. " +
+    "If one needs fewer, the other gets the rest.\n\n" +
+    "A machine that builds alone may use all of them. Running jobs are never stopped.",
+  initiator_pool: "The group of helpers this machine uses. It is always one pool. It only gets helpers that are in it. " +
+    "If the pool has no helpers, it runs its builds itself.\n\n" +
+    "You make new pools in Settings, Pools.",
+  farm_max_remote: "How many jobs one machine may run on helpers at the same time, for all its builds together. 0: no limit.\n\n" +
+    "Use it so that one big build can't take the whole farm. Jobs on the machine itself are not limited by it.",
+};
+
+/** The attribute for a tooltip with the help text `name`. */
+const helpTitle = (name) => `title="${esc(HELP[name])}"`;
+const HELP_MARK = '<span class="help" aria-hidden="true">ⓘ</span>';
+
+const NO_LIMIT = "0 (no limit)";
+
+/** Allowed numbers of the settings: min, max and unit. */
+const RANGES = {
+  slots: [0, 1024, ""],
+  max_load: [0, 1000, " %"],
+  min_free_mem_mb: [0, 1048576, " MB"],
+  max_remote: [0, 10000, ""],
+  priority: [1, 1000, ""],
+};
+const rangeText = ([min, max, unit]) => `Range: ${min} to ${max}${unit}`;
+
+/** The line below an input: its default, the allowed values and a button to go back to the default. */
+function fieldNote(fallback, range) {
+  if (fallback == null) return `<small class="muted"><span>${range}</span></small>`;
+  return `<small class="muted"><span>Default: ${fallback}</span>
+    <span>${range}</span><button type="button" data-reset hidden>Reset</button></small>`;
+}
+
+/** Shows the reset button of an input if its value is not the default. */
+function showReset(input) {
+  const button = input.closest("label, .field")?.querySelector("[data-reset]");
+  if (button) button.hidden = input.disabled || input.value.trim() === (input.dataset.default ?? "");
+}
+document.addEventListener("input", (e) => { if (e.target.matches("input")) showReset(e.target); });
+document.addEventListener("click", (e) => {
+  const button = e.target.closest?.("[data-reset]");
+  if (!button) return;
+  const input = button.closest("label, .field").querySelector("input");
+  input.value = input.dataset.default ?? "";
+  showChips(input);
+  showReset(input);
+  input.focus();
+});
+
+/** How much one step of the mouse wheel changes a setting (default: 1). */
+const WHEEL_STEPS = { max_load: 5, min_free_mem_mb: 256 };
+const WHEEL_PIXELS = 50; // touchpads send many small steps
+let wheel = { input: null, pixels: 0 };
+
+/** The next value of a number input in the direction `up`. */
+function nextValue(input, up) {
+  const step = WHEEL_STEPS[input.dataset.key ?? input.name] ?? 1, min = Number(input.min), max = Number(input.max);
+  if (input.value === "") return up ? Math.max(min, step) : "";
+  const value = Number(input.value);
+  const next = up ? (Math.floor(value / step) + 1) * step : (Math.ceil(value / step) - 1) * step;
+  return Math.min(max, Math.max(min, next));
+}
+
+document.addEventListener("wheel", (e) => {
+  const input = e.target.closest?.(".fields label")?.querySelector("input[type=number]");
+  if (!input || e.target !== input || input.disabled || e.ctrlKey || !e.deltaY) return;
+  e.preventDefault(); // the page stays in place
+  if (wheel.input !== input || Math.sign(wheel.pixels) !== Math.sign(e.deltaY)) wheel = { input, pixels: 0 };
+  wheel.pixels += e.deltaMode === WheelEvent.DOM_DELTA_PIXEL ? e.deltaY : Math.sign(e.deltaY) * WHEEL_PIXELS;
+  if (Math.abs(wheel.pixels) < WHEEL_PIXELS) return;
+  wheel.pixels = 0;
+  input.focus({ preventScroll: true }); // the farm settings are not refreshed while one has the focus
+  input.value = nextValue(input, e.deltaY < 0);
+  showReset(input);
+}, { passive: false });
+
+// The limits for all machines are not made by field()
+for (const label of document.querySelectorAll("label[data-help]")) {
+  const text = HELP[label.dataset.help];
+  label.title = text;
+  label.querySelector("input").setAttribute("aria-description", text);
+  label.querySelector("span").insertAdjacentHTML("beforeend", ` ${HELP_MARK}`);
+  const range = RANGES[label.dataset.range], input = label.querySelector("input");
+  [input.min, input.max] = range;
+  label.insertAdjacentHTML("beforeend", fieldNote(NO_LIMIT, rangeText(range)));
+}
+
+/** The default of the setting `key` as text. */
+function defaultText(key, { fallback, none = "", limit = false }) {
+  if (limit && fallback === 0) return NO_LIMIT;
+  if (fallback == null || fallback === "") return none;
+  return esc(fallback) + (RANGES[key]?.[2] ?? "");
+}
+
+/**
+ * An input for the setting `key` at `paths`. Only changed ones are saved.
+ * With `fallback`, the value used without this setting, it shows the value in
+ * use and the default below. `none` is the text for no such value. `help` is
+ * the name of its text in HELP. With `limit`, 0 means no limit.
+ */
 function field(label, paths, key, value, options = {}) {
-  const { kind = "number", placeholder = "", min = 1, max = "" } = options;
-  const limits = kind === "text" ? 'maxlength="200"' : `min="${min}" max="${max}"`;
-  return `<label>${label}<input type="${kind === "text" ? "text" : "number"}" data-paths="${esc(JSON.stringify(paths))}" data-key="${key}"
-    data-kind="${kind}" value="${esc(value ?? "")}" placeholder="${esc(placeholder)}" ${limits}${canEdit ? "" : " disabled"}></label>`;
+  const { kind = "number", fallback, none = "", help = key, range = "", limits = "" } = options;
+  const initial = fallback ?? "", shown = value ?? initial;
+  const numbers = RANGES[key];
+  const note = fieldNote("fallback" in options ? defaultText(key, options) : null, numbers ? rangeText(numbers) : range);
+  // A value set by a script may be above the range: it must not block saving the others
+  const allowed = numbers ? `min="${numbers[0]}" max="${Math.max(numbers[1], value ?? 0)}"` : limits;
+  const isDefault = String(shown) === String(initial);
+  return `<label ${helpTitle(help)}><span>${label} ${HELP_MARK}</span><input aria-description="${esc(HELP[help])}" type="${kind === "text" ? "text" : "number"}" data-paths="${esc(JSON.stringify(paths))}" data-key="${key}"
+    data-kind="${kind}" data-default="${esc(initial)}" value="${esc(shown)}" placeholder="${none}"
+    ${allowed}${canEdit ? "" : " disabled"}>${canEdit && !isDefault ? note.replace(" hidden>", ">") : note}</label>`;
 }
 
 function roleBox(name, text, paths, on) {
-  return `<legend><label class="role"><input type="checkbox" data-role="${name}" data-key="enabled" data-kind="flag"
-    data-paths="${esc(JSON.stringify(paths))}"${on ? " checked" : ""}${canEdit ? "" : " disabled"}><b>${text}</b></label></legend>`;
+  return `<legend><label class="role" ${helpTitle(name)}><input type="checkbox" aria-description="${esc(HELP[name])}" data-role="${name}" data-key="enabled" data-kind="flag"
+    data-paths="${esc(JSON.stringify(paths))}"${on ? " checked" : ""}${canEdit ? "" : " disabled"}><b>${text}</b> ${HELP_MARK}</label></legend>`;
 }
 
 const toPercent = (x) => x == null ? null : Math.round(x * 100);
-const ownDefault = (value) => `its own: ${value}`;
-const farmDefault = (value, unit) => value == null ? "farm: no limit" : `farm: ${value}${unit}`;
+
+/** `removable`: with a button to remove each pool. The last one has to stay. */
+function chips(pools, removable) {
+  const names = namesOf(pools);
+  const button = (p) => removable && names.length > 1
+    ? ` <button type="button" data-drop-pool="${esc(p)}" aria-label="Remove pool ${esc(p)}" title="Remove this pool">×</button>` : "";
+  return names.map((p) => `<span class="pill">${esc(p)}${button(p)}</span>`).join("") || "unknown";
+}
+
+/** The pools of a helper or the pool of an initiator. They are chosen in a dialog. */
+function poolField(label, path, value, own, help) {
+  const shown = value ?? own, several = help === "helper_pool";
+  return `<div class="field" ${helpTitle(help)}><span>${label} ${HELP_MARK}</span>
+    <input type="text" hidden data-paths="${esc(JSON.stringify(path))}" data-key="pool" data-kind="text" data-default="${esc(own)}" value="${esc(shown)}"${canEdit ? "" : " disabled"}>
+    <div class="chips"><span class="chips" data-chips>${chips(shown, several && canEdit)}</span>
+      <button type="button" class="small" data-choose="${several ? "several" : "one"}" aria-label="${several ? "Add or remove pools" : "Choose the pool"}"
+        title="${several ? "Add or remove pools" : "Choose the pool"}"${canEdit ? "" : " disabled"}>${several ? "+" : "Change"}</button></div>
+    <small class="muted"><span>Default: ${esc(namesOf(own).join(", ")) || "unknown"}</span>
+      <button type="button" data-reset${canEdit && shown !== own ? "" : " hidden"}>Reset</button></small></div>`;
+}
+
+function showChips(input) {
+  const field = input.closest(".field"), list = field?.querySelector("[data-chips]");
+  if (list) list.innerHTML = chips(input.value, canEdit && field.querySelector("[data-choose=several]"));
+}
+
+function dropPool(button) {
+  const field = button.closest(".field"), input = field.querySelector("input");
+  input.value = namesOf(input.value).filter((p) => p !== button.dataset.dropPool).join();
+  showChips(input);
+  showReset(input);
+  field.querySelector("[data-choose]").focus();
+}
+
+/** The input whose pools are in the dialog. */
+let poolInput = null;
+
+const usersOf = (pool) => ({
+  helpers: lastState.helpers.filter((h) => namesOf(h.pool).includes(pool)),
+  initiators: lastState.initiators.filter((i) => i.pool === pool),
+});
+const countOf = (n, what) => `${n} ${what}${n === 1 ? "" : "s"}`;
+
+function renderPoolChoice(chosen) {
+  const type = poolInput.several ? "checkbox" : "radio";
+  const names = [...new Set([...lastState.pools, ...chosen])];
+  $("pools-choice").innerHTML = names.map((p) => {
+    const { helpers } = usersOf(p);
+    return `<label class="choice"><input type="${type}" name="pool" value="${esc(p)}"${chosen.includes(p) ? " checked" : ""}>${esc(p)}
+      <small>${countOf(helpers.length, "helper")}</small></label>`;
+  }).join("");
+  poolInput.names = lastState.pools.join();
+}
+/** The order does not matter. */
+const samePools = (a, b) => namesOf(a).toSorted().join() === namesOf(b).toSorted().join();
+const chosenPools = () => [...$("pools-choice").querySelectorAll("input:checked")].map((i) => i.value);
+
+function openPoolChoice(button) {
+  const several = button.dataset.choose === "several";
+  poolInput = { input: button.closest(".field").querySelector("input"), several, names: "" };
+  $("pools-title").textContent = several ? "Pools of this helper" : "Pool of this initiator";
+  $("pools-note").textContent = several ? "The helper gets jobs from the machines of all chosen pools." : "The machine only gets helpers of this pool.";
+  $("pools-choice-msg").textContent = "";
+  renderPoolChoice(namesOf(poolInput.input.value));
+  $("pools-dialog").showModal();
+}
+
+function applyPoolChoice() {
+  const chosen = chosenPools(), { input } = poolInput, own = input.dataset.default;
+  if (!chosen.length) { $("pools-choice-msg").textContent = "Choose at least one pool."; return; }
+  input.value = samePools(chosen.join(), own) ? own : chosen.join();
+  showChips(input);
+  showReset(input);
+  $("pools-dialog").close();
+}
+
+/** The pools in the settings, and new ones in the open dialogs. */
+function renderPools() {
+  $("pools-form").querySelector("[type=submit]").disabled = $("pools-form").elements.name.disabled = !canEdit;
+  const html = lastState.pools.map((p) => {
+    const { helpers, initiators } = usersOf(p), fixed = p === "default";
+    let why = "";
+    if (fixed) why = "This pool is always there"; else if (helpers.length + initiators.length) why = "Machines use this pool";
+    const button = (text, attribute, reason) => `<button type="button" ${attribute}="${esc(p)}"
+      title="${reason}"${canEdit && !reason ? "" : " disabled"}>${text}</button>`;
+    return `<tr><td><button type="button" class="link" data-pool="${esc(p)}">${esc(p)}</button></td>
+      <td class="num">${button("Rename", "data-rename-pool", fixed ? why : "")} ${button("Remove", "data-remove-pool", why)}</td></tr>`;
+  }).join("");
+  const t = $("pools-list");
+  if (t.shown !== html) t.innerHTML = t.shown = html;
+  if ($("pools-dialog").open && poolInput.names !== lastState.pools.join()) renderPoolChoice(chosenPools());
+  if ($("members-dialog").open) renderMembers();
+}
+
+/** The machines in the settings, and the removed ones. */
+function renderRemoved() {
+  const current = machines.map((m) => `<tr><td><button type="button" class="link" data-open="${esc(m.name)}">${esc(m.name)}</button></td>
+    <td>${rolePills(m)}</td><td>${onlinePill(online(m))}</td>
+    <td class="num"><button type="button" data-remove="${esc(m.name)}"${canEdit ? "" : " disabled"}>Remove</button></td></tr>`).join("")
+    || '<tr><td class="empty">No machines yet.</td></tr>';
+  const all = $("member-list");
+  if (all.shown !== current) all.innerHTML = all.shown = current;
+  const { helpers, initiators } = lastState.removed;
+  const rows = [...helpers.map((name) => ["helper", name]), ...initiators.map((name) => ["initiator", name])];
+  const html = rows.map(([kind, name]) => `<tr><td><b>${esc(name)}</b></td><td class="muted">${kind}</td>
+    <td class="num"><button type="button" data-allow="${esc(pathOf(kind, name))}"${canEdit ? "" : " disabled"}>Allow again</button></td></tr>`).join("")
+    || '<tr><td class="empty">No machine is banned.</td></tr>';
+  const t = $("removed-list");
+  if (t.shown !== html) t.innerHTML = t.shown = html;
+}
+
+/** Asks in a dialog. Gives the text (`value`: ask for one) or true, and null if canceled. */
+function ask(title, html, ok, value) {
+  const dialog = $("ask-dialog"), form = $("ask-form"), input = form.elements.answer;
+  $("ask-title").textContent = title;
+  $("ask-text").innerHTML = html;
+  $("ask-ok").textContent = ok;
+  $("ask-label").hidden = value === undefined;
+  input.required = value !== undefined;
+  input.value = value ?? "";
+  return new Promise((resolve) => {
+    let answer = null;
+    form.onsubmit = (e) => {
+      e.preventDefault();
+      answer = value === undefined ? true : input.value.trim();
+      dialog.close();
+    };
+    dialog.onclose = () => resolve(answer);
+    dialog.showModal();
+    if (value === undefined) $("ask-ok").focus(); else input.select();
+  });
+}
+
+/** Asks before initiators get another pool, as each has only one. `changes`: { name, from, to }. */
+async function confirmInitiators(changes) {
+  if (!changes.length) return true;
+  const text = changes.map(({ name, from, to }) => `<p><b>${esc(name)}</b> uses the pool <b>${esc(from)}</b> now. This will be overwritten:
+    it will use <b>${esc(to)}</b> and no longer get helpers of <b>${esc(from)}</b>.</p>`).join("");
+  return await ask("Change the pool?", text, "Change pool") !== null;
+}
+
+const MEMBER_KINDS = [
+  { name: "Helpers", kind: "helper", note: "These helpers run jobs for the initiators of this pool. A helper can be in several pools." },
+  { name: "Initiators", kind: "initiator", note: "These machines get the helpers of this pool. An initiator always uses exactly one pool." },
+];
+/** The pool in the dialog, and its open tab. */
+let members = { pool: "", tab: 0 };
+
+function openMembers(pool) {
+  members = { pool, tab: 0 };
+  $("members-title").textContent = `Pool: ${pool}`;
+  selectMembers(0);
+  $("members-dialog").showModal();
+}
+
+function selectMembers(tab) {
+  members.tab = tab;
+  markTab("members", tab);
+  $("members-msg").textContent = "";
+  $("members-note").textContent = MEMBER_KINDS[tab].note;
+  renderMembers();
+}
+
+/** The pools of a machine without `pool`. The last one is always `default`. */
+const poolsWithout = (machine, pool) => namesOf(machine.pool).filter((p) => p !== pool).join() || "default";
+
+function renderMembers() {
+  const { kind } = MEMBER_KINDS[members.tab], { pool } = members;
+  const all = kind === "helper" ? lastState.helpers : lastState.initiators;
+  const isIn = (x) => namesOf(x.pool).includes(pool);
+  const html = all.filter(isIn).map((x) => {
+    const stuck = poolsWithout(x, pool) === x.pool, others = namesOf(x.pool).filter((p) => p !== pool);
+    return `<tr><td>${esc(x.name)} ${x.online ? "" : onlinePill(false)}</td>
+      <td class="muted">${others.length ? `also in ${esc(others.join(", "))}` : ""}</td>
+      <td class="num"><button type="button" data-remove-member="${esc(x.name)}"
+        title="${stuck ? "Every machine needs a pool. Add it to another one" : ""}"${canEdit && !stuck ? "" : " disabled"}>Remove</button></td></tr>`;
+  }).join("") || `<tr><td class="empty">No ${kind}s in this pool.</td></tr>`;
+  const free = all.filter((x) => !isIn(x));
+  const options = free.map((x) => `<option value="${esc(x.name)}">${esc(x.name)} (now in ${esc(namesOf(x.pool).join(", "))})</option>`).join("");
+  const list = $("members-list"), form = $("members-form"), select = form.elements.machine;
+  if (list.shown !== html) list.innerHTML = list.shown = html;
+  if (select.shown !== options) select.innerHTML = select.shown = options;
+  form.hidden = !canEdit || !free.length;
+}
+
+async function changeMember(name, add) {
+  const { kind } = MEMBER_KINDS[members.tab], { pool } = members, msg = $("members-msg");
+  const all = kind === "helper" ? lastState.helpers : lastState.initiators;
+  const x = all.find((y) => y.name === name);
+  if (!x) return;
+  let to = poolsWithout(x, pool);
+  if (add) to = kind === "helper" ? [...namesOf(x.pool), pool].join() : pool;
+  if (kind === "initiator" && !await confirmInitiators([{ name, from: x.pool, to }])) return;
+  const show = (text, cls) => { msg.textContent = text; msg.className = cls; };
+  try {
+    await post(pathOf(kind, name), { pool: samePools(to, x.own_pool) ? null : to });
+    await refresh();
+    show(add ? `Added ${name}.` : `Removed ${name}.`, "ok-text");
+  } catch (err) { show(err.message, "err"); }
+  updatePoolFields();
+}
+
+/** Shows changed pools in the machine dialog below, if it has no unsaved ones. */
+function updatePoolFields() {
+  if (!$("machine-dialog").open) return;
+  for (const input of $("machine-form").querySelectorAll('[data-key="pool"]')) {
+    const now = machineAt(JSON.parse(input.dataset.paths)[0])?.pool;
+    if (now === undefined || input.value !== input.defaultValue || input.value === now) continue;
+    input.value = input.defaultValue = now;
+    showChips(input);
+    showReset(input);
+    if ($("pools-dialog").open && poolInput.input === input) renderPoolChoice(namesOf(now));
+  }
+}
+
+/** The helper or initiator with this API path. */
+const machineAt = (path) => lastState.helpers.find((h) => pathOf("helper", h.name) === path) ??
+  lastState.initiators.find((i) => pathOf("initiator", i.name) === path);
+
+async function renamePool(name) {
+  const to = await ask(`Rename the pool ${name}`, "<p>All its machines stay in it.</p>", "Rename", name);
+  if (to === null || to === name) return;
+  await changePool("/api/pools/rename", name, `Renamed ${name} to ${to}.`, { to });
+  updatePoolFields();
+}
+
+async function changePool(path, name, done, more = {}) {
+  const msg = $("pools-msg");
+  try {
+    await post(path, { name, ...more });
+    await refresh();
+    msg.textContent = done;
+    msg.className = "ok-text";
+    return true;
+  } catch (err) { msg.textContent = err.message; msg.className = "err"; return false; }
+}
 
 function helperFields(h, farm) {
   const path = [pathOf("helper", h.name)], s = h.settings;
   return `<div class="fields">
-    ${field("Donated cores", path, "slots", s.slots, { min: 0, placeholder: ownDefault(h.own_slots || "?") })}
-    ${field("Max CPU load, in %", path, "max_load", toPercent(s.max_load), { kind: "percent", placeholder: farmDefault(toPercent(farm.max_load), " %") })}
-    ${field("Min free memory (MB)", path, "min_free_mem_mb", s.min_free_mem_mb, { placeholder: farmDefault(farm.min_free_mem_mb, " MB") })}
-    ${field("Pool", path, "pool", s.pool, { kind: "text", placeholder: ownDefault(h.own_pool || h.pool) })}</div>`;
+    ${field("Donated cores", path, "slots", s.slots, { fallback: h.own_slots || null, none: "unknown" })}
+    ${field("Max CPU load, in %", path, "max_load", toPercent(s.max_load), { kind: "percent", fallback: toPercent(farm.max_load) ?? 0, limit: true })}
+    ${field("Min free memory (MB)", path, "min_free_mem_mb", s.min_free_mem_mb, { fallback: farm.min_free_mem_mb ?? 0, limit: true })}
+    ${poolField("Pools", path, s.pool, h.own_pool, "helper_pool")}</div>`;
 }
 
 function initiatorFields(i, farm) {
   const path = [pathOf("initiator", i.name)], s = i.settings;
   return `<p class="muted">${esc(i.name)}</p><div class="fields">
-    ${field("Max jobs on helpers", path, "max_remote", s.max_remote, { placeholder: farmDefault(farm.max_remote_per_initiator, "") })}
-    ${field("Priority (1 to 1000)", path, "priority", s.priority, { max: 1000, placeholder: ownDefault(i.own_priority) })}
-    ${field("Pool", path, "pool", s.pool, { kind: "text", placeholder: ownDefault(i.own_pool || i.pool) })}</div>`;
+    ${field("Max jobs on helpers", path, "max_remote", s.max_remote, { fallback: farm.max_remote_per_initiator ?? 0, limit: true })}
+    ${field("Priority", path, "priority", s.priority, { fallback: i.own_priority })}
+    ${poolField("Pool", path, s.pool, i.own_pool, "initiator_pool")}</div>`;
 }
 
 function renderMachineForm(m) {
   const helper = m.helper ? [pathOf("helper", m.helper.name)] : [];
   const initiators = m.initiators.map((i) => pathOf("initiator", i.name));
   const farm = lastState.settings;
-  $("machine-form").innerHTML = `<div class="fields">${field("Comment", [...helper, ...initiators], "comment", commentOf(m), { kind: "text" })}</div>
+  $("machine-form").innerHTML = `<div class="fields">${field("Comment", [...helper, ...initiators], "comment", commentOf(m), { kind: "text", range: "Up to 200 characters", limits: 'maxlength="200"' })}</div>
     <fieldset>${roleBox("helper", "Helper: runs jobs for other machines", helper, isHelper(m))}
       ${m.helper ? helperFields(m.helper, farm) : '<p class="muted">Not set up on this machine.</p>'}</fieldset>
     <fieldset>${roleBox("initiator", "Initiator: its own builds use the farm", initiators, isInitiator(m))}
       ${m.initiators.map((i) => initiatorFields(i, farm)).join("") || '<p class="muted">Not set up on this machine.</p>'}</fieldset>`;
   $("machine-save").innerHTML = `<button class="primary" type="submit" form="machine-form"${canEdit ? "" : " disabled"}>Save</button>
-      ${canEdit && !online(m) ? '<button type="button" id="machine-remove">Remove from the list</button>' : ""}
+      ${canEdit ? '<button type="button" id="machine-remove">Remove from the farm</button>' : ""}
       <output id="machine-msg"></output>`;
 }
 
@@ -894,7 +1415,9 @@ function showMachine(name) {
 function fieldValue(input) {
   if (input.dataset.kind === "flag") return input.checked;
   const text = valueOrNull(input.value);
-  if (text === null || input.dataset.kind === "text") return text;
+  // The default is not saved, so the setting follows it when it changes
+  if (text === null || text === input.dataset.default) return null;
+  if (input.dataset.kind === "text") return text;
   return input.dataset.kind === "percent" ? Number(text) / 100 : Number(text);
 }
 
@@ -908,6 +1431,11 @@ async function saveMachine() {
     }
   }
   const show = (text, cls) => { $("machine-msg").textContent = text; $("machine-msg").className = cls; };
+  const moved = [...changes].filter(([path, body]) => "pool" in body && path.startsWith("/api/initiators/")).map(([path, body]) => {
+    const i = machineAt(path);
+    return { name: i.name, from: i.pool, to: body.pool ?? (i.own_pool || "default") };
+  });
+  if (!await confirmInitiators(moved.filter((m) => m.from !== m.to))) { show("Nothing was saved.", "muted"); return; }
   try {
     for (const [path, body] of changes) await post(path, body);
     await refresh();
@@ -918,17 +1446,24 @@ async function saveMachine() {
   } catch (err) { show(err.message, "err"); }
 }
 
-/** Forgets an offline machine and its settings. */
+/** Removes a machine and its settings, also a connected one. */
 async function removeMachine(m) {
-  if (!confirm(`Remove ${m.name} and its settings? If it connects again, it is back in the list.`)) return;
+  const msg = $($("machine-dialog").open ? "machine-msg" : "removed-msg");
+  const now = online(m) ? "It is connected now and will be disconnected. Its running jobs finish. " : "";
+  const text = `<p>${now}<b>${esc(m.name)}</b> gets no jobs and no helpers from this farm any more. Its settings are deleted.</p>
+    <p>It is then banned: it can't connect again until you allow it in <b>Settings</b>, <b>Machines</b>, or it joins with a new code.</p>
+    <p class="muted">corefarm stays installed on the machine.</p>`;
+  if (await ask(`Remove ${m.name}?`, text, "Remove") === null) return;
   try {
     if (m.helper) await post(`${pathOf("helper", m.helper.name)}/forget`, {});
     for (const i of m.initiators) await post(`${pathOf("initiator", i.name)}/forget`, {});
     $("machine-dialog").close();
     await refresh();
+    msg.textContent = `Removed ${m.name}.`;
+    msg.className = "ok-text";
   } catch (err) {
-    $("machine-msg").textContent = err.message;
-    $("machine-msg").className = "err";
+    msg.textContent = err.message;
+    msg.className = "err";
   }
 }
 
@@ -962,10 +1497,10 @@ const BUILDS_PER_PAGE = 20;
 const BUILDS_SENT = 200;
 let buildPage = 0;
 
-const buildHead = new ListHead($("build-head"), BUILD_COLUMNS, { column: 0, down: true }, () => showBuildPage(0));
+const buildHead = new ListHead($("build-head"), BUILD_COLUMNS, { column: 0, down: true }, () => showBuildPage(0), "builds-hidden-columns");
 
 const buildCell = (c, b) => c.html?.(b) ?? esc((c.text ?? c.value)(b));
-const buildRow = (b) => `<tr data-id="${b.id}">` + BUILD_COLUMNS.map((c) =>
+const buildRow = (b) => `<tr data-id="${b.id}">` + buildHead.shown.map((c) =>
   `<td${c.num ? ' class="num"' : ""}>${buildCell(c, b)}</td>`).join("") + "</tr>";
 
 /** The same as in its row, for the dialog. The title has the number. */
@@ -984,14 +1519,14 @@ function renderBuilds(builds) {
   const first = buildPage * BUILDS_PER_PAGE, rows = list.slice(first, first + BUILDS_PER_PAGE);
   buildHead.render();
   const none = builds.length ? "No build matches the filters." : "No builds reported yet.";
-  const html = rows.map(buildRow).join("") || `<tr><td class="empty" colspan="${BUILD_COLUMNS.length}">${none}</td></tr>`;
+  const html = rows.map(buildRow).join("") || `<tr><td class="empty" colspan="${buildHead.shown.length}">${none}</td></tr>`;
   const t = $("builds");
   // Only on a change, so clicks and the focus survive.
   if (t.shown !== html) t.innerHTML = t.shown = html;
   $("build-pages").hidden = !builds.length;
   $("build-previous").disabled = buildPage === 0;
   $("build-next").disabled = first + rows.length >= list.length;
-  const which = builds.length < BUILDS_SENT ? "" : ` (the newest ${BUILDS_SENT}; builds.csv has all)`;
+  const which = builds.length < BUILDS_SENT ? "" : ` (the newest ${BUILDS_SENT}; the download has all)`;
   $("build-range").textContent = `${rows.length ? first + 1 : 0}–${first + rows.length} of ${list.length}${which}`;
 }
 
@@ -1008,25 +1543,50 @@ function compareJobs(a, b) {
 
 /** The jobs of the build in the dialog. */
 let shownJobs = [];
-const openCommands = new Map(); // id -> text, for the jobs whose command is shown
+const JOB_COLORS = { remote: "ok", cached: "ok", local: "off", fallback: "warn" };
+const jobPill = (j) => `<span class="pill ${j.success ? JOB_COLORS[j.outcome] || "off" : "bad"}">${esc(j.outcome)}${j.success ? "" : ", failed"}</span>`;
 
-/** The row below a job with its command. */
-function commandRow(id) {
-  if (!openCommands.has(id)) return "";
-  return `<tr><td colspan="6"><div class="copy"><pre id="command-${id}">${esc(openCommands.get(id))}</pre>
-    <button data-copy="command-${id}">Copy</button></div></td></tr>`;
+/** Why the command of a job is not there. */
+function noCommand(j) {
+  if (j.outcome === "local") return "The job ran on the initiator itself. Only jobs that were given to a helper have their command here.";
+  if (j.outcome === "cached") return "The result came from the cache. Only jobs that were given to a helper have their command here.";
+  return "The command is not known any more. The coordinator keeps the newest ones, and only until it restarts.";
 }
 
-async function toggleCommand(id) {
-  if (!openCommands.delete(id)) {
-    const build = selectedBuild;
-    let text;
-    try { text = (await getJson(`/api/commands/${id}`)).command; } catch (e) { text = e.message; }
-    if (build !== selectedBuild) return;
-    openCommands.set(id, text);
-  }
-  renderJobs(shownJobs);
-  document.querySelector(`[data-command="${id}"]`)?.focus();
+let shownJob = null;
+
+/** Opens the dialog of the job number `index` in the open build. */
+async function openJob(index) {
+  const j = shownJobs[index];
+  if (!j) return;
+  shownJob = j;
+  const from = (ms) => ms ? new Date(ms).toLocaleString() : "";
+  const facts = [
+    ["Result", jobPill(j)],
+    ["Ran on", esc(j.outcome === "cached" ? "result cache" : j.host || j.initiator)],
+    [j.outcome === "fallback" ? "Why it fell back" : "Details", esc(j.detail)],
+    ["Slot", j.lane == null ? "" : `#${j.lane + 1}`],
+    ["Started", from(j.started_ms)],
+    ["Finished", from(j.started_ms + j.millis)],
+    ["Time", fmtDur(j.millis)],
+    ["Served to the helper", j.served_bytes ? fmtBytes(j.served_bytes) : ""],
+    ["Initiator", esc(j.initiator)],
+    ["Build", esc(j.tag ? `${j.build}: ${j.tag.command}` : j.build)],
+    ["Directory of the build", esc(j.tag?.cwd)],
+  ];
+  $("job-title").textContent = `Job: ${j.label}`;
+  $("job-facts").innerHTML = facts.filter(([, v]) => v).map(([k, v]) => `<div><dt>${k}</dt><dd>${v}</dd></div>`).join("");
+  const show = (command, note) => {
+    $("job-copy").hidden = !command;
+    $("job-command").textContent = command;
+    $("job-no-command").textContent = note;
+  };
+  show("", j.command ? "Loading…" : noCommand(j));
+  $("job-dialog").showModal();
+  if (!j.command) return;
+  let command = "", note = "";
+  try { ({ command } = await getJson(`/api/commands/${j.command}`)); } catch (e) { note = e.message; }
+  if (shownJob === j) show(command, note);
 }
 
 function renderJobs(jobs) {
@@ -1035,16 +1595,13 @@ function renderJobs(jobs) {
   const shown = jobs.toSorted(compareJobs).slice(0, JOBS_SHOWN);
   const count = shown.length < jobs.length ? `the first ${shown.length} of ${jobs.length}` : `${jobs.length}`;
   $("build-jobs-note").textContent = `${count}: failed ones first, then fallbacks, then the slowest`;
-  const cls = { remote: "ok", cached: "ok", local: "off", fallback: "warn" };
   $("build-jobs").innerHTML = shown.map((j) => {
     const detail = j.detail.length > 70 ? j.detail.slice(0, 70) + "…" : j.detail;
-    const ran = j.success ? esc(j.outcome) : esc(j.outcome) + ", failed";
-    return `<tr>
-      <td class="muted">${fmtTime(j.finished)}</td><td>${esc(j.label)}
-        ${j.command ? `<button class="small" data-command="${j.command}" aria-expanded="${openCommands.has(j.command)}">Command</button>` : ""}</td>
-      <td><span class="pill ${j.success ? cls[j.outcome] || "off" : "bad"}">${ran}</span></td>
+    return `<tr data-job="${jobs.indexOf(j)}">
+      <td class="muted">${fmtTime(j.finished)}</td><td><button class="link">${esc(j.label)}</button></td>
+      <td>${jobPill(j)}</td>
       <td class="muted" title="${esc(j.detail)}">${esc(detail)}</td>
-      <td class="num">${fmtDur(j.millis)}</td><td class="num">${j.served_bytes ? fmtBytes(j.served_bytes) : ""}</td></tr>${commandRow(j.command)}`;
+      <td class="num">${fmtDur(j.millis)}</td><td class="num">${j.served_bytes ? fmtBytes(j.served_bytes) : ""}</td></tr>`;
   }).join("");
 }
 
@@ -1052,19 +1609,25 @@ function renderSettings(s) {
   const f = $("farm-form");
   for (const el of f.elements) el.disabled = !canEdit;
   if (f.contains(document.activeElement)) return;
-  for (const k of ["max_remote_per_initiator", "min_free_mem_mb"]) f.elements[k].value = s[k] ?? "";
-  f.elements.max_load.value = s.max_load == null ? "" : Math.round(s.max_load * 100);
+  for (const k of ["max_remote_per_initiator", "min_free_mem_mb"]) f.elements[k].value = s[k] ?? 0;
+  f.elements.max_load.value = Math.round((s.max_load ?? 0) * 100);
+  f.querySelectorAll("input").forEach(showReset);
 }
 
 function renderTiles(st) {
   const t = st.totals;
   const hitRate = t.jobs ? Math.round((100 * t.cached) / t.jobs) + " %" : "–";
   const saved = stats ? fmtDur(stats.totals.saved_ms) : "–";
+  const initiators = st.initiators.filter((i) => i.online);
+  // One that is switched off runs its jobs itself.
+  const queued = sum(initiators.filter((i) => i.settings.enabled), (i) => i.demand.waiting);
   $("tiles").innerHTML = [
-    [t.helpers_online, "helpers online"], [t.slots_offered, "slots offered"], [t.running, "jobs running"],
-    [t.demand, "demand (remote jobs wanted)"], [t.jobs, "jobs reported"], [t.remote, "ran on helpers"],
+    [initiators.length, "initiators online"], [t.helpers_online, "helpers online"],
+    [t.slots_offered, "cores in the farm", "The slots of all helpers that take jobs now. Each slot runs one job at a time."],
+    [t.running, "jobs running"],
+    [queued, "jobs queued", "Jobs that wait for a helper, or run on their own machine because no helper was free."], [t.jobs, "jobs finished"], [t.remote, "ran on helpers"],
     [hitRate, "cache hits"], [saved, "estimated time saved"],
-  ].map(([v, k]) => `<div class="tile"><div class="v">${esc(v)}</div><div class="k">${k}</div></div>`).join("");
+  ].map(([v, k, help = ""]) => `<div class="tile" title="${esc(help)}"><div class="v">${esc(v)}</div><div class="k">${k}</div></div>`).join("");
 }
 
 // --- "Add a machine" dialog --------------------------------------------------
@@ -1262,6 +1825,8 @@ function render(st) {
   renderMachines();
   renderMachineDialog();
   renderSettings(st.settings);
+  renderPools();
+  renderRemoved();
   renderBuilds(st.builds);
   $("meta").textContent = st.update?.pin ? `updates pinned to ${st.update.pin}` : "";
   $("version").textContent = `corefarm ${st.version}`;
@@ -1325,12 +1890,12 @@ function renderTimeline(detail) {
     const name = l[1] === "cache" ? "cache hits" : `${l[1]} #${l[2] + 1}`;
     svg += `<text x="4" y="${i * TL_ROW + 13}">${esc(name.length > 24 ? name.slice(0, 23) + "…" : name)}</text>`;
   });
-  for (const j of jobs) {
+  for (const [number, j] of jobs.entries()) {
     const row = index.get(laneOf(j).join("\u0000"));
     const w = Math.max(2, (j.millis / span) * plot);
     const where = j.host || (j.outcome === "cached" ? "result cache" : "this machine");
     const tip = `${j.label}\n${j.outcome}${j.success ? "" : " (failed)"} on ${where}\n${fmtDur(j.millis)}${j.detail ? "\n" + j.detail : ""}`;
-    svg += `<rect class="${barClass(j)}" x="${x(j.started_ms).toFixed(1)}" y="${row * TL_ROW + 3}" width="${w.toFixed(1)}" height="${TL_ROW - 6}" rx="2"><title>${esc(tip)}</title></rect>`;
+    svg += `<rect data-job="${number}" class="${barClass(j)}" x="${x(j.started_ms).toFixed(1)}" y="${row * TL_ROW + 3}" width="${w.toFixed(1)}" height="${TL_ROW - 6}" rx="2"><title>${esc(tip)}</title></rect>`;
   }
   $("timeline").innerHTML = `<svg viewBox="0 0 ${TL_WIDTH} ${height + TL_AXIS}" role="img" aria-label="build timeline">${svg}</svg>`;
 }
@@ -1342,7 +1907,6 @@ function openBuild(id) {
   $("build-json").href = `/api/builds/${id}`;
   $("build-json").download = `corefarm-build-${id}.json`;
   $("build-details").open = false;
-  openCommands.clear();
   renderJobs([]);
   $("build-dialog").showModal();
   refreshTimeline(true);
@@ -1387,7 +1951,7 @@ function renderUtilization(samples) {
     ${polyline(pts("busy"), "l-busy", true, H)}${polyline(pts("offered"), "l-offered", false, H)}${polyline(pts("demand"), "l-demand", false, H)}`;
   $("util").innerHTML = `<svg viewBox="0 0 ${W} ${H + 20}" role="img" aria-label="farm utilization">${svg}</svg>`;
   const avg = samples.reduce((a, s) => a + (s.offered ? s.busy / s.offered : 0), 0) / samples.length;
-  $("util-range").textContent = `last ${fmtDur(span * 1000)} · average use of offered slots ${Math.round(avg * 100)} %`;
+  $("util-range").textContent = `last ${fmtDur(span * 1000)} · average use of the cores ${Math.round(avg * 100)} %`;
 }
 
 function renderReasons(list) {
@@ -1397,11 +1961,33 @@ function renderReasons(list) {
   t.innerHTML = list.map((r) => `<tr><td class="num">${r.count}</td><td title="${esc(r.reason)}">${esc(r.reason.length > 90 ? r.reason.slice(0, 90) + "…" : r.reason)}</td></tr>`).join("");
 }
 
-function renderAudit(list) {
+const AUDIT_COLUMNS = [
+  { name: "When", value: (a) => a.time, text: (a) => fmtDateTime(a.time) },
+  { name: "Who", value: (a) => a.user },
+  { name: "What", value: (a) => a.action },
+  { name: "Change", value: (a) => a.detail },
+];
+let auditLog = [];
+const auditHead = new ListHead($("audit-head"), AUDIT_COLUMNS, { column: 0, down: true }, renderAudit);
+$("audit-search").addEventListener("input", renderAudit);
+
+/** Every word of the search must be in one of the columns. */
+function auditFits(a, words) {
+  const text = AUDIT_COLUMNS.map((c) => (c.text ?? c.value)(a)).join("\n").toLowerCase();
+  return words.every((w) => text.includes(w));
+}
+
+function renderAudit() {
+  const words = $("audit-search").value.toLowerCase().split(/\s+/).filter(Boolean);
+  const list = auditHead.apply(auditLog.filter((a) => auditFits(a, words)));
+  auditHead.render();
+  $("audit-count").textContent = list.length === auditLog.length ? `${list.length} changes` : `${list.length} of ${auditLog.length} changes`;
+  const none = auditLog.length ? "No change matches." : "No changes yet.";
+  const html = list.map((a) => `<tr><td class="muted">${esc(fmtDateTime(a.time))}</td><td>${esc(a.user)}</td>
+    <td>${esc(a.action)}</td><td class="muted" title="${esc(a.detail)}">${esc(a.detail.length > 60 ? a.detail.slice(0, 60) + "…" : a.detail)}</td></tr>`).join("")
+    || `<tr><td class="empty" colspan="${AUDIT_COLUMNS.length}">${none}</td></tr>`;
   const t = $("audit");
-  if (!list.length) { t.innerHTML = '<tr><td class="empty" colspan="4">No changes yet.</td></tr>'; return; }
-  t.innerHTML = list.slice(0, 50).map((a) => `<tr><td class="muted">${esc(fmtDateTime(a.time))}</td><td>${esc(a.user)}</td>
-    <td>${esc(a.action)}</td><td class="muted" title="${esc(a.detail)}">${esc(a.detail.length > 60 ? a.detail.slice(0, 60) + "…" : a.detail)}</td></tr>`).join("");
+  if (t.shown !== html) t.innerHTML = t.shown = html;
 }
 
 async function refreshStats() {
@@ -1410,7 +1996,8 @@ async function refreshStats() {
     stats = s;
     renderUtilization(s.utilization);
     renderReasons(s.fallback_reasons);
-    renderAudit(audit);
+    auditLog = audit;
+    renderAudit();
     if (lastState) { renderTiles(lastState); renderMachines(); }
   } catch (e) { console.warn(e); }
 }
@@ -1451,6 +2038,9 @@ $("machine-form").addEventListener("change", (e) => {
   openAddDialog(role, m.name, systemOf(m));
 });
 $("machine-dialog").addEventListener("click", (e) => {
+  const choose = e.target.closest("[data-choose]");
+  if (choose) openPoolChoice(choose);
+  if (e.target.dataset.dropPool) dropPool(e.target);
   if (e.target.id === "machine-remove") removeMachine(shownMachine());
   if (e.target.dataset.upgrade) upgradeMachine(e.target);
   if (e.target.matches("button.fix")) openFixDialog(shownMachine().helper);
@@ -1461,7 +2051,11 @@ $("builds").addEventListener("click", (e) => {
   if (row) openBuild(Number(row.dataset.id));
 });
 $("build-jobs").addEventListener("click", (e) => {
-  if (e.target.dataset.command) toggleCommand(Number(e.target.dataset.command));
+  const row = e.target.closest("tr[data-job]");
+  if (row) openJob(Number(row.dataset.job));
+});
+$("timeline").addEventListener("click", (e) => {
+  if (e.target.dataset.job) openJob(Number(e.target.dataset.job));
 });
 $("build-previous").addEventListener("click", () => showBuildPage(buildPage - 1));
 $("build-next").addEventListener("click", () => showBuildPage(buildPage + 1));
@@ -1491,8 +2085,11 @@ $("farm-form").addEventListener("submit", async (e) => {
 function setUpDialog(id) {
   const dialog = $(`${id}-dialog`);
   $(`${id}-close`).addEventListener("click", () => dialog.close());
+  // Selecting text over several parts of the dialog also ends with a click on it.
+  let pressed = null;
+  dialog.addEventListener("pointerdown", (e) => { pressed = e.target; });
   dialog.addEventListener("click", (e) => {
-    if (e.target === dialog) dialog.close(); // the backdrop
+    if (e.target === dialog && pressed === dialog) dialog.close(); // the backdrop
     if (e.target.matches("[data-copy]")) copyText(e.target);
   });
 }
@@ -1519,6 +2116,51 @@ setUpTabs("add", SYSTEMS, selectSystem);
 setUpTabs("fix", FIXES, selectFix);
 setUpDialog("machine");
 setUpDialog("build");
+setUpDialog("pools");
+setUpDialog("job");
+setUpDialog("columns");
+$("build-columns").addEventListener("click", () => openColumns(buildHead, "Columns of the builds"));
+$("machine-columns").addEventListener("click", () => openColumns(machineHead, "Columns of the machines"));
+$("columns-list").addEventListener("change", () => {
+  columnsOf.hide([...$("columns-list").querySelectorAll("input:not(:checked)")].map((i) => i.value));
+  columnsOf.changed();
+});
+$("columns-all").addEventListener("click", () => { columnsOf.hide([]); renderColumnChoice(); columnsOf.changed(); });
+$("pools-choice").addEventListener("submit", (e) => { e.preventDefault(); applyPoolChoice(); });
+$("pools-manage").addEventListener("click", () => openSettings(settingsTabs.indexOf("Pools")));
+$("pools-form").addEventListener("submit", async (e) => {
+  e.preventDefault();
+  const input = e.target.elements.name, name = input.value.trim();
+  if (await changePool("/api/pools", name, `Added ${name}.`)) input.value = "";
+});
+$("pools-list").addEventListener("click", (e) => {
+  const { pool, renamePool: old, removePool: name } = e.target.dataset;
+  if (pool) openMembers(pool);
+  if (old) renamePool(old);
+  if (name) changePool("/api/pools/remove", name, `Removed ${name}.`);
+});
+setUpTabs("members", MEMBER_KINDS, selectMembers);
+setUpDialog("ask");
+$("member-list").addEventListener("click", (e) => {
+  const { open, remove } = e.target.dataset;
+  if (open) showMachine(open);
+  if (remove) removeMachine(machines.find((m) => m.name === remove));
+});
+$("removed-list").addEventListener("click", async (e) => {
+  const path = e.target.dataset.allow, msg = $("removed-msg");
+  if (!path) return;
+  try {
+    await post(`${path}/allow`, {});
+    await refresh();
+    msg.textContent = "Allowed. If the machine is running, it connects within seconds.";
+    msg.className = "ok-text";
+  } catch (err) { msg.textContent = err.message; msg.className = "err"; }
+});
+$("members-form").addEventListener("submit", (e) => { e.preventDefault(); changeMember(e.target.elements.machine.value, true); });
+$("members-list").addEventListener("click", (e) => {
+  const name = e.target.dataset.removeMember;
+  if (name) changeMember(name, false);
+});
 $("add").addEventListener("click", () => openAddDialog());
 $("password-form").addEventListener("submit", async (e) => {
   e.preventDefault();
@@ -1589,7 +2231,7 @@ $("logout").addEventListener("click", async () => {
   location.href = "/login";
 });
 
-let settingsTabs = ["Farm"];
+let settingsTabs = ["Farm", "Machines", "Pools"];
 function selectSettings(index) {
   markTab("settings", index);
   for (const part of $("settings-panel").children) part.hidden = part.dataset.tab !== settingsTabs[index];
@@ -1606,7 +2248,7 @@ if (hasLogin) settingsTabs.push("Account");
 setUpTabs("settings", settingsTabs.map((name) => ({ name })), selectSettings);
 function openSettings(tab) {
   const busy = $("upgrade-form").querySelector("button[type=submit]").disabled;
-  for (const id of ["farm-msg", "release-msg", "upgrade-msg", "password-msg"]) if (!busy || id !== "upgrade-msg") $(id).textContent = "";
+  for (const id of ["farm-msg", "pools-msg", "removed-msg", "release-msg", "upgrade-msg", "password-msg"]) if (!busy || id !== "upgrade-msg") $(id).textContent = "";
   $("password-form").reset();
   selectSettings(tab);
   $("settings-dialog").showModal();

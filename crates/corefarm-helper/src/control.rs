@@ -13,6 +13,7 @@ use anyhow::{Context, Result, bail};
 use corefarm_proto::failover::{self, RECHECK_PRIMARY};
 use corefarm_proto::{
     Conn, CoordReply, CoordRequest, HelperInfo, HelperStatus, PROTOCOL_VERSION, read_frame, write_frame,
+    write_frame_with,
 };
 
 /// How often the helper re-evaluates its state and reports to the coordinator.
@@ -477,7 +478,7 @@ fn connect(addr: &str, tls: &Option<Arc<rustls::ClientConfig>>) -> Result<Box<dy
 
 fn register(addr: &str, link: &CoordinatorLink) -> Result<Box<dyn Conn>> {
     let mut c = connect(addr, &link.tls)?;
-    write_frame(
+    write_frame_with(
         &mut c,
         &CoordRequest::HelperRegister {
             version: PROTOCOL_VERSION,
@@ -487,6 +488,7 @@ fn register(addr: &str, link: &CoordinatorLink) -> Result<Box<dyn Conn>> {
             info: link.info.clone(),
             pool: link.pool.clone(),
         },
+        &corefarm_proto::machine::info(),
     )?;
     match read_frame(&mut c)? {
         CoordReply::Welcome => Ok(c),

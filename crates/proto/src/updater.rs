@@ -28,8 +28,9 @@ use std::time::Duration;
 
 use anyhow::{Context, Result, bail};
 
+use crate::machine::{AUTO_UPDATE, MachineInfo};
 use crate::update::{AgentBuild, PACKAGE, Sha256, UpdateOffer, binary_name, verify};
-use crate::{Conn, CoordReply, CoordRequest, read_frame, write_frame};
+use crate::{Conn, CoordReply, CoordRequest, read_frame, write_frame, write_frame_with};
 
 /// How often an agent asks for a newer build.
 pub const CHECK_INTERVAL: Duration = Duration::from_secs(10 * 60);
@@ -193,7 +194,11 @@ impl Agent {
     /// Asks one coordinator what it has for `build`.
     fn ask(&self, addr: &str, build: &AgentBuild) -> Result<Option<UpdateOffer>> {
         let mut c = self.connect(addr)?;
-        write_frame(&mut c, &CoordRequest::UpdateCheck { build: build.clone(), want: self.policy.pin.clone() })?;
+        // The web UI says why there is no upgrade.
+        let off = self.policy.install == Install::Never;
+        let about: MachineInfo = off.then(|| (AUTO_UPDATE.to_owned(), "off".to_owned())).into_iter().collect();
+        let check = CoordRequest::UpdateCheck { build: build.clone(), want: self.policy.pin.clone() };
+        write_frame_with(&mut c, &check, &about)?;
         // Coordinators without update support close the connection.
         match read_frame(&mut c).context("no answer (coordinator without update support?)")? {
             CoordReply::Update(offer) => Ok(offer),

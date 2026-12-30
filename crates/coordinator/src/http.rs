@@ -57,10 +57,9 @@ impl Response {
         Response::new(200, "text/html; charset=utf-8", body.as_bytes().to_vec())
     }
 
-    /// A CSV download named `filename`.
-    pub fn csv(body: String, filename: &str) -> Response {
-        Response::new(200, "text/csv; charset=utf-8", body.into_bytes())
-            .with_header("Content-Disposition", format!("attachment; filename=\"{filename}\""))
+    /// The same as a download named `filename`.
+    pub fn json_file(value: &impl serde::Serialize, filename: &str) -> Response {
+        Response::json(value).with_header("Content-Disposition", format!("attachment; filename=\"{filename}\""))
     }
 
     pub fn redirect(location: &str) -> Response {

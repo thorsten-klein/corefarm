@@ -68,6 +68,20 @@ fn env_flag(name: &str) -> Option<bool> {
     parse_flag(&std::env::var(name).ok()?)
 }
 
+/// A number from the environment; anything else is unset.
+pub fn env_number(name: &str) -> Option<usize> {
+    let value = std::env::var(name).ok().filter(|v| !v.trim().is_empty())?;
+    let number = parse_number(&value);
+    if number.is_none() {
+        eprintln!("[corefarmd] {name}={value} is not a number, ignoring it");
+    }
+    number
+}
+
+fn parse_number(v: &str) -> Option<usize> {
+    v.trim().parse().ok()
+}
+
 fn parse_flag(v: &str) -> Option<bool> {
     match v.trim().to_ascii_lowercase().as_str() {
         "0" | "false" | "no" | "off" => Some(false),
@@ -157,6 +171,15 @@ pub fn is_timeout(e: &anyhow::Error) -> bool {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn numbers() {
+        assert_eq!(parse_number(" 4 "), Some(4));
+        assert_eq!(parse_number("0"), Some(0));
+        for bad in ["", "-1", "4.5", "many"] {
+            assert_eq!(parse_number(bad), None, "{bad}");
+        }
+    }
 
     fn secs(v: &[u64]) -> Vec<Duration> {
         v.iter().map(|s| Duration::from_secs(*s)).collect()

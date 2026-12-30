@@ -91,23 +91,23 @@ def test_upgrade_button(farm, bin_dir, tmp_path):
     try:
         start("ann", "")
         start("bob", "[daemon]\nauto_update = false\n")
-        for name in daemons:
+        for name, why in {"ann": "has no newer version", "bob": "auto_update = false"}.items():
             wait_for(lambda n=name: view(n).get("version"), f"the version of {name}")
             status, answer = c.api(f"/api/initiators/{name}@box/upgrade", {})
-            assert (status, "no newer version" in str(answer)) == (409, True), answer
+            assert (status, why in str(answer)) == (409, True), answer
+            assert why in view(name)["not_upgradable"]
         # A new release shows up without a new check of the agents.
         add_release(bin_dir, tmp_path, "corefarmd")
         for name in daemons:
             wait_for(lambda n=name: view(n)["update"] == NEW_VERSION, f"the offer for {name}", timeout=40)
         assert view("ann")["version"] != NEW_VERSION, "it does not upgrade on its own"
-        for name in daemons:
-            status, answer = c.api(f"/api/initiators/{name}@box/upgrade", {})
-            assert (status, answer) == (200, {"version": NEW_VERSION})
-            assert view(name)["upgrading"]
+        assert view("ann")["not_upgradable"] is None
+        assert c.api("/api/initiators/bob@box/upgrade", {})[0] == 409
+        assert c.api("/api/initiators/ann@box/upgrade", {}) == (200, {"version": NEW_VERSION})
+        assert view("ann")["upgrading"]
         wait_for(lambda: view("ann")["version"] == NEW_VERSION, "ann to upgrade", timeout=40)
         assert view("ann")["update"] is None
         assert not view("ann")["upgrading"]
-        wait_for(lambda: "auto_update is off" in daemons["bob"].text(), "bob to refuse")
         assert view("bob")["version"] != NEW_VERSION
         assert c.api("/api/initiators/nobody@box/upgrade", {})[0] == 409
         assert any("upgrade to 9.9.9" in str(e) for e in c.api("/api/audit")[1])

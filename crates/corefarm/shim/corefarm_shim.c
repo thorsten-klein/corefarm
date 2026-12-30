@@ -3,7 +3,9 @@
  *
  * Loaded into the build tool's process tree by `corefarm run`. When a process
  * is about to exec a program whose file name is listed in $COREFARM_INTERCEPT
- * (colon-separated), the exec is redirected to the corefarm wrapper. The entry
+ * (colon-separated), the exec is redirected to the corefarm wrapper. An entry
+ * can be a path. Only its file name counts here, the wrapper checks the rest
+ * and the excluded programs (programs.rs). The entry
  * "@compilers" stands for every C/C++ compiler name, wherever the program
  * lives: cc, gcc, g++, c++, clang, clang++, with a target prefix
  * (arm-none-eabi-gcc) and/or a version suffix (gcc-12), like the Rust
@@ -97,7 +99,11 @@ static int should_intercept(const char *path) {
     for (;;) {
         const char *end = strchr(p, ':');
         size_t len = end ? (size_t)(end - p) : strlen(p);
-        if (len == n && strncmp(p, base, n) == 0)
+        const char *name = p;
+        for (size_t i = 0; i < len; i++)
+            if (p[i] == '/')
+                name = p + i + 1;
+        if (len - (size_t)(name - p) == n && strncmp(name, base, n) == 0)
             return 1;
         if (len == 10 && strncmp(p, "@compilers", 10) == 0 && is_compiler_name(base))
             return 1;

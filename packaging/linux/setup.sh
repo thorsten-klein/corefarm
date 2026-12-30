@@ -29,7 +29,7 @@ Asks for every value that is not given as an option.
                      the address and the certificates. Or just HOST:PORT, with --tls or --no-tls
   --password-file FILE              file with the password (first line) for the web UI, user admin.
                      Other machines can only open the web UI, and be added, if it has a password
-  --slots N          jobs the helper runs at once (default: number of CPUs)
+  --slots N          jobs the helper runs at once (default: number of CPUs minus 1)
   --tls DIR          use existing certificates: ca.pem, helper.pem and helper.key in DIR
   --new-certs        create new certificates (default with --coordinator)
   --no-tls           no certificates: anyone on the network can run jobs here
@@ -392,7 +392,9 @@ if [ "$helper" = yes ]; then
         # Over 127.0.0.1 the coordinator does not see our real address, so the
         # helper must announce it (advertise, below).
         [ "$coordinator" = no ] || join=${join:-127.0.0.1:7690}
-        ask slots "Jobs to run at once" "$(getconf _NPROCESSORS_ONLN)" ok_slots
+        # one CPU stays free for the users of this machine
+        cpus=$(getconf _NPROCESSORS_ONLN)
+        ask slots "Jobs to run at once" "$((cpus > 1 ? cpus - 1 : 1))" ok_slots
     fi
 fi
 

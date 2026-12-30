@@ -5,13 +5,15 @@ use std::collections::{BTreeMap, BTreeSet, HashMap, VecDeque};
 use std::path::Path;
 use std::time::{Duration, Instant};
 
+use corefarm_proto::machine::MachineInfo;
 use corefarm_proto::status::BuildTag;
 use corefarm_proto::{Demand, HelperEntry, HelperInfo, HelperStatus, JobOutcome, JobRecord, JobReport, Mode, update};
 use serde::{Deserialize, Serialize};
 
 use crate::autoscale::{HelperIdle, PoolLoad};
-use crate::fairshare::{self, Claim};
+use crate::fairshare::{self, Claim, Group};
 use crate::history::{self, Jsonl};
+use crate::pools;
 
 /// A helper that hasn't reported for this long counts as offline.
 pub const OFFLINE_AFTER: Duration = Duration::from_secs(15);
@@ -43,7 +45,7 @@ pub struct HelperSettings {
     pub enabled: bool,
     /// Overrides the helper's own slot count.
     pub slots: Option<u32>,
-    /// Overrides the helper's own pool.
+    /// Overrides the helper's own pools. Several have commas between them.
     pub pool: Option<String>,
     /// Instead of the farm's [`Settings::max_load`].
     pub max_load: Option<f64>,
@@ -95,6 +97,14 @@ pub struct Settings {
     pub min_free_mem_mb: Option<u64>,
 }
 
+/// Machines that were removed. They can't connect.
+#[derive(Serialize, Deserialize, Debug, Clone, Default, PartialEq)]
+#[serde(default)]
+pub struct Removed {
+    pub helpers: BTreeSet<String>,
+    pub initiators: BTreeSet<String>,
+}
+
 /// What survives a restart.
 #[derive(Serialize, Deserialize, Debug, Default, PartialEq)]
 #[serde(default)]
@@ -106,6 +116,9 @@ pub struct Persisted {
     /// while they are offline.
     pub joined_helpers: BTreeSet<String>,
     pub joined_initiators: BTreeSet<String>,
+    pub removed: Removed,
+    /// Pools made in the web UI. They stay in the list while nobody uses them.
+    pub pools: BTreeSet<String>,
     /// The web UI counts the reasons of fallbacks that ended after this time
     /// (seconds since the Unix epoch).
     pub reasons_since: u64,
@@ -121,7 +134,7 @@ struct Helper {
     /// a reconnected helper offline.
     conn: u64,
     jobs_done: u64,
-    /// The helper's own `--pool`.
+    /// The helper's own `--pool`: one or more, with commas.
     pool: String,
     idle_since: Option<Instant>,
     reach: Reach,
@@ -239,6 +252,13 @@ impl Build {
         self.failed += u32::from(!j.success);
         self.saved_ms = self.saved_ms();
     }
+}
+
+/// A build with its jobs, for the download.
+#[derive(Serialize, Debug)]
+pub struct BuildExport {
+    pub build: Build,
+    pub jobs: Vec<JobView>,
 }
 
 /// A finished job, as shown in the UI and kept in the history file.
@@ -378,9 +398,11 @@ pub struct HelperView {
     pub status: String,
     pub settings: HelperSettings,
     pub jobs_done: u64,
-    /// Effective pool, and the helper's own `--pool`.
+    /// Effective pools, and the helper's own `--pool`, with commas.
     pub pool: String,
     pub own_pool: String,
+    /// Its hardware and system, see [`corefarm_proto::machine`].
+    pub machine: MachineInfo,
     #[serde(flatten)]
     pub agent: AgentView,
 }
@@ -392,6 +414,14 @@ pub struct AgentView {
     pub target: Option<String>,
     /// Version offered to it that it should install.
     pub update: Option<String>,
+    /// The version that the coordinator has for it, also if it is not newer.
+    #[serde(skip)]
+    pub available: Option<String>,
+    /// `auto_update = false` is set on the machine. Older versions don't tell.
+    #[serde(skip)]
+    pub updates_off: bool,
+    /// Why it can't be upgraded now; `None`: it can.
+    pub not_upgradable: Option<String>,
     /// An admin asked for the upgrade, and it is not done yet.
     pub upgrading: bool,
     /// The version that its own config asks for.
@@ -423,6 +453,8 @@ pub struct InitiatorView {
     /// Current remote job limit (fair share and cap); `None`: unlimited.
     pub max_remote: Option<u32>,
     pub settings: InitiatorSettings,
+    /// Its hardware and system, see [`corefarm_proto::machine`].
+    pub machine: MachineInfo,
     #[serde(flatten)]
     pub agent: AgentView,
 }
@@ -446,6 +478,7 @@ pub struct Snapshot {
     pub helpers: Vec<HelperView>,
     pub initiators: Vec<InitiatorView>,
     pub pools: Vec<String>,
+    pub removed: Removed,
     pub builds: Vec<Build>,
     pub jobs: Vec<JobView>,
 }
@@ -520,6 +553,7 @@ pub struct State {
     files: Option<Files>,
     /// Builds reported by update checks, by (program, name).
     agents: BTreeMap<(String, String), AgentView>,
+    machine_infos: BTreeMap<(Kind, String), MachineInfo>,
     upgrades: BTreeMap<(Kind, String), Upgrade>,
 }
 
@@ -574,6 +608,7 @@ impl State {
             history_jobs: DEFAULT_HISTORY_JOBS,
             files: None,
             agents: BTreeMap::new(),
+            machine_infos: BTreeMap::new(),
             upgrades: BTreeMap::new(),
         }
     }
@@ -609,7 +644,7 @@ impl State {
         let now = Instant::now();
         let conn = self.conn_id();
         let jobs_done = self.helpers.get(name).map(|h| h.jobs_done).unwrap_or(0);
-        let pool = pool.filter(|p| !p.is_empty()).unwrap_or_else(|| DEFAULT_POOL.into());
+        let pool = pools::clean(&pool.unwrap_or_default());
         let h = Helper {
             addr,
             info,
@@ -708,7 +743,7 @@ impl State {
             return Some("no slots".into());
         }
         let s = &self.persisted.settings;
-        if let Some(max) = own.max_load.or(s.max_load).filter(|max| st.load > *max) {
+        if let Some(max) = own.max_load.or(s.max_load).filter(|max| *max > 0.0 && st.load > *max) {
             return Some(format!("busy (load {:.2} > {max})", st.load));
         }
         match (own.min_free_mem_mb.or(s.min_free_mem_mb), st.free_mem_mb) {
@@ -722,7 +757,7 @@ impl State {
         let now = Instant::now();
         self.helpers
             .iter()
-            .filter(|(name, h)| pool.is_none_or(|p| self.helper_pool(name, h) == p))
+            .filter(|(name, h)| pool.is_none_or(|p| pools::contains(&self.helper_pool(name, h), p)))
             .filter(|(name, h)| self.exclusion(name, h, now).is_none())
             .map(|(name, h)| HelperEntry {
                 name: name.clone(),
@@ -735,6 +770,66 @@ impl State {
 
     fn offered_slots(&self, pool: &str) -> u32 {
         self.offered(Some(pool)).iter().map(|h| h.slots).sum()
+    }
+
+    /// The offered slots, grouped by who can use them. `users` are the pools of the initiators.
+    fn slot_groups(&self, users: &[String]) -> Vec<Group> {
+        let mut groups: BTreeMap<Vec<usize>, u32> = BTreeMap::new();
+        for entry in self.offered(None) {
+            let Some(h) = self.helpers.get(&entry.name) else { continue };
+            let list = self.helper_pool(&entry.name, h);
+            let who = (0..users.len()).filter(|&i| pools::contains(&list, &users[i])).collect();
+            *groups.entry(who).or_default() += entry.slots;
+        }
+        groups.into_iter().map(|(users, slots)| Group { slots, users }).collect()
+    }
+
+    // -- pools ---------------------------------------------------------------
+
+    pub fn add_pool(&mut self, name: &str) {
+        self.persisted.pools.insert(name.to_owned());
+    }
+
+    /// Removes a pool that nobody uses. If not possible, returns why.
+    pub fn remove_pool(&mut self, name: &str) -> Result<(), String> {
+        if name == DEFAULT_POOL {
+            return Err(format!("the pool {DEFAULT_POOL} can't be removed"));
+        }
+        let now = self.snapshot();
+        let helpers = now.helpers.iter().filter(|h| pools::contains(&h.pool, name)).map(|h| h.name.as_str());
+        let initiators = now.initiators.iter().filter(|i| i.pool == name).map(|i| i.name.as_str());
+        let users: Vec<&str> = helpers.chain(initiators).collect();
+        if !users.is_empty() {
+            return Err(format!("the pool {name} is used by {}", users.join(", ")));
+        }
+        if self.persisted.pools.remove(name) { Ok(()) } else { Err(format!("no pool named {name}")) }
+    }
+
+    /// Gives a pool a new name. All its machines stay in it, also those that
+    /// have it from their own `--pool`. If not possible, returns why.
+    pub fn rename_pool(&mut self, old: &str, new: &str) -> Result<(), String> {
+        if old == DEFAULT_POOL {
+            return Err(format!("the pool {DEFAULT_POOL} can't be renamed"));
+        }
+        let now = self.snapshot();
+        if !now.pools.iter().any(|p| p == old) {
+            return Err(format!("no pool named {old}"));
+        }
+        if now.pools.iter().any(|p| p == new) {
+            return Err(format!("there is already a pool named {new}"));
+        }
+        for h in now.helpers.iter().filter(|h| pools::contains(&h.pool, old)) {
+            let list: Vec<&str> = pools::names(&h.pool).map(|p| if p == old { new } else { p }).collect();
+            let settings = HelperSettings { pool: Some(list.join(",")), ..h.settings.clone() };
+            self.set_helper_settings(&h.name, settings);
+        }
+        for i in now.initiators.iter().filter(|i| i.pool == old) {
+            let settings = InitiatorSettings { pool: Some(new.to_owned()), ..i.settings.clone() };
+            self.set_initiator_settings(&i.name, settings);
+        }
+        self.persisted.pools.remove(old);
+        self.add_pool(new);
+        Ok(())
     }
 
     // -- initiators ----------------------------------------------------------
@@ -787,8 +882,10 @@ impl State {
             || self.persisted.joined_initiators.contains(name)
     }
 
-    /// A machine joined with a code. A known one keeps its settings.
+    /// A machine joined with a code. A known one keeps its settings, a
+    /// removed one may connect again.
     pub fn joined(&mut self, kind: Kind, name: &str) {
+        self.allow(kind, name);
         let names = match kind {
             Kind::Helper => &mut self.persisted.joined_helpers,
             Kind::Initiator => &mut self.persisted.joined_initiators,
@@ -796,17 +893,14 @@ impl State {
         names.insert(name.to_owned());
     }
 
-    /// Forgets an offline helper or initiator and its settings. If it connects
-    /// again, it is in the list again. Returns whether it was offline.
-    pub fn forget(&mut self, kind: Kind, name: &str) -> bool {
-        let now = Instant::now();
-        let online = match kind {
-            Kind::Helper => self.helpers.get(name).is_some_and(|h| Self::online(h, now)),
-            Kind::Initiator => self.initiators.get(name).is_some_and(|i| Self::initiator_online(i, now)),
+    /// Removes a helper or initiator and its settings from the farm, also while
+    /// it is connected. It can't connect until it is allowed again.
+    /// Returns whether it was known.
+    pub fn remove_machine(&mut self, kind: Kind, name: &str) -> bool {
+        let known = match kind {
+            Kind::Helper => self.has_helper(name),
+            Kind::Initiator => self.has_initiator(name),
         };
-        if online {
-            return false;
-        }
         match kind {
             Kind::Helper => {
                 self.helpers.remove(name);
@@ -820,7 +914,38 @@ impl State {
             }
         }
         self.machines.remove(&(kind, name.to_owned()));
-        true
+        self.machine_infos.remove(&(kind, name.to_owned()));
+        if known {
+            self.removed_mut(kind).insert(name.to_owned());
+        }
+        known
+    }
+
+    /// Lets a removed machine connect again. Returns whether it was removed.
+    pub fn allow(&mut self, kind: Kind, name: &str) -> bool {
+        self.removed_mut(kind).remove(name)
+    }
+
+    pub fn is_removed(&self, kind: Kind, name: &str) -> bool {
+        match kind {
+            Kind::Helper => self.persisted.removed.helpers.contains(name),
+            Kind::Initiator => self.persisted.removed.initiators.contains(name),
+        }
+    }
+
+    fn removed_mut(&mut self, kind: Kind) -> &mut BTreeSet<String> {
+        match kind {
+            Kind::Helper => &mut self.persisted.removed.helpers,
+            Kind::Initiator => &mut self.persisted.removed.initiators,
+        }
+    }
+
+    /// Whether the machine is still in the list. If not, its connection has to end.
+    pub fn is_registered(&self, kind: Kind, name: &str) -> bool {
+        match kind {
+            Kind::Helper => self.helpers.contains_key(name),
+            Kind::Initiator => self.initiators.contains_key(name),
+        }
     }
 
     fn initiator_online(i: &Initiator, now: Instant) -> bool {
@@ -841,10 +966,10 @@ impl State {
         self.persisted.initiators.get(name).is_none_or(|s| s.enabled)
     }
 
-    /// Most remote jobs it may run, whatever the others do.
+    /// Most remote jobs it may run, whatever the others do. 0 is no limit.
     fn remote_cap(&self, name: &str) -> Option<u32> {
         let own = self.persisted.initiators.get(name).and_then(|s| s.max_remote);
-        own.or(self.persisted.settings.max_remote_per_initiator)
+        own.or(self.persisted.settings.max_remote_per_initiator).filter(|n| *n > 0)
     }
 
     /// Initiators that may use helpers now, and how many jobs they have for them.
@@ -861,8 +986,8 @@ impl State {
         self.offered(Some(&self.initiator_policy(initiator).0))
     }
 
-    /// The initiator's limit on remote jobs: its fair share of its pool while
-    /// other initiators of the pool have work, bounded by its own limit or the
+    /// The initiator's limit on remote jobs: its fair share while others that
+    /// can use the same helpers have work, bounded by its own limit or the
     /// farm's `max_remote_per_initiator`.
     pub fn max_remote_for(&self, initiator: &str) -> Option<u32> {
         if !self.initiator_enabled(initiator) {
@@ -870,26 +995,21 @@ impl State {
         }
         let cap = self.remote_cap(initiator);
         let bounded = |name: &str, want: u32| self.remote_cap(name).map_or(want, |cap| want.min(cap));
-        let (pool, prio) = self.initiator_policy(initiator);
-        let slots = self.offered_slots(&pool);
-        if slots == 0 {
-            return cap; // nothing to share
-        }
-        let others: Vec<Claim> = self
-            .demands(Instant::now())
-            .filter(|(n, want)| n.as_str() != initiator && *want > 0)
-            .filter_map(|(n, want)| {
-                let (p, w) = self.initiator_policy(n);
-                (p == pool).then_some(Claim { weight: w, want: bounded(n, want) })
+        let want = self.initiators.get(initiator).map_or(0, |i| i.demand.total()).max(1);
+        let others = self.demands(Instant::now()).filter(|(n, want)| n.as_str() != initiator && *want > 0);
+        let (users, claims): (Vec<String>, Vec<Claim>) = std::iter::once((initiator, want))
+            .chain(others.map(|(n, want)| (n.as_str(), want)))
+            .map(|(n, want)| {
+                let (pool, weight) = self.initiator_policy(n);
+                (pool, Claim { weight, want: bounded(n, want) })
             })
-            .collect();
-        if others.is_empty() {
+            .unzip();
+        let groups = self.slot_groups(&users);
+        // It is the first claim. Without others on its helpers, there is nothing to share.
+        if !groups.iter().any(|g| g.slots > 0 && g.users.contains(&0) && g.users.len() > 1) {
             return cap;
         }
-        let want = self.initiators.get(initiator).map_or(0, |i| i.demand.total()).max(1);
-        let own = Claim { weight: prio, want: bounded(initiator, want) };
-        let claims: Vec<Claim> = std::iter::once(own).chain(others).collect();
-        let share = fairshare::shares(slots, &claims, None).first().copied()?;
+        let share = fairshare::shares(&groups, &claims).first()?.limit;
         Some(bounded(initiator, share))
     }
 
@@ -1111,80 +1231,16 @@ impl State {
         }
     }
 
-    pub fn builds_csv(&self) -> String {
-        const HEAD: [&str; 16] = [
-            "id",
-            "initiator",
-            "project",
-            "cwd",
-            "command",
-            "started",
-            "wall_ms",
-            "jobs",
-            "remote",
-            "local",
-            "cached",
-            "fallback",
-            "failed",
-            "job_ms",
-            "saved_ms",
-            "served_bytes",
-        ];
-        let mut out = history::csv_row(&HEAD.map(String::from));
-        for b in &self.builds {
-            out += &history::csv_row(&[
-                b.id.to_string(),
-                b.initiator.clone(),
-                b.project.clone(),
-                b.cwd.clone(),
-                b.command.clone(),
-                b.started.to_string(),
-                b.wall_ms.to_string(),
-                (b.remote + b.local + b.cached + b.fallback).to_string(),
-                b.remote.to_string(),
-                b.local.to_string(),
-                b.cached.to_string(),
-                b.fallback.to_string(),
-                b.failed.to_string(),
-                b.job_millis.to_string(),
-                b.saved_ms.to_string(),
-                b.served_bytes.to_string(),
-            ]);
-        }
-        out
-    }
-
-    pub fn jobs_csv(&self) -> String {
-        const HEAD: [&str; 11] = [
-            "build",
-            "initiator",
-            "label",
-            "outcome",
-            "host",
-            "lane",
-            "started_ms",
-            "millis",
-            "success",
-            "served_bytes",
-            "detail",
-        ];
-        let mut out = history::csv_row(&HEAD.map(String::from));
+    /// All builds in the history with their jobs, oldest first.
+    pub fn export(&self) -> Vec<BuildExport> {
+        let mut jobs: HashMap<u64, Vec<JobView>> = HashMap::new();
         for j in &self.jobs {
-            out += &history::csv_row(&[
-                j.build.to_string(),
-                j.initiator.clone(),
-                j.label.clone(),
-                j.outcome.clone(),
-                j.host.clone(),
-                j.lane.map(|l| l.to_string()).unwrap_or_default(),
-                j.started_ms.to_string(),
-                j.millis.to_string(),
-                j.success.to_string(),
-                j.served_bytes.to_string(),
-                j.detail.clone(),
-            ]);
+            let command = j.command.filter(|c| self.command(*c).is_some());
+            // The build has the same tag, so the jobs don't need it.
+            jobs.entry(j.build).or_default().push(JobView { command, tag: None, ..j.clone() });
         }
-        out
+        let mut with_jobs = |b: &Build| BuildExport { build: b.clone(), jobs: jobs.remove(&b.id).unwrap_or_default() };
+        self.builds.iter().map(&mut with_jobs).collect()
     }
 
     // -- audit -------------------------------------------------------------
@@ -1209,11 +1265,28 @@ impl State {
 
     pub fn pool_loads(&self) -> Vec<PoolLoad> {
         let now = Instant::now();
-        let mut demand: BTreeMap<String, u32> = BTreeMap::new();
-        for (name, want) in self.demands(now) {
-            *demand.entry(self.initiator_policy(name).0).or_default() += want;
+        let (users, claims): (Vec<String>, Vec<Claim>) = self
+            .demands(now)
+            .map(|(name, want)| {
+                let (pool, weight) = self.initiator_policy(name);
+                (pool, Claim { weight, want })
+            })
+            .unzip();
+        let shares = fairshare::shares(&self.slot_groups(&users), &claims);
+        // By pool: the jobs, and those without a slot.
+        let mut loads: BTreeMap<String, (u32, u32)> = BTreeMap::new();
+        for ((pool, claim), share) in users.into_iter().zip(&claims).zip(&shares) {
+            let load = loads.entry(pool).or_default();
+            load.0 += claim.want;
+            load.1 += claim.want - share.slots;
         }
-        demand.into_iter().map(|(pool, demand)| PoolLoad { offered: self.offered_slots(&pool), pool, demand }).collect()
+        let load = |(pool, (want, missing)): (String, (u32, u32))| {
+            let offered = self.offered_slots(&pool);
+            // Others may use slots of this pool, so count what is really missing.
+            let demand = if missing > 0 { offered + missing } else { want.min(offered) };
+            PoolLoad { pool, demand, offered }
+        };
+        loads.into_iter().map(load).collect()
     }
 
     pub fn idle_helpers(&self) -> Vec<HelperIdle> {
@@ -1254,14 +1327,14 @@ impl State {
             jobs_done: h.jobs_done,
             pool: self.helper_pool(name, h),
             own_pool: h.pool.clone(),
+            machine: self.machine_info(Kind::Helper, name),
             agent: self.agent_view(Kind::Helper, name),
         }
     }
 
     /// Records an update check: the agent's build and the version it should install.
-    pub fn agent_seen(&mut self, build: &update::AgentBuild, want: Option<String>, update: Option<String>) {
-        let version = Some(build.version.clone());
-        let view = AgentView { version, target: Some(build.target.clone()), update, upgrading: false, want };
+    pub fn agent_seen(&mut self, build: &update::AgentBuild, about: AgentView) {
+        let view = AgentView { version: Some(build.version.clone()), target: Some(build.target.clone()), ..about };
         let old = self.agents.insert((build.program.clone(), build.name.clone()), view);
         if old.is_some_and(|o| o.version.as_ref() != Some(&build.version)) {
             let kind = if build.program == update::HELPER { Kind::Helper } else { Kind::Initiator };
@@ -1274,27 +1347,58 @@ impl State {
     }
 
     /// What there is now for an agent that still runs `version`.
-    pub fn agent_offer(&mut self, program: &str, name: &str, version: &str, update: Option<String>) {
+    pub fn agent_offer(
+        &mut self,
+        (program, name): (&str, &str),
+        version: &str,
+        available: Option<String>,
+        update: Option<String>,
+    ) {
         let agent = self.agents.get_mut(&(program.to_owned(), name.to_owned()));
         if let Some(a) = agent.filter(|a| a.version.as_deref() == Some(version)) {
             a.update = update;
+            a.available = available;
         }
     }
 
     /// Asks a machine to upgrade. Returns the new version, or why not.
     pub fn ask_upgrade(&mut self, kind: Kind, name: &str) -> Result<String, String> {
+        let agent = self.agent_view(kind, name);
+        let version = match agent {
+            AgentView { not_upgradable: Some(why), .. } => return Err(format!("{name}: {why}")),
+            AgentView { update, .. } => update.unwrap_or_default(),
+        };
+        self.upgrades.insert((kind, name.to_owned()), Upgrade { asked: Instant::now(), sent: false });
+        Ok(version)
+    }
+
+    fn not_upgradable(&self, kind: Kind, name: &str, a: &AgentView) -> Option<String> {
         let now = Instant::now();
         let online = match kind {
             Kind::Helper => self.helpers.get(name).is_some_and(|h| Self::online(h, now)),
             Kind::Initiator => self.initiators.get(name).is_some_and(|i| Self::initiator_online(i, now)),
         };
         if !online {
-            return Err(format!("{name} is offline"));
+            return Some("The machine is offline.".into());
         }
-        let version = self.agent(kind.program(), name).update;
-        let version = version.ok_or_else(|| format!("there is no newer version for {name}"))?;
-        self.upgrades.insert((kind, name.to_owned()), Upgrade { asked: now, sent: false });
-        Ok(version)
+        let Some(version) = &a.version else {
+            return Some("It has not told its version yet. Older versions only do that every 10 minutes.".into());
+        };
+        if a.updates_off {
+            return Some("auto_update = false is set on the machine. Run corefarm upgrade there.".into());
+        }
+        if a.update.is_some() {
+            return None;
+        }
+        Some(match (&a.want, &a.available) {
+            (Some(want), None) => {
+                format!("Its own config asks for version {want} (update_version), which the coordinator doesn't have.")
+            }
+            (Some(want), Some(_)) => format!("Its own config keeps it at version {want} (update_version)."),
+            (None, None) => "The coordinator has no newer version for this machine.".into(),
+            (None, Some(v)) if v == version => "It already has the version that the coordinator offers.".into(),
+            (None, Some(v)) => format!("The coordinator only has version {v}, which is not newer."),
+        })
     }
 
     /// Whether to tell this machine to upgrade. Only true once.
@@ -1303,11 +1407,20 @@ impl State {
         upgrade.is_some_and(|u| !std::mem::replace(&mut u.sent, true))
     }
 
+    /// What a helper or initiator said about its machine. Older versions say nothing.
+    pub fn set_machine_info(&mut self, kind: Kind, name: &str, info: MachineInfo) {
+        self.machine_infos.insert((kind, name.to_owned()), corefarm_proto::machine::limited(info));
+    }
+
+    fn machine_info(&self, kind: Kind, name: &str) -> MachineInfo {
+        self.machine_infos.get(&(kind, name.to_owned())).cloned().unwrap_or_default()
+    }
+
     fn agent_view(&self, kind: Kind, name: &str) -> AgentView {
         let upgrade = self.upgrades.get(&(kind, name.to_owned()));
         let agent = self.agent(kind.program(), name);
         let upgrading = agent.update.is_some() && upgrade.is_some_and(|u| u.asked.elapsed() < UPGRADE_WAIT);
-        AgentView { upgrading, ..agent }
+        AgentView { upgrading, not_upgradable: self.not_upgradable(kind, name, &agent), ..agent }
     }
 
     /// The last update check of `program` named `name`.
@@ -1332,6 +1445,7 @@ impl State {
             accepting: false,
             offered: false,
             status: "never seen since start".into(),
+            machine: MachineInfo::new(),
             agent: AgentView::default(),
             settings: s.clone(),
             jobs_done: 0,
@@ -1356,6 +1470,7 @@ impl State {
             demand: i.filter(|_| online).map(|i| i.demand).unwrap_or_default(),
             max_remote: if online { self.max_remote_for(name) } else { None },
             settings: self.initiator_settings(name),
+            machine: self.machine_info(Kind::Initiator, name),
             agent: self.agent_view(Kind::Initiator, name),
         }
     }
@@ -1371,7 +1486,8 @@ impl State {
         let names: BTreeSet<&String> = self.initiators.keys().chain(kept).collect();
         let initiators: Vec<InitiatorView> = names.into_iter().map(|n| self.initiator_view(n, now)).collect();
         let pools: BTreeSet<String> = std::iter::once(DEFAULT_POOL.to_owned())
-            .chain(helpers.iter().map(|h| h.pool.clone()))
+            .chain(self.persisted.pools.iter().cloned())
+            .chain(helpers.iter().flat_map(|h| pools::names(&h.pool)).map(String::from))
             .chain(initiators.iter().map(|i| i.pool.clone()))
             .collect();
         let totals = Totals {
@@ -1390,6 +1506,7 @@ impl State {
             helpers,
             initiators,
             pools: pools.into_iter().collect(),
+            removed: self.persisted.removed.clone(),
             builds: self.builds.iter().rev().take(200).cloned().collect(),
             jobs: self.jobs.iter().rev().take(RECENT_JOBS).cloned().collect(),
         }
@@ -1568,7 +1685,6 @@ mod tests {
         let a = snap.builds.iter().find(|b| b.command == "make a").unwrap();
         assert_eq!((a.local, a.label.as_str(), a.cwd.as_str()), (2, "app: make a", "/w/app"));
         assert!(snap.builds.iter().any(|b| b.label.is_empty() && b.local == 1));
-        assert!(s.builds_csv().starts_with("id,initiator,project,cwd,command,"));
     }
 
     #[test]
@@ -1665,12 +1781,25 @@ mod tests {
         s.joined(Kind::Helper, "box");
         assert!(!s.helper_settings("box").enabled);
 
+        // Also while it is connected.
         let conn = s.helper_connected("box", "x:1".into(), info(), None);
-        assert!(!s.forget(Kind::Helper, "box"), "it is online");
+        assert!(s.is_registered(Kind::Helper, "box"));
+        assert!(s.remove_machine(Kind::Helper, "box"));
+        assert!(!s.is_registered(Kind::Helper, "box"));
         s.helper_disconnected("box", conn);
-        assert!(s.forget(Kind::Helper, "box"));
-        assert!(s.forget(Kind::Initiator, "me@box"));
+        assert!(s.remove_machine(Kind::Initiator, "me@box"));
+        assert!(!s.remove_machine(Kind::Initiator, "nobody"));
         assert_eq!((s.snapshot().helpers.len(), s.snapshot().initiators.len()), (0, 0));
+
+        // They stay out over a restart, until they are allowed or join again.
+        let mut s = State::new(std::mem::take(&mut s.persisted));
+        assert!(s.is_removed(Kind::Helper, "box") && s.is_removed(Kind::Initiator, "me@box"));
+        assert!(!s.is_removed(Kind::Initiator, "nobody"));
+        assert!(s.allow(Kind::Helper, "box"));
+        assert!(!s.allow(Kind::Helper, "box"));
+        s.joined(Kind::Initiator, "me@box");
+        assert!(!s.is_removed(Kind::Initiator, "me@box"));
+        s.persisted.joined_initiators.clear();
         assert_eq!(s.persisted, Persisted::default());
     }
 
@@ -1690,6 +1819,15 @@ mod tests {
         s.persisted.settings.max_remote_per_initiator = Some(10);
         s.set_initiator_settings("me", InitiatorSettings { max_remote: Some(3), ..InitiatorSettings::default() });
         assert_eq!((s.max_remote_for("me"), s.offered_to("me").len()), (Some(3), 1));
+        let info = MachineInfo::from([("cores".to_owned(), "8".to_owned())]);
+        s.set_machine_info(Kind::Helper, "a", info.clone());
+        assert_eq!(s.snapshot().helpers[0].machine, info);
+        assert!(s.snapshot().initiators[0].machine.is_empty());
+        // 0: no limit, whatever the farm has.
+        s.set_initiator_settings("me", InitiatorSettings { max_remote: Some(0), ..InitiatorSettings::default() });
+        assert_eq!(s.max_remote_for("me"), None);
+        s.set_helper_settings("a", HelperSettings { max_load: Some(0.0), ..HelperSettings::default() });
+        assert_eq!(s.offered_to("me").len(), 1);
         s.initiator_seen("me", Demand { remote: 0, waiting: 5 });
         assert_eq!(s.snapshot().totals.demand, 5);
         s.set_initiator_settings("me", InitiatorSettings { enabled: false, ..InitiatorSettings::default() });
@@ -1731,7 +1869,7 @@ mod tests {
     }
 
     #[test]
-    fn stats_and_csv() {
+    fn stats_and_export() {
         let mut s = State::new(Persisted::default());
         s.initiator_connected("a", hello(None, None));
         s.initiator_connected("b", hello(None, None));
@@ -1752,10 +1890,10 @@ mod tests {
         let later = (now_secs() + 60) * 1000;
         s.record("a", vec![job(JobOutcome::Fallback("new".into()), later)], Vec::new());
         assert_eq!(s.stats(100).fallback_reasons[0].reason, "new");
-        let csv = s.jobs_csv();
-        assert!(csv.starts_with("build,initiator,label,outcome,host,lane,"));
-        assert!(csv.contains("\"why, oh\""));
-        assert_eq!(s.builds_csv().lines().count(), 4);
+        let all = s.export();
+        assert_eq!(all.iter().map(|b| b.jobs.len()).collect::<Vec<_>>(), [2, 1, 1]);
+        assert!(all.iter().all(|b| b.jobs.iter().all(|j| j.build == b.build.id)));
+        assert_eq!(all[0].jobs[1].detail, "why, oh");
     }
 
     #[test]
@@ -1802,5 +1940,92 @@ mod tests {
         s.set_initiator_settings("b", InitiatorSettings { pool: Some("other".into()), ..InitiatorSettings::default() });
         assert_eq!(s.max_remote_for("a"), None);
         assert_eq!(s.pool_loads().len(), 2);
+    }
+
+    #[test]
+    fn a_helper_works_for_all_its_pools() {
+        let mut s = State::new(Persisted::default());
+        s.helper_connected("both", "10.0.0.1:1".into(), info(), Some("default, gpu".into()));
+        s.helper_connected("gpu", "10.0.0.2:1".into(), info(), Some("gpu".into()));
+        s.helper_status("both", status(4, 0.0));
+        s.helper_status("gpu", status(4, 0.0));
+        s.initiator_connected("me", hello(None, None));
+        s.initiator_connected("ml", hello(Some("gpu"), None));
+        assert_eq!(s.offered_to("me").len(), 1);
+        assert_eq!(s.offered_to("ml").len(), 2);
+        assert_eq!(s.snapshot().pools, ["default", "gpu"]);
+        // `ml` alone has the other helper, so `me` gets all of the shared one.
+        s.initiator_seen("me", Demand { remote: 0, waiting: 50 });
+        s.initiator_seen("ml", Demand { remote: 0, waiting: 50 });
+        assert_eq!((s.max_remote_for("me"), s.max_remote_for("ml")), (Some(4), Some(4)));
+        // Both pools are short of the same 92 slots, not more.
+        let missing: u32 = s.pool_loads().iter().map(|l| l.demand - l.offered).sum();
+        assert_eq!(missing, 92);
+    }
+
+    #[test]
+    fn machines_stay_in_a_renamed_pool() {
+        let mut s = State::new(Persisted::default());
+        s.helper_connected("own", "10.0.0.1:1".into(), info(), Some("a,old".into()));
+        s.initiator_connected("me", hello(Some("old"), None));
+        s.set_helper_settings("absent", HelperSettings { pool: Some("old".into()), ..HelperSettings::default() });
+        assert!(s.rename_pool("old", "a").unwrap_err().contains("already"));
+        assert!(s.rename_pool("nope", "b").is_err());
+        assert!(s.rename_pool("default", "b").is_err());
+        assert_eq!(s.rename_pool("old", "new"), Ok(()));
+        let now = s.snapshot();
+        assert_eq!(now.pools, ["a", "default", "new"]);
+        let helpers: Vec<&str> = now.helpers.iter().map(|h| h.pool.as_str()).collect();
+        assert_eq!(helpers, ["a,new", "new"]);
+        assert_eq!(now.initiators[0].pool, "new");
+    }
+
+    #[test]
+    fn says_why_there_is_no_upgrade() {
+        let mut s = State::new(Persisted::default());
+        let hello = || InitiatorHello { pool: None, priority: None, local_slots: 1 };
+        let build = |version: &str| update::AgentBuild {
+            program: Kind::Initiator.program().into(),
+            name: "me".into(),
+            version: version.into(),
+            target: "t".into(),
+        };
+        let v = |s: &str| Some(s.to_owned());
+        let why = |s: &State| s.agent_view(Kind::Initiator, "me").not_upgradable.unwrap_or_default();
+        assert!(why(&s).contains("offline"));
+        s.initiator_connected("me", hello());
+        assert!(why(&s).contains("not told its version"));
+        let cases = [
+            (AgentView::default(), "no newer version for this machine"),
+            (AgentView { available: v("1.0.0"), ..AgentView::default() }, "already has"),
+            (AgentView { available: v("0.9.0"), ..AgentView::default() }, "only has version 0.9.0"),
+            (AgentView { want: v("0.8.0"), ..AgentView::default() }, "doesn't have"),
+            (
+                AgentView { want: v("1.0.0"), available: v("1.0.0"), ..AgentView::default() },
+                "keeps it at version 1.0.0",
+            ),
+            (AgentView { update: v("2.0.0"), updates_off: true, ..AgentView::default() }, "auto_update = false"),
+        ];
+        for (about, text) in cases {
+            s.agent_seen(&build("1.0.0"), about);
+            assert!(why(&s).contains(text), "{text}: {}", why(&s));
+            assert!(s.ask_upgrade(Kind::Initiator, "me").unwrap_err().contains(text));
+        }
+        s.agent_seen(&build("1.0.0"), AgentView { update: v("2.0.0"), available: v("2.0.0"), ..AgentView::default() });
+        assert_eq!((why(&s), s.ask_upgrade(Kind::Initiator, "me")), (String::new(), Ok("2.0.0".into())));
+    }
+
+    #[test]
+    fn only_unused_pools_can_be_removed() {
+        let mut s = State::new(Persisted::default());
+        s.add_pool("release");
+        assert_eq!(s.snapshot().pools, ["default", "release"]);
+        s.set_helper_settings("h", HelperSettings { pool: Some("a,release".into()), ..HelperSettings::default() });
+        assert!(s.remove_pool("release").unwrap_err().contains("used by h"));
+        s.set_helper_settings("h", HelperSettings::default());
+        assert_eq!(s.remove_pool("release"), Ok(()));
+        assert!(s.remove_pool("release").is_err());
+        assert!(s.remove_pool("default").is_err());
+        assert_eq!(s.snapshot().pools, ["default"]);
     }
 }

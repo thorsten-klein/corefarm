@@ -14,15 +14,15 @@ farm:
   within seconds.
 * **Runtime control.** Enable or disable helpers, change how many slots
   they donate and which pool they belong to, without restarting anything.
-* **Pools and fair share.** Helpers and initiators belong to pools; an
-  initiator only gets helpers of its own pool. Initiators that build at the
-  same time share their pool's slots by priority.
+* **Pools and fair share.** A helper can be in several pools, an initiator
+  uses one and only gets helpers of it. Initiators that build at the same
+  time share the slots by priority.
 * **Farm-wide limits.** Cap the helper slots one initiator may use, and keep
   busy or low-memory helpers out of the pool.
 * **Build monitor.** Initiators report every finished job. The web UI shows
   builds with a live timeline of every slot and their jobs, farm utilization
   over time, time saved and the most common fallback reasons. History is
-  kept on disk and can be exported as CSV.
+  kept on disk and can be downloaded as JSON.
 * **Login and audit log.** Optional users with admin and viewer roles, API
   tokens for scripts, and a record of every change.
 * **Autoscaling hooks.** Run your own commands to add helpers when demand
@@ -213,14 +213,14 @@ The page refreshes every 2 seconds (statistics every 10 seconds). With
 :option:`--users`, it first asks you to sign in; viewers see everything but
 can't change anything.
 
-Tiles
-   Helpers online, offered slots, running jobs, current demand, jobs
-   reported, jobs run on helpers, cache hit rate and the estimated time saved
-   over the history.
+Overview
+   Initiators and helpers online, cores in the farm (the slots the helpers
+   offer), running jobs, queued jobs, jobs finished, jobs run on helpers,
+   cache hit rate and the estimated time saved over the history.
 
 Farm utilization
-   Slots offered, jobs running on helpers and demand over the last day,
-   sampled every 10 seconds, with the average use of offered slots.
+   Cores in the farm, jobs running on helpers and demand (jobs running
+   and queued) over the last day, sampled every 10 seconds, with the average use of the cores.
 
 Machines
    One card per machine: its roles, status, busy slots, CPU load of other
@@ -231,7 +231,8 @@ Machines
 
    **List** shows the machines as a table. Click a column title to sort. Type
    below it to filter: text finds parts, ``>5`` and ``<5`` compare numbers.
-   Click a name for the machine dialog. The browser remembers the view.
+   Click a name for the machine dialog. *Columns* chooses the columns. A hidden
+   column does not filter. The browser remembers the view and the columns.
 
    The coordinator also tries to connect to each helper's port. If it can't,
    the machine shows **not reachable**. Its dialog has a button with the
@@ -251,9 +252,11 @@ Builds
    time, how many jobs ran remotely, locally, from the
    :doc:`result cache <../cache>`, as fallbacks and how many failed, the sum
    of job times, the estimated time saved and the file content served to
-   helpers. Links to the CSV exports. Click a build to see its timeline.
+   helpers. Click a build to see its timeline. *Download JSON* saves all
+   builds in the history with their jobs.
    Sort and filter it like the list of machines. Times and sizes can have a unit:
    ``>2 min``, ``<10 MiB``. The table has the newest 200 builds, 20 on each page.
+   *Columns* works as for the machines. Click a build for all its values.
 
 Build timeline
    A dialog. On top are all values from the row of the build. Below is one lane
@@ -265,17 +268,17 @@ Build timeline
 
    Open *Jobs* below it for a table: where each job ran, or why it fell back.
    Failed jobs come first, then fallbacks, then the slowest. It shows at most 200
-   jobs; ``jobs.csv`` has all.
+   jobs; the JSON download has all.
 
-   *Command* shows the full command of a job that was given to a helper, with its
-   directory. *Copy* copies it. In compile mode, the command has no ``-I`` and ``-D``
+   Click a job, here or in the timeline, for all its details. For a job that was
+   given to a helper, they include the full command with its directory. In compile mode, the command has no ``-I`` and ``-D``
    options: the source is preprocessed already. Local jobs and cache hits have no
    command.
 
    Everybody who can open the web UI can read the commands. The coordinator keeps the
    newest 64 MB of them in memory. They are not saved, so they are gone after a restart.
 
-   *Download as JSON* saves the build and all its jobs that are still in the
+   *Download JSON* saves the build and all its jobs that are still in the
    history, for your own analysis. ``started_ms`` is the start in milliseconds since
    the Unix epoch, ``millis`` is how long a job ran.
 
@@ -325,11 +328,18 @@ machine's own jobs on helpers and waiting. Move the mouse over a chart for the
 values. The charts start again when the coordinator restarts. Only Linux
 helpers report their memory.
 
+Above the charts are the processor, its cores, frequency and cache, the memory, the
+system and the model of the machine. The machine tells them when it connects, as far
+as it knows them. For example, a virtual machine often doesn't know the highest
+frequency. An older corefarm tells nothing.
+
 It also shows the version of the helper and the initiator. If there is a newer one,
 admins can :ref:`upgrade <upgrade-button>` them here.
 
-Admins can change these settings. An empty field means the value shown in gray:
-the machine's own setting or the farm's.
+Admins can change these settings. Each field shows the value in use, with the
+default below it: the machine's own setting or the farm's. To go back to the
+default, click *Reset* and save. The allowed range is shown as well. Move the
+mouse over a setting to see what it does.
 
 .. list-table::
    :header-rows: 1
@@ -355,24 +365,33 @@ the machine's own setting or the farm's.
      - Instead of the farm's limit.
    * - Priority
      - Instead of the initiator's ``--priority``; see :ref:`fair-share`.
-   * - Pool
-     - Instead of the ``--pool`` of the helper or initiator.
+   * - Pools (helper), pool (initiator)
+     - Instead of the ``--pool`` of the helper or initiator. *+* or *Change*
+       shows the pools to choose from, and *×* removes one; see :ref:`pools`.
 
 *Add a machine* sets up both roles, so the check boxes work without a command on
 the machine. A role that was not set up there shows the command for it. You need
 it once: the coordinator can't start programs on other machines.
 
-Machines that joined with a code stay in the list while they are offline. To
-remove an offline machine and its settings, click *Remove from the list*. If it
-connects again, it is back.
+Machines that joined with a code stay in the list while they are offline.
+
+*Remove from the farm* removes a machine and its settings, also while it is
+connected. Running jobs finish. The machine is then banned: the coordinator
+refuses it, also after a restart. To let it back in, click *Allow again* below
+*Banned machines* in *Settings*, *Machines*, or join it with a new code. That tab
+also lists all machines, each with a button to remove it.
+
+The ban only goes by the name of the machine, so it is no protection against somebody
+who picks another name. It works for this coordinator only: a standby has its own
+list. corefarm stays installed on the machine.
 
 .. _farm-settings:
 
 Farm settings
 -------------
 
-All three are off (no limit) by default. They are in *Settings*, *Farm*. A
-machine can have its own values.
+All three are 0 by default, which means no limit. They are in *Settings*, *Farm*. A
+machine can have its own values. There, 0 means no limit, even if the farm has one.
 
 .. list-table::
    :header-rows: 1
@@ -405,17 +424,30 @@ can enforce its own limits regardless of the coordinator with
 Pools
 -----
 
-Every helper and every initiator belongs to one pool, ``default`` unless
-set otherwise. The coordinator offers an initiator only the helpers of its
-own pool. Use pools to keep machines apart, for example big build servers
+An initiator uses one pool, a helper can be in several. Both use ``default``
+unless set otherwise. The coordinator offers an initiator only the helpers of
+its pool. Use pools to keep machines apart, for example big build servers
 for the release team, or helpers of one site for initiators of that site:
 
 .. code-block:: console
 
    $ /opt/corefarm/corefarm-helper --coordinator coord:7690 --pool release
+   $ /opt/corefarm/corefarm-helper --coordinator coord:7690 --pool release,default
    $ /opt/corefarm/corefarmd --coordinator coord:7690 --pool release
 
-The pool of a helper or initiator can also be changed in the UI (or the
+The second helper works for both pools.
+
+*Settings*, *Pools* shows all pools. There you add and rename pools and remove
+those that nobody uses. Click a pool to add or remove its helpers and
+initiators. An initiator has only one pool, so adding it to a pool replaces its
+old one; the UI asks first. A machine without another pool goes back to
+``default``.
+
+A pool from a ``--pool`` option is in the list while a machine uses it. A rename
+keeps all machines in the pool, but does not change their ``--pool`` option. The
+pool ``default`` can't be renamed or removed.
+
+The pools of a machine can also be changed in the UI (or the
 API) at runtime; that overrides its own setting and is kept in the state
 file. Pool names use letters, digits, ``.``, ``_`` and ``-``.
 
@@ -430,7 +462,7 @@ Fair share and priorities
 
 While only one initiator of a pool has work, it may use all of the pool's
 slots (up to *max remote jobs per initiator*). When several have work at
-the same time, the coordinator shares the pool's offered slots between them
+the same time, the coordinator shares the offered slots between them
 in proportion to their priorities (:option:`corefarmd --priority`, default
 1, or set in the UI):
 
@@ -440,6 +472,8 @@ in proportion to their priorities (:option:`corefarmd --priority`, default
 * Slots that nobody needs right now are added to every initiator's limit, so
   a build that is just starting can use idle helpers immediately instead of
   waiting for its next report.
+* Initiators of different pools share the helpers that are in both pools. Who
+  has other helpers uses those first.
 * *Max remote jobs per initiator* bounds every limit.
 * The limit only stops new jobs from going to helpers: when a second build
   starts, the first one gives up slots as its jobs finish, never by
@@ -499,7 +533,7 @@ fallback with the time of its failed remote attempt. Per initiator and in
 total, it is the sum over the builds in the history.
 
 **Utilization** is sampled every 10 seconds: jobs running on helpers, slots
-offered, and demand. *Average use of offered slots* in the UI is the mean of
+offered, and demand. *Average use of the cores* in the UI is the mean of
 running / offered over the samples shown.
 
 .. _coordinator-login:
@@ -553,7 +587,9 @@ Audit log
 Every change made through the UI or the API (helper, initiator and farm
 settings) is recorded with time, user and the change as sent. Autoscale
 commands are recorded too (user ``autoscale``), with their result. Without
-a login, the user is ``anonymous``. The log is shown in the UI, available as
+a login, the user is ``anonymous``. In the UI, a click on a column title sorts the
+last 500 changes, the field below it filters them, and the search looks in all
+columns. The log is also available as
 ``GET /api/audit`` and kept in ``coordinator-audit.jsonl``.
 
 .. _autoscale:
@@ -579,15 +615,17 @@ talk to any cloud itself; the commands do. See :doc:`../examples/cloud-bursting`
    Runs when the demand of a pool (the sum of its initiators' running and
    waiting remote jobs) has stayed above the pool's offered slots for
    ``scale_up_after_secs``. Environment: ``COREFARM_ACTION=scale_up``,
-   ``COREFARM_POOL``, ``COREFARM_WANTED_SLOTS`` (demand minus offered),
+   ``COREFARM_POOL``, ``COREFARM_WANTED_SLOTS`` (demand minus offered; slots
+   that other pools use count as demand),
    ``COREFARM_DEMAND`` and ``COREFARM_OFFERED``. If demand stays high, it
    runs again after another full ``scale_up_after_secs``.
 
 ``scale_down``
    Runs for an online helper that has run no job for
-   ``scale_down_idle_mins``, unless its pool is short of slots. Environment:
+   ``scale_down_idle_mins``, unless one of its pools is short of slots. Environment:
    ``COREFARM_ACTION=scale_down``, ``COREFARM_HELPER`` (name),
-   ``COREFARM_HELPER_ADDR`` and ``COREFARM_POOL``. It runs once per idle
+   ``COREFARM_HELPER_ADDR`` and ``COREFARM_POOL`` (all its pools, with
+   commas). It runs once per idle
    period. It is offered *every* idle helper, including machines you didn't
    start through ``scale_up``: the command decides (for example by a name
    prefix or a cloud tag) which ones to stop.
@@ -660,10 +698,8 @@ path, helper, initiator or build) or ``405`` (wrong method).
      - The last hour of a machine, for its charts
    * - ``GET /api/stats``
      - Totals, per-initiator totals, utilization, top fallback reasons
-   * - ``GET /api/builds.csv``
-     - All builds in the history, as CSV
-   * - ``GET /api/jobs.csv``
-     - All jobs in the history, as CSV
+   * - ``GET /api/builds.json``
+     - All builds in the history with their jobs
    * - ``GET /api/audit``
      - The audit log, newest first
    * - ``GET /api/me``
@@ -678,6 +714,11 @@ path, helper, initiator or build) or ``405`` (wrong method).
      - Change an initiator's pool, priority or comment
    * - ``POST /api/settings``
      - Change the farm settings
+   * - ``POST /api/pools/rename``
+     - Rename a pool: ``{"name": "release", "to": "rel"}``
+   * - ``POST /api/pools``, ``POST /api/pools/remove``
+     - Add or remove the pool ``{"name": "release"}``. A pool in use can't be
+       removed (``409``)
    * - ``POST /api/fallback-reasons/clear``
      - Count the top fallback reasons again from now on
    * - ``POST /api/release-check``
@@ -691,7 +732,10 @@ path, helper, initiator or build) or ``405`` (wrong method).
      - :ref:`Upgrade <upgrade-button>` a machine to the newest version
    * - ``POST /api/helpers/{name}/forget``,
        ``POST /api/initiators/{name}/forget``
-     - Remove an offline helper or initiator and its settings
+     - Remove a helper or initiator and its settings from the farm
+   * - ``POST /api/helpers/{name}/allow``,
+       ``POST /api/initiators/{name}/allow``
+     - Let a removed helper or initiator connect again
    * - ``GET /download/{file}``
      - A release archive for new machines, from ``downloads`` next to the state
        file or from the update directory. Needs no login
@@ -724,7 +768,7 @@ path, helper, initiator or build) or ``405`` (wrong method).
    }
 
 Top-level keys: ``version``, ``totals``, ``settings`` (the farm settings),
-``helpers``, ``initiators``, ``pools``, ``builds`` (the latest 200, newest
+``helpers``, ``initiators``, ``pools``, ``removed``, ``builds`` (the latest 200, newest
 first) and ``jobs`` (the latest 100, newest first). Each helper looks like
 this:
 
@@ -749,9 +793,15 @@ this:
      "jobs_done": 1730,
      "pool": "default",
      "own_pool": "default",
+     "machine": { "processor": "AMD Ryzen 9 5950X 16-Core Processor", "cores": "16",
+                  "threads": "32", "max_mhz": "5083", "memory_mb": "64216",
+                  "system": "Ubuntu 24.04.1 LTS", "kernel": "6.8.0-45-generic" },
      "unreachable": null
    }
 
+``machine`` is what the helper told about its machine when it connected. All values
+are texts. Values it doesn't know are missing, and an older version tells nothing.
+Initiators have it too.
 ``unreachable`` says why the coordinator can't connect to the helper's port
 (``null``: it can, or it isn't checked yet). ``own_slots`` is the helper's ``--slots``, ``slots`` what it currently
 donates; ``own_pool`` is its ``--pool``, ``pool`` the effective one. Each
@@ -810,19 +860,16 @@ offline. The coordinator keeps them only in memory.
 points ``{"t", "busy", "offered", "demand"}`` (averaged when there are more
 samples); ``fallback_reasons``: the ten most common ``{"reason", "count"}``.
 
-CSV exports
-~~~~~~~~~~~
+``GET /api/builds.json``
+~~~~~~~~~~~~~~~~~~~~~~~~
 
-``builds.csv`` columns: ``id, initiator, started, wall_ms, jobs, remote,
-local, cached, fallback, failed, job_ms, saved_ms, served_bytes``.
-``jobs.csv`` columns: ``build, initiator, label, outcome, host, lane,
-started_ms, millis, success, served_bytes, detail``. Fields that start with
-``=``, ``+``, ``-`` or ``@`` get a leading ``'`` so spreadsheets don't run
-them as formulas.
+All builds in the history, oldest first: ``{"builds": [{"build": {...}, "jobs":
+[...]}]}``. Each entry looks like the answer of ``GET /api/builds/{id}``, but its
+jobs have no ``tag``.
 
 .. code-block:: console
 
-   $ curl -s -H "Authorization: Bearer $TOKEN" -o jobs.csv http://coord:7680/api/jobs.csv
+   $ curl -s -H "Authorization: Bearer $TOKEN" -o builds.json http://coord:7680/api/builds.json
 
 ``POST /api/helpers/{name}``
 ~~~~~~~~~~~~~~~~~~~~~~~~~~~~
@@ -831,8 +878,8 @@ Changes one helper's settings. All keys are optional; keys you leave out
 keep their value. ``null`` removes an
 override, so the helper uses its own setting or the farm's again. The keys are
 ``enabled``, ``slots``, ``pool``, ``max_load``, ``min_free_mem_mb`` and
-``comment``. Unknown keys are
-refused. The answer is the helper's new settings.
+``comment``. ``pool`` can have several names: ``"release,default"``. Unknown
+keys are refused. The answer is the helper's new settings.
 
 .. code-block:: console
 

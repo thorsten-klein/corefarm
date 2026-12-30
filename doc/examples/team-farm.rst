@@ -127,8 +127,8 @@ In the web UI you can:
 * change how many slots a helper donates, without touching the machine,
 * see which builds ran, how much ran remotely, from the cache or fell back,
   and why; click a build for its timeline, with one lane per slot,
-* follow farm utilization and the estimated time saved, and export the
-  history as CSV for reports,
+* follow farm utilization and the estimated time saved, and download the
+  history as JSON for reports,
 * check the audit log for who changed what.
 
 ``corefarm run`` also prints a summary when a build ends, so developers see

@@ -32,7 +32,7 @@ File with the password (first line) for the web UI, user admin. Other machines
 can only open the web UI, and be added, if it has a password.
 
 .PARAMETER Slots
-Jobs the helper runs at once (default: number of CPUs).
+Jobs the helper runs at once (default: number of CPUs minus 1).
 
 .PARAMETER Tls
 Use existing certificates: a directory with ca.pem, helper.pem and helper.key.
@@ -306,7 +306,9 @@ if ($askHelper) {
     # must announce it (advertise, below).
     if ($isCoordinator -and -not $Join) { $Join = '127.0.0.1:7690' }
     $Join = Get-Answer $Join '' '' $checkJoin
-    $Slots = Get-Answer $Slots 'Jobs to run at once' $env:NUMBER_OF_PROCESSORS $checkSlots
+    # one CPU stays free for the users of this machine
+    $freeCpus = [Math]::Max(1, [int]$env:NUMBER_OF_PROCESSORS - 1)
+    $Slots = Get-Answer $Slots 'Jobs to run at once' $freeCpus $checkSlots
 } elseif ($isHelper -and ($Join -or $Slots)) {
     if ($Join) { $Join = Get-Answer $Join '' '' $checkJoin }
     Write-Host "note: $config already has [helper]; its coordinator and slots are kept"

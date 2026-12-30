@@ -11,7 +11,7 @@ use crate::Coordinator;
 use crate::auth::{self, Identity, Role};
 use crate::http::{MAX_BODY, Request, Response};
 use crate::state::{HelperSettings, InitiatorSettings, Kind};
-use crate::{release, upgrade};
+use crate::{pools, release, upgrade};
 
 const UI_HTML: &str = include_str!("ui.html");
 const LOGIN_HTML: &str = include_str!("login.html");
@@ -62,13 +62,10 @@ fn machine_in(path: &str) -> Option<(Kind, String)> {
 }
 
 fn bad_load(load: f64) -> bool {
-    load.is_nan() || load <= 0.0
+    load.is_nan() || load < 0.0
 }
 
-/// Pool names: short, no spaces or markup.
-fn valid_pool(p: &str) -> bool {
-    !p.is_empty() && p.len() <= 64 && p.chars().all(|c| c.is_ascii_alphanumeric() || "._-".contains(c))
-}
+const BAD_POOL: &str = "pool names use letters, digits, '.', '_' and '-' (at most 64)";
 
 /// Trims a comment. An empty one is none.
 fn clean_comment(text: Option<String>) -> Result<Option<String>, Response> {
@@ -223,8 +220,9 @@ impl Coordinator {
             })),
             "/api/stats" => Response::json(&st.stats(CHART_POINTS)),
             "/api/audit" => Response::json(&st.audit_log()),
-            "/api/builds.csv" => Response::csv(st.builds_csv(), "corefarm-builds.csv"),
-            "/api/jobs.csv" => Response::csv(st.jobs_csv(), "corefarm-jobs.csv"),
+            "/api/builds.json" => {
+                Response::json_file(&serde_json::json!({ "builds": st.export() }), "corefarm-builds.json")
+            }
             _ if path.ends_with("/history") => match path.strip_suffix("/history").and_then(machine_in) {
                 Some((kind, name)) => Response::json(&st.machine_history(kind, &name)),
                 None => Response::error(404, "not found"),
@@ -259,7 +257,9 @@ impl Coordinator {
             return Response::error(403, "changing settings needs the admin role");
         }
         if let Some(machine) = path.strip_suffix("/forget") {
-            self.forget(machine, who)
+            self.remove_machine(machine, who)
+        } else if let Some(machine) = path.strip_suffix("/allow").filter(|p| machine_in(p).is_some()) {
+            self.allow_machine(machine, who)
         } else if let Some(machine) = path.strip_suffix("/upgrade").filter(|p| machine_in(p).is_some()) {
             self.upgrade_machine(machine, who)
         } else if let Some(name) = path.strip_prefix("/api/helpers/") {
@@ -268,6 +268,8 @@ impl Coordinator {
             self.update_initiator(&percent_decode(name), &req.body, who)
         } else if path == "/api/settings" {
             self.update_settings(&req.body, who)
+        } else if let "/api/pools" | "/api/pools/remove" | "/api/pools/rename" = path {
+            self.change_pools(path, &req.body, who)
         } else if path == "/api/fallback-reasons/clear" {
             let mut st = self.state.lock().unwrap();
             st.clear_reasons();
@@ -381,11 +383,11 @@ impl Coordinator {
             Ok(u) => u,
             Err(r) => return r,
         };
-        if u.pool.as_ref().is_some_and(|p| p.as_deref().is_some_and(|p| !valid_pool(p))) {
-            return Response::error(400, "pool names use letters, digits, '.', '_' and '-' (at most 64)");
+        if u.pool.iter().flatten().any(|p| !pools::valid_list(p)) {
+            return Response::error(400, BAD_POOL);
         }
         if u.max_load.flatten().is_some_and(bad_load) {
-            return Response::error(400, "values must be positive");
+            return Response::error(400, "values must not be negative");
         }
         let comment = match u.comment.map(clean_comment).transpose() {
             Ok(c) => c,
@@ -409,7 +411,7 @@ impl Coordinator {
             s.min_free_mem_mb = min_free;
         }
         if let Some(pool) = u.pool {
-            s.pool = pool;
+            s.pool = pool.map(|p| pools::clean(&p));
         }
         if let Some(comment) = comment {
             s.comment = comment;
@@ -447,8 +449,8 @@ impl Coordinator {
             Ok(u) => u,
             Err(r) => return r,
         };
-        if u.pool.as_ref().is_some_and(|p| p.as_deref().is_some_and(|p| !valid_pool(p))) {
-            return Response::error(400, "pool names use letters, digits, '.', '_' and '-' (at most 64)");
+        if u.pool.iter().flatten().any(|p| !pools::valid_name(p)) {
+            return Response::error(400, BAD_POOL);
         }
         let comment = match u.comment.map(clean_comment).transpose() {
             Ok(c) => c,
@@ -456,9 +458,6 @@ impl Coordinator {
         };
         if u.priority.flatten().is_some_and(|p| p == 0 || p > MAX_PRIORITY) {
             return Response::error(400, format!("priority must be 1 to {MAX_PRIORITY}"));
-        }
-        if u.max_remote.flatten() == Some(0) {
-            return Response::error(400, "values must be positive");
         }
         let mut st = self.state.lock().unwrap();
         if !st.has_initiator(name) {
@@ -487,17 +486,30 @@ impl Coordinator {
         Response::json(&s)
     }
 
-    /// Removes an offline helper or initiator from the list.
-    fn forget(&self, path: &str, who: &Identity) -> Response {
+    /// Removes a helper or initiator from the farm, also a connected one.
+    fn remove_machine(&self, path: &str, who: &Identity) -> Response {
         let Some((kind, name)) = machine_in(path) else { return Response::error(404, "not found") };
         let mut st = self.state.lock().unwrap();
-        if !st.forget(kind, &name) {
-            return Response::error(409, format!("{name} is online"));
+        if !st.remove_machine(kind, &name) {
+            return Response::error(404, format!("no machine named {name}"));
         }
         eprintln!("[coordinator] {kind:?} {name} removed (by {})", who.user);
-        st.audit(&who.user, &format!("{kind:?} {name}").to_lowercase(), "removed from the list".into());
+        st.audit(&who.user, &format!("{kind:?} {name}").to_lowercase(), "removed from the farm".into());
         self.save(&st);
         Response::json(&serde_json::json!({ "removed": name }))
+    }
+
+    /// Lets a removed helper or initiator connect again.
+    fn allow_machine(&self, path: &str, who: &Identity) -> Response {
+        let Some((kind, name)) = machine_in(path) else { return Response::error(404, "not found") };
+        let mut st = self.state.lock().unwrap();
+        if !st.allow(kind, &name) {
+            return Response::error(404, format!("{name} was not removed"));
+        }
+        eprintln!("[coordinator] {kind:?} {name} allowed again (by {})", who.user);
+        st.audit(&who.user, &format!("{kind:?} {name}").to_lowercase(), "allowed again".into());
+        self.save(&st);
+        Response::json(&serde_json::json!({ "allowed": name }))
     }
 
     /// Asks a helper or initiator to install the newest version now.
@@ -514,8 +526,43 @@ impl Coordinator {
         Response::json(&serde_json::json!({ "version": version }))
     }
 
+    /// Adds, renames or removes a pool. The answer has the names of all pools.
+    fn change_pools(&self, path: &str, body: &[u8], who: &Identity) -> Response {
+        #[derive(Deserialize)]
+        #[serde(deny_unknown_fields)]
+        struct Pool {
+            name: String,
+            /// The new name, only to rename it.
+            to: Option<String>,
+        }
+        let Pool { name, to } = match parse(body) {
+            Ok(p) => p,
+            Err(r) => return r,
+        };
+        if !pools::valid_name(&name) || to.as_ref().is_some_and(|p| !pools::valid_name(p)) {
+            return Response::error(400, BAD_POOL);
+        }
+        let mut st = self.state.lock().unwrap();
+        let (result, what) = match (path, to) {
+            ("/api/pools", None) => {
+                st.add_pool(&name);
+                (Ok(()), "added".to_owned())
+            }
+            ("/api/pools/remove", None) => (st.remove_pool(&name), "removed".to_owned()),
+            ("/api/pools/rename", Some(to)) => (st.rename_pool(&name, &to), format!("renamed to {to}")),
+            _ => return Response::error(400, "only a rename needs `to`"),
+        };
+        if let Err(why) = result {
+            return Response::error(409, why);
+        }
+        eprintln!("[coordinator] pool {name} {what} (by {})", who.user);
+        st.audit(&who.user, &format!("pool {name}"), what);
+        self.save(&st);
+        Response::json(&serde_json::json!({ "pools": st.snapshot().pools }))
+    }
+
     fn update_settings(&self, body: &[u8], who: &Identity) -> Response {
-        /// Missing fields keep their value; `null` clears a limit.
+        /// Missing fields keep their value; `null` or 0 clears a limit.
         #[derive(Deserialize)]
         #[serde(deny_unknown_fields)]
         struct Update {
@@ -530,19 +577,19 @@ impl Coordinator {
             Ok(u) => u,
             Err(r) => return r,
         };
-        if u.max_load.flatten().is_some_and(bad_load) || u.max_remote_per_initiator.flatten() == Some(0) {
-            return Response::error(400, "values must be positive");
+        if u.max_load.flatten().is_some_and(bad_load) {
+            return Response::error(400, "values must not be negative");
         }
         let mut st = self.state.lock().unwrap();
         let mut new = st.persisted.settings.clone();
         if let Some(v) = u.max_remote_per_initiator {
-            new.max_remote_per_initiator = v;
+            new.max_remote_per_initiator = v.filter(|n| *n > 0);
         }
         if let Some(v) = u.max_load {
-            new.max_load = v;
+            new.max_load = v.filter(|x| *x > 0.0);
         }
         if let Some(v) = u.min_free_mem_mb {
-            new.min_free_mem_mb = v;
+            new.min_free_mem_mb = v.filter(|n| *n > 0);
         }
         eprintln!("[coordinator] settings: {new:?} (by {})", who.user);
         st.persisted.settings = new.clone();
@@ -578,7 +625,6 @@ mod tests {
         assert_eq!(percent_decode("plain"), "plain");
         assert_eq!(percent_decode("bad%zz"), "bad%zz");
         assert_eq!(percent_decode("end%2"), "end%2");
-        assert!(valid_pool("gpu-1.x_y") && !valid_pool("") && !valid_pool("a b") && !valid_pool("<b>"));
     }
 
     fn coord(users: Option<Users>) -> Coordinator {
@@ -624,7 +670,7 @@ mod tests {
         assert_eq!(c.handle_http(&post("/api/settings", r#"{"min_free_mem_mb": 512}"#, true)).status, 200);
         assert_eq!(c.state.lock().unwrap().persisted.settings.max_load, Some(0.8));
         assert_eq!(c.handle_http(&post("/api/settings", r#"{"max_loads": 1}"#, true)).status, 400);
-        assert_eq!(c.handle_http(&post("/api/settings", r#"{"max_load": null}"#, true)).status, 200);
+        assert_eq!(c.handle_http(&post("/api/settings", r#"{"max_load": 0}"#, true)).status, 200);
         assert_eq!(c.state.lock().unwrap().persisted.settings.max_load, None);
         assert_eq!(c.state.lock().unwrap().persisted.settings.min_free_mem_mb, Some(512));
         assert_eq!(c.handle_http(&post("/api/helpers/nope", r#"{"enabled": false}"#, true)).status, 404);
@@ -653,12 +699,32 @@ mod tests {
         assert_eq!(c.handle_http(&post("/api/helpers/h1", r#"{"bogus": 1}"#, true)).status, 400);
         assert_eq!(c.handle_http(&post("/api/helpers/h1", r#"{"pool": "a b"}"#, true)).status, 400);
         assert_eq!(c.handle_http(&post("/api/helpers/h1", r#"{"pool": "gpu"}"#, true)).status, 200);
+        assert_eq!(c.handle_http(&post("/api/helpers/h1", r#"{"pool": "gpu, default,gpu"}"#, true)).status, 200);
+        assert_eq!(c.state.lock().unwrap().helper_settings("h1").pool.as_deref(), Some("gpu,default"));
+
+        let pool =
+            |path: &str, name: &str| c.handle_http(&post(path, &format!(r#"{{"name": "{name}"}}"#), true)).status;
+        assert_eq!(pool("/api/pools", "release"), 200);
+        assert_eq!(pool("/api/pools", "a,b"), 400);
+        assert_eq!(pool("/api/pools/remove", "gpu"), 409);
+        assert_eq!(pool("/api/pools/remove", "default"), 409);
+        assert_eq!(pool("/api/pools/rename", "release"), 400);
+        let rename = |to: &str| {
+            let body = format!(r#"{{"name": "release", "to": "{to}"}}"#);
+            c.handle_http(&post("/api/pools/rename", &body, true)).status
+        };
+        assert_eq!((rename("a b"), rename("gpu"), rename("rel")), (400, 409, 200));
+        assert_eq!(pool("/api/pools/remove", "release"), 409);
+        assert_eq!(pool("/api/pools/remove", "rel"), 200);
 
         let hello = InitiatorHello { pool: None, priority: None, local_slots: 4 };
         c.state.lock().unwrap().initiator_connected("me@box", hello);
         assert_eq!(c.handle_http(&post("/api/initiators/me%40box", r#"{"priority": 5}"#, true)).status, 200);
         assert_eq!(c.state.lock().unwrap().initiator_settings("me@box").priority, Some(5));
         assert_eq!(c.handle_http(&post("/api/initiators/me@box", r#"{"priority": 0}"#, true)).status, 400);
+        assert_eq!(c.handle_http(&post("/api/initiators/me@box", r#"{"max_remote": 0}"#, true)).status, 200);
+        // An initiator uses only one pool.
+        assert_eq!(c.handle_http(&post("/api/initiators/me@box", r#"{"pool": "a,b"}"#, true)).status, 400);
         assert_eq!(c.handle_http(&post("/api/initiators/nobody", r#"{"priority": 2}"#, true)).status, 404);
 
         for path in ["/api/helpers/h1", "/api/initiators/me@box"] {
@@ -669,6 +735,14 @@ mod tests {
             assert!(String::from_utf8(set(" Bürö <2> ").body).unwrap().contains("\"comment\":\"Bürö <2>\""));
             assert!(String::from_utf8(set(" ").body).unwrap().contains("\"comment\":null"));
         }
+
+        // A connected machine can be removed, and allowed again.
+        assert_eq!(c.handle_http(&post("/api/helpers/h1/allow", "{}", true)).status, 404);
+        assert_eq!(c.handle_http(&post("/api/helpers/h1/forget", "{}", true)).status, 200);
+        assert_eq!(c.handle_http(&post("/api/helpers/h1/forget", "{}", true)).status, 404);
+        assert!(c.state.lock().unwrap().is_removed(Kind::Helper, "h1"));
+        assert_eq!(c.handle_http(&post("/api/helpers/h1/allow", "{}", true)).status, 200);
+        assert_eq!(c.handle_http(&post("/api/initiators/me%40box/forget", "{}", true)).status, 200);
 
         let audit = c.state.lock().unwrap().audit_log();
         assert_eq!(audit[0].action, "initiator me@box");
@@ -683,8 +757,8 @@ mod tests {
 
         assert_eq!(c.handle_http(&get("/api/builds/1", &[])).status, 404);
         assert_eq!(c.handle_http(&get("/api/builds/x", &[])).status, 404);
-        let csv = c.handle_http(&get("/api/jobs.csv", &[]));
-        assert_eq!((csv.status, csv.content_type), (200, "text/csv; charset=utf-8"));
+        let all = c.handle_http(&get("/api/builds.json", &[]));
+        assert_eq!((all.status, all.body.as_slice()), (200, br#"{"builds":[]}"#.as_slice()));
         assert_eq!(c.handle_http(&get("/api/stats?x=1", &[])).status, 200);
         let _ = std::fs::remove_file(&c.state_file);
     }
