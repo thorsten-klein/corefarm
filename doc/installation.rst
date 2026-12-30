@@ -382,7 +382,7 @@ connect. A helper with a different protocol version is reported in
 ``corefarmd``'s log and not used, and the coordinator rejects helpers and
 initiators of another version, so upgrade all machines together.
 
-When upgrading from a version before milestone M4 with TLS, create new
+When upgrading from a version before 0.1.0 with TLS, create new
 certificates with ``corefarm certs init``: helpers now also need their
 certificate to connect to a coordinator, which older helper certificates
 don't allow. See :ref:`regenerate-certs`.
