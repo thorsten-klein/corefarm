@@ -13,7 +13,7 @@
 [helper]
 # corefarm-helper.service sets --workdir and --control itself.
 # listen = "0.0.0.0:7700"           # default 127.0.0.1:7700 only serves this machine
-# slots = 16                        # default: number of CPUs
+# slots = 15                        # default: number of CPUs minus 1
 # tls = "/etc/corefarm/tls"         # ca.pem, helper.pem, helper.key (see corefarm certs init)
 # coordinator = "coord.example.com:7690"
 # schedule = ["18:00-08:00"]        # only take jobs in these daily windows

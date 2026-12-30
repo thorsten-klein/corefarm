@@ -56,7 +56,8 @@ usage: corefarmd [OPTIONS]
   --socket ENDPOINT    where stubs connect. Unix: socket path (default: $COREFARM_SOCKET,
                        $XDG_RUNTIME_DIR/corefarm.sock or /tmp/corefarm-<uid>.sock).
                        Windows: loopback HOST:PORT (default: $COREFARM_SOCKET or 127.0.0.1:7799)
-  --local-slots N      jobs run on this machine before using helpers (default: number of CPUs)
+  --local-slots N      jobs run on this machine before using helpers (default:
+                       $COREFARM_LOCAL_SLOTS, else the number of CPUs)
   --helper ADDR=SLOTS  helper address and its slot count (default slots: 4); repeatable
   --export DIR         let sandboxed jobs read DIR (besides system dirs, the project and the
                        compiler's own installation); repeatable
@@ -115,8 +116,8 @@ fn parse_args(args: Vec<String>) -> Result<Config> {
             .filter(|p| !p.is_empty())
             .or(file.socket)
             .unwrap_or_else(ipc::default_endpoint),
-        local_slots: file
-            .local_slots
+        local_slots: watch::env_number("COREFARM_LOCAL_SLOTS")
+            .or(file.local_slots)
             .unwrap_or_else(|| thread::available_parallelism().map(std::num::NonZero::get).unwrap_or(1)),
         helpers: file
             .helpers
@@ -321,7 +322,7 @@ impl Daemon {
 
     fn register(&self, addr: &str, link: &CoordLink) -> Result<Box<dyn Conn>> {
         let mut c = self.connect(addr, Duration::from_secs(30))?;
-        write_frame(
+        write_frame_with(
             &mut c,
             &CoordRequest::DaemonRegister {
                 version: PROTOCOL_VERSION,
@@ -330,6 +331,7 @@ impl Daemon {
                 priority: link.priority,
                 local_slots: link.local_slots,
             },
+            &corefarm_proto::machine::info(),
         )?;
         match read_frame(&mut c)? {
             CoordReply::Welcome => Ok(c),

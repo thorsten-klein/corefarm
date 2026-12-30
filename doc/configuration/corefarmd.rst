@@ -28,7 +28,8 @@ Options
 
 .. option:: --local-slots N
 
-   Jobs that run on this machine before helpers are used. Default: the
+   Jobs that run on this machine before helpers are used. Default:
+   :envvar:`COREFARM_LOCAL_SLOTS`, else ``[daemon] local_slots``, else the
    number of CPUs. ``0`` sends every distributable job to helpers (jobs still
    run locally if no capable helper is reachable).
 

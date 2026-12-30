@@ -1,8 +1,7 @@
 """Farm management: build timeline, history, analytics, pools, fair share,
 login, coordinator failover, autoscale hooks and the console build summary."""
 
-import csv
-import io
+import json
 import os
 import subprocess
 
@@ -31,7 +30,7 @@ def finished_build(c, jobs=NSRC):
     return st["builds"][0]
 
 
-def test_timeline_data_and_csv_export(farm, project, reference_output, needs_make):
+def test_timeline_data_and_export(farm, project, reference_output, needs_make):
     c = coord_with_helpers(farm)
     farm.start(static_helpers=False, coordinator=c.addr)
     wait_for(lambda: farm.daemon.text().count("(from coordinator)") == 2, "daemon to learn helpers")
@@ -56,16 +55,13 @@ def test_timeline_data_and_csv_export(farm, project, reference_output, needs_mak
     assert c.api("/api/builds/999999")[0] == 404
     assert c.api("/api/commands/999999")[0] == 404
 
-    status, headers, body = c.raw("/api/jobs.csv")
+    status, headers, body = c.raw("/api/builds.json")
     assert status == 200
-    assert headers['Content-Type'].startswith('text/csv')
-    rows = list(csv.DictReader(io.StringIO(body.decode())))
-    assert len(rows) == NSRC
-    assert {r['outcome'] for r in rows} == {'remote'}
-    status, _, body = c.raw("/api/builds.csv")
-    rows = list(csv.DictReader(io.StringIO(body.decode())))
-    assert rows[0]['id'] == str(b['id'])
-    assert rows[0]['remote'] == str(NSRC)
+    assert 'corefarm-builds.json' in headers['Content-Disposition']
+    first = json.loads(body)["builds"][0]
+    assert first["build"]["id"] == b["id"]
+    assert first["build"]["remote"] == NSRC
+    assert [j["label"] for j in first["jobs"]] == [j["label"] for j in jobs]
 
     stats = c.api("/api/stats")[1]
     assert stats["totals"]["jobs"] == NSRC

@@ -25,6 +25,7 @@ use std::sync::{Mutex, MutexGuard};
 use std::time::{Duration, Instant, SystemTime};
 
 use anyhow::{Context, Result, bail};
+use corefarm_proto::machine::{AUTO_UPDATE, MachineInfo};
 use corefarm_proto::update::{
     AgentBuild, CHUNK, HELPER, PACKAGE, PROGRAMS, UpdateOffer, Version, binary_name, current_target, sha256_file,
     sha256_hex, target_fit,
@@ -34,6 +35,7 @@ use serde::Serialize;
 
 use crate::Coordinator;
 use crate::http::Response;
+use crate::state::AgentView;
 
 /// How long a directory listing is reused before looking again.
 const RESCAN: Duration = Duration::from_secs(10);
@@ -445,6 +447,7 @@ impl Coordinator {
         peer: SocketAddr,
         build: AgentBuild,
         want: Option<String>,
+        about: MachineInfo,
     ) -> Result<()> {
         if build.program == PACKAGE {
             // Somebody runs `corefarm upgrade`; this is no agent.
@@ -462,7 +465,14 @@ impl Coordinator {
                 build.version
             );
         }
-        self.state.lock().unwrap().agent_seen(&build, want, pending);
+        let about = AgentView {
+            want,
+            update: pending,
+            available: offer.as_ref().map(|o| o.version.clone()),
+            updates_off: about.get(AUTO_UPDATE).is_some_and(|v| v == "off"),
+            ..AgentView::default()
+        };
+        self.state.lock().unwrap().agent_seen(&build, about);
         write_frame(conn, &CoordReply::Update(offer))
     }
 
@@ -472,9 +482,10 @@ impl Coordinator {
         for ((program, name), a) in agents {
             let (Some(version), Some(target)) = (a.version, a.target) else { continue };
             let offer = self.updates.offer(&program, &target, a.want.as_deref()).map(|(a, p)| a.offer(p));
+            let available = offer.as_ref().map(|o| o.version.clone());
             let pending = offer.filter(|o| o.applies_to(&version)).map(|o| o.version);
-            if pending != a.update {
-                self.state.lock().unwrap().agent_offer(&program, &name, &version, pending);
+            if (&pending, &available) != (&a.update, &a.available) {
+                self.state.lock().unwrap().agent_offer((&program, &name), &version, available, pending);
             }
         }
     }
@@ -734,7 +745,7 @@ mod tests {
         };
         let peer: SocketAddr = "127.0.0.1:1".parse().unwrap();
         let mut conn = Cursor::new(Vec::new());
-        c.update_check(&mut conn, peer, build.clone(), None).unwrap();
+        c.update_check(&mut conn, peer, build.clone(), None, MachineInfo::new()).unwrap();
         conn.set_position(0);
         let CoordReply::Update(Some(offer)) = read_frame(&mut conn).unwrap() else { panic!("no offer") };
         assert_eq!((offer.version.as_str(), offer.size, offer.pinned), ("99.0.0", data.len() as u64, false));

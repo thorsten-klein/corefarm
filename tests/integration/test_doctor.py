@@ -272,5 +272,5 @@ def test_builds_carry_project_and_command(farm, project, needs_linux, needs_make
     assert build["cwd"] == str(project)
     assert build["command"] == "make -s -j8"
     assert build["label"] == "proj: make -s -j8"
-    _, _, csv = c.raw("/api/builds.csv")
-    assert "make -s -j8" in csv.decode()
+    export = c.api("/api/builds.json")[1]
+    assert export["builds"][0]["build"]["command"] == "make -s -j8"

@@ -12,7 +12,8 @@
 //! Every setting is optional, and command line options override it. Path
 //! settings may start with `~` and contain `$VAR` / `${VAR}`, which are
 //! expanded from the environment of the program reading the file, so one
-//! file can be shared by a team:
+//! file can be shared by a team. In every setting, `$COREFARM_CONFIG_DIR` is the
+//! directory of the file it is written in:
 //!
 //! ```toml
 //! [daemon]
@@ -28,7 +29,8 @@
 //! detect_workspace = true
 //! timeout = 300
 //! allow_network = false
-//! remote_tools = ["glslc", "protoc"]
+//! remote_tools = ["glslc", "/usr/bin/protoc"]
+//! exclude = ["$COREFARM_CONFIG_DIR/scripts/*"]
 //! speculate = true
 //! straggler_secs = 30
 //! stall_timeout = 10
@@ -95,10 +97,13 @@ pub struct DaemonConfig {
     /// Ask helpers to give this initiator's exec jobs network access.
     /// Granted only by helpers whose own `allow_network` is on.
     pub allow_network: Option<bool>,
-    /// Programs besides compilers (by file name) that `corefarm run`
-    /// intercepts and may send to helpers in exec mode. Everything else runs
-    /// locally.
+    /// Programs besides compilers (file names, or paths where `*` is any text)
+    /// that `corefarm run` intercepts and may send to helpers in exec mode.
+    /// Everything else runs locally.
     pub remote_tools: Vec<String>,
+    /// Programs corefarm leaves alone, also compilers. Same form as
+    /// `remote_tools`, and stronger. What they start is still intercepted.
+    pub exclude: Vec<String>,
     /// Start a late remote job locally as well and keep the first result
     /// (default: on).
     pub speculate: Option<bool>,
@@ -148,7 +153,7 @@ pub struct HelperConfig {
     /// One coordinator or several, tried in order.
     #[serde(deserialize_with = "one_or_many")]
     pub coordinator: Vec<String>,
-    /// Pool this helper belongs to (default: `default`).
+    /// Pools this helper belongs to, with commas (default: `default`).
     pub pool: Option<String>,
     /// Name shown in the coordinator (default: host name).
     pub name: Option<String>,
@@ -301,14 +306,9 @@ impl Config {
     pub fn from_files(files: impl IntoIterator<Item = PathBuf>) -> anyhow::Result<Config> {
         let mut all = toml::Table::new();
         for path in files {
-            let text = read(&path)?;
-            // Alone first, so that an error names the file and the line.
-            Self::parse(&text).map_err(|e| anyhow::anyhow!("{}: {e}", path.display()))?;
-            merge(&mut all, toml::from_str(&text)?);
+            merge(&mut all, read_table(&path)?);
         }
-        let mut c: Config = all.try_into()?;
-        c.expand_paths();
-        Ok(c)
+        Self::from_table(all)
     }
 
     /// Loads the config file, ignoring problems. Used by the wrapper, which
@@ -318,13 +318,37 @@ impl Config {
     }
 
     pub fn from_file(path: &Path) -> anyhow::Result<Config> {
-        Self::parse(&read(path)?).map_err(|e| anyhow::anyhow!("{}: {e}", path.display()))
+        Self::from_table(read_table(path)?)
+    }
+
+    fn from_table(table: toml::Table) -> anyhow::Result<Config> {
+        let mut c: Config = table.try_into()?;
+        c.expand_paths();
+        Ok(c)
     }
 
     pub fn parse(text: &str) -> anyhow::Result<Config> {
         let mut c: Config = toml::from_str(text)?;
         c.expand_paths();
+        c.check_programs()?;
         Ok(c)
+    }
+
+    /// An entry that can never match is a mistake.
+    fn check_programs(&self) -> anyhow::Result<()> {
+        let d = &self.daemon;
+        for (key, list) in [("remote_tools", &d.remote_tools), ("exclude", &d.exclude)] {
+            for e in list {
+                if e.contains('/') && !e.starts_with(['/', '*', '$', '~']) && !Path::new(e).is_absolute() {
+                    anyhow::bail!("{key}: {e:?} is a relative path; write \"${CONFIG_DIR}/{e}\" or \"*/{e}\"");
+                }
+                // The interception shim needs the name.
+                if key == "remote_tools" && e.rsplit('/').next().is_some_and(|name| name.contains('*')) {
+                    anyhow::bail!("{key}: {e:?} has a * in the file name; only its directory may have one");
+                }
+            }
+        }
+        Ok(())
     }
 
     /// Expands `~` and environment variables in every path setting.
@@ -332,6 +356,9 @@ impl Config {
         let d = &mut self.daemon;
         expand_opt_str(&mut d.socket);
         d.exports.iter_mut().for_each(expand_pathbuf);
+        for e in d.remote_tools.iter_mut().chain(&mut d.exclude) {
+            *e = expand(e);
+        }
         expand_opt(&mut d.tls);
         let h = &mut self.helper;
         expand_opt(&mut h.workdir);
@@ -350,6 +377,31 @@ impl Config {
 
 fn read(path: &Path) -> anyhow::Result<String> {
     std::fs::read_to_string(path).map_err(|e| anyhow::anyhow!("read {}: {e}", path.display()))
+}
+
+/// Stands for the directory of the config file, in all its settings.
+const CONFIG_DIR: &str = "COREFARM_CONFIG_DIR";
+
+/// Reads and checks one file, and fills in its directory.
+fn read_table(path: &Path) -> anyhow::Result<toml::Table> {
+    let text = read(path)?;
+    // The text first, so that an error names the line.
+    Config::parse(&text).map_err(|e| anyhow::anyhow!("{}: {e}", path.display()))?;
+    let mut table: toml::Table = toml::from_str(&text)?;
+    let path = std::path::absolute(path)?;
+    if let Some(dir) = path.parent().and_then(Path::to_str) {
+        table.iter_mut().for_each(|(_, v)| insert_dir(v, dir));
+    }
+    Ok(table)
+}
+
+fn insert_dir(value: &mut toml::Value, dir: &str) {
+    match value {
+        toml::Value::String(s) => *s = expand_vars(s, |name| (name == CONFIG_DIR).then(|| dir.to_owned())),
+        toml::Value::Array(a) => a.iter_mut().for_each(|v| insert_dir(v, dir)),
+        toml::Value::Table(t) => t.iter_mut().for_each(|(_, v)| insert_dir(v, dir)),
+        _ => {}
+    }
 }
 
 /// Adds the settings of `more` to `all`. Lists add up. Other settings keep the
@@ -413,10 +465,10 @@ pub fn expand(s: &str) -> String {
         }
         _ => s.to_owned(),
     };
-    expand_vars(&rest)
+    expand_vars(&rest, |name| std::env::var(name).ok())
 }
 
-fn expand_vars(s: &str) -> String {
+fn expand_vars(s: &str, value: impl Fn(&str) -> Option<String>) -> String {
     let mut out = String::with_capacity(s.len());
     let mut rest = s;
     while let Some(i) = rest.find('$') {
@@ -432,7 +484,7 @@ fn expand_vars(s: &str) -> String {
                 (&after[..end], end)
             }
         };
-        match std::env::var(name).ok().filter(|_| !name.is_empty()) {
+        match value(name).filter(|_| !name.is_empty()) {
             Some(v) => out.push_str(&v),
             None => out.push_str(&rest[i..i + 1 + len]),
         }
@@ -440,6 +492,16 @@ fn expand_vars(s: &str) -> String {
     }
     out.push_str(rest);
     out
+}
+
+/// Slots of a helper without a setting: one CPU stays free for the users of the
+/// machine.
+pub fn default_slots() -> usize {
+    slots_for(std::thread::available_parallelism().map_or(1, std::num::NonZero::get))
+}
+
+fn slots_for(cpus: usize) -> usize {
+    cpus.saturating_sub(1).max(1)
 }
 
 /// Splits `host:port[=slots]`.
@@ -453,6 +515,13 @@ pub fn parse_helper(spec: &str, default_slots: usize) -> anyhow::Result<(String,
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn default_slots_leave_one_cpu_free() {
+        assert_eq!(slots_for(16), 15);
+        assert_eq!(slots_for(2), 1);
+        assert_eq!(slots_for(1), 1);
+    }
 
     #[test]
     fn parses_full_example() {
@@ -541,6 +610,37 @@ mod tests {
         assert_eq!(c.cache.base_dir, ["/w1", "/w2"]);
         assert_eq!(c.helper.slots, Some(3));
         assert_eq!(merged(&[]).unwrap(), Config::default());
+    }
+
+    #[test]
+    fn the_directory_of_the_file() {
+        let dir = std::env::temp_dir().join(format!("corefarm-config-dir-{}", std::process::id()));
+        let files = ["a", "b"].map(|d| dir.join(d).join("c.toml"));
+        for f in &files {
+            std::fs::create_dir_all(f.parent().unwrap()).unwrap();
+            let text = "[daemon]\nexclude = ['$COREFARM_CONFIG_DIR/bin/*']\nexports = ['${COREFARM_CONFIG_DIR}-x']\n\
+                        [cache]\nbase_dir = '$COREFARM_CONFIG_DIR'\n[coordinator]\nscale_up = '$COREFARM_CONFIG_DIRS'\n";
+            std::fs::write(f, text).unwrap();
+        }
+        let one = Config::from_file(&files[0]).unwrap();
+        let both = Config::from_files(files).unwrap();
+        std::fs::remove_dir_all(&dir).unwrap();
+        let at = |sub: &str, rest: &str| format!("{}{rest}", dir.join(sub).display());
+        assert_eq!(one.daemon.exclude, [at("a", "/bin/*")]);
+        assert_eq!(one.daemon.exports, [PathBuf::from(at("a", "-x"))]);
+        assert_eq!(one.coordinator.scale_up.as_deref(), Some("$COREFARM_CONFIG_DIRS"), "another variable");
+        // Each file has its own.
+        assert_eq!(both.daemon.exclude, [at("a", "/bin/*"), at("b", "/bin/*")]);
+        assert_eq!(both.cache.base_dir, [at("a", ""), at("b", "")]);
+    }
+
+    #[test]
+    fn programs_that_never_match_are_errors() {
+        let error = |s: &str| Config::parse(&format!("[daemon]\n{s}\n")).err().map(|e| e.to_string());
+        assert_eq!(error("remote_tools = ['protoc', '/usr/bin/protoc', '*/bin/protoc', '~/bin/protoc']"), None);
+        assert_eq!(error("exclude = ['*-tidy', '/opt/*', '$COREFARM_CONFIG_DIR/x']"), None);
+        assert!(error("exclude = ['scripts/x']").unwrap().contains("$COREFARM_CONFIG_DIR/scripts/x"));
+        assert!(error("remote_tools = ['/opt/bin/*']").unwrap().contains("file name"));
     }
 
     #[test]

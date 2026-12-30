@@ -33,6 +33,7 @@ mod http;
 mod init;
 mod msvc;
 mod outputs;
+mod programs;
 mod race;
 mod remote;
 mod rsp;
@@ -94,6 +95,7 @@ fn main() {
         Some("upgrade") => exit(upgrade::main(&argv[1..])),
         _ => {}
     }
+    programs::leave_alone(&argv);
     if let Some(code) = doctor::trace_hook(&argv) {
         exit(code);
     }
@@ -449,38 +451,24 @@ fn allow_network() -> bool {
     std::env::var("COREFARM_ALLOW_NETWORK").is_ok_and(|v| !v.is_empty() && v != "0")
 }
 
-/// Programs (by file name) the user allowed to run on helpers besides
-/// compilers: `COREFARM_EXEC` (set by `corefarm run --exec` and `corefarm
-/// tasks`) plus `[daemon] remote_tools`.
-fn extra_programs() -> Vec<String> {
-    let mut list: Vec<String> = std::env::var("COREFARM_EXEC")
-        .unwrap_or_default()
-        .split([':', ','])
-        .filter(|s| !s.is_empty())
-        .map(String::from)
-        .collect();
-    list.extend(corefarm_proto::config::Config::load().daemon.remote_tools);
-    list
-}
-
 /// Which remote modes are possible for this invocation.
 fn modes_for(program: &str, args: &[String], plan: Option<&args::Plan>) -> Modes {
     let name = compiler_basename(program);
     let exec_supported = cfg!(target_os = "linux") && std::env::var_os("COREFARM_NO_EXEC").is_none();
-    let exec =
-        exec_supported && if is_compiler_name(name) { args::exec_eligible(args) } else { tool_may_run_remotely(name) };
+    let exec = exec_supported
+        && if is_compiler_name(name) { args::exec_eligible(args) } else { tool_may_run_remotely(program) };
     Modes { compile: plan.is_some(), exec }
 }
 
 /// A non-compiler program may go to a helper when it is allowed and isn't
 /// reading data from stdin.
-fn tool_may_run_remotely(name: &str) -> bool {
-    if !extra_programs().iter().any(|p| p == name) {
+fn tool_may_run_remotely(program: &str) -> bool {
+    if !programs::is_remote_tool(program) {
         return false;
     }
     if stdin_carries_data() {
         if verbose() {
-            eprintln!("corefarm: {name} may read stdin, which remote jobs don't get; running locally");
+            eprintln!("corefarm: {program} may read stdin, which remote jobs don't get; running locally");
         }
         return false;
     }

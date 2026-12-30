@@ -35,7 +35,7 @@ Roadmap
      - done
    * - M5
      - Build monitor: live timeline per build (one lane per slot), persistent
-       build and job history, utilization and time-saved statistics, CSV
+       build and job history, utilization and time-saved statistics, JSON
        export; build summary at the end of ``corefarm run``
      - done
    * - M6

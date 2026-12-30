@@ -48,6 +48,7 @@ pub mod failover;
 pub mod gcc;
 #[cfg(feature = "tls")]
 pub mod join;
+pub mod machine;
 pub mod msvc;
 #[cfg(feature = "tls")]
 pub mod names;
@@ -604,7 +605,7 @@ pub enum CoordRequest {
     },
     // Protocol 4. Appended so the hellos above keep their encoding and older
     // peers still get a readable version error.
-    /// `HelperHello` with the helper's pool (`None`: `default`).
+    /// `HelperHello` with the helper's pools, with commas (`None`: `default`).
     HelperRegister {
         version: u32,
         name: String,

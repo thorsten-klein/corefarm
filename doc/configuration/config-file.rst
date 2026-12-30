@@ -30,8 +30,8 @@ One file holds the settings of all programs, each in its own section:
 
 Each program reads only its own section, so the same file can be shared by
 all programs on a machine. The exceptions are on the initiator: ``corefarm``
-also reads ``[daemon] socket``, ``[daemon] remote_tools`` and, for the
-shared cache's CA, ``[daemon] tls``.
+also reads ``[daemon] socket``, ``[daemon] remote_tools``, ``[daemon] exclude``
+and, for the shared cache's CA, ``[daemon] tls``.
 
 Where it is read from
 ---------------------
@@ -60,16 +60,17 @@ keep its own settings in its repository:
 
    # my-project/corefarm.toml
    [daemon]
-   exports = ["$HOME/sdk-1.0"]
+   exports = ["$HOME/sdk-1.0", "$COREFARM_CONFIG_DIR/../shared"]
    remote_tools = ["protoc"]
+   exclude = ["$COREFARM_CONFIG_DIR/scripts/*"]
 
 .. code-block:: console
 
    $ export COREFARM_CONFIGS=$PWD/corefarm.toml
    $ /opt/corefarm/corefarm run -- make -j64
 
-* **Lists add up**, for example ``exports``, ``remote_tools``, ``helpers`` and
-  ``project_markers``.
+* **Lists add up**, for example ``exports``, ``remote_tools``, ``exclude``,
+  ``helpers`` and ``project_markers``.
 * **For all other settings, the first file wins**: your own file, then the
   additional files in their order. So a project can give defaults, and you can
   override them. This is also true for ``coordinator``: a project can't add its
@@ -112,12 +113,21 @@ silently ignored.
 * ``corefarm`` (the wrapper) uses its defaults if one of the files is broken, so
   a bad file never breaks a build.
 
-In every path setting (``exports``, ``tls``, ``socket``, ``workdir``,
+.. _config-paths:
+
+Paths
+-----
+
+In every path setting (``exports``, ``remote_tools``, ``exclude``, ``tls``, ``socket``, ``workdir``,
 ``dir``, ``remote_ca``, ``state``, ``users``, ``clang_cl``, ``cl``), a
 leading ``~`` stands for the home directory and ``$VAR`` or ``${VAR}`` for an
 environment variable of the program reading the file, so one file can be
 shared by a team (``exports = ["~/sdk-1.0"]``). Unset variables are left as
 written. Relative paths are relative to the program's working directory.
+
+``$COREFARM_CONFIG_DIR`` stands for the directory of the file it is written in. So a
+file in a repository can name other files there, wherever the repository is. It works
+in every setting. With several files, each one has its own directory.
 
 Example
 -------
@@ -141,7 +151,8 @@ optional; a real file usually needs a handful.
    detect_workspace = true                     # several repos side by side = one project
    timeout = 300                               # cap for one remote attempt, seconds
    allow_network = false                       # ask helpers for network access
-   remote_tools = ["protoc", "glslc"]          # default: none
+   remote_tools = ["protoc", "/usr/bin/glslc"] # names or paths; default: none
+   exclude = ["*/scripts/bin/*"]               # never touch these; default: none
    stall_timeout = 10                          # no heartbeat for this long: helper stopped
    speculate = true                            # also run late remote jobs locally
    straggler_secs = 30                         # late after max(this, 4 x median)
@@ -151,7 +162,7 @@ optional; a real file usually needs a handful.
 
    [helper]
    listen = "0.0.0.0:7700"                     # default: 127.0.0.1:7700
-   slots = 16                                  # default: number of CPUs
+   slots = 15                                  # default: number of CPUs minus 1
    workdir = "/var/lib/corefarm"               # default: $TMPDIR/corefarm-helper
    cache_size_mb = 10240
    tls = "/etc/corefarm/tls"

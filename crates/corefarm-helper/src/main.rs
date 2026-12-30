@@ -64,7 +64,7 @@ usage: corefarm-helper [OPTIONS]
        corefarm-helper service install | uninstall | start | stop   (Windows)
 
   --listen ADDR       TCP address to listen on (default: 127.0.0.1:7700)
-  --slots N           concurrent jobs (default: number of CPUs)
+  --slots N           concurrent jobs (default: number of CPUs minus 1)
   --workdir DIR       scratch space and content cache (default: $TMPDIR/corefarm-helper)
   --cache-size MB     content cache limit (default: 10240)
   --tls DIR           require mutual TLS; uses DIR/ca.pem, DIR/helper.pem, DIR/helper.key
@@ -76,7 +76,7 @@ usage: corefarm-helper [OPTIONS]
                       (default: each job gets its own network namespace with only loopback)
   --coordinator ADDR  register with a coordinator (host:port) and follow its settings;
                       several (comma-separated or repeated) are tried in order
-  --pool NAME         pool this helper belongs to (default: default)
+  --pool NAME[,NAME]  pools this helper belongs to (default: default)
   --name NAME         name shown in the coordinator (default: host name)
   --advertise ADDR    address initiators should use (default: as seen by the coordinator)
   --schedule HH:MM-HH:MM
@@ -126,7 +126,7 @@ fn parse_args(args: Vec<String>) -> Result<Config> {
     let schedule = file.schedule.iter().map(|w| control::Window::parse(w)).collect::<Result<Vec<_>>>()?;
     let mut cfg = Config {
         listen: file.listen.unwrap_or_else(|| "127.0.0.1:7700".into()),
-        slots: file.slots.unwrap_or_else(|| thread::available_parallelism().map(std::num::NonZero::get).unwrap_or(1)),
+        slots: file.slots.unwrap_or_else(corefarm_proto::config::default_slots),
         workdir: file.workdir.unwrap_or_else(|| std::env::temp_dir().join("corefarm-helper")),
         cache_mb: file.cache_size_mb.unwrap_or(10240),
         tls: file.tls,

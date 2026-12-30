@@ -8,6 +8,42 @@ exported (see :doc:`configuration/doctor`). Then the logs: ``corefarmd``
 explains every job that didn't run remotely, and ``COREFARM_VERBOSE=1`` makes
 the wrapper print the same reasons into your build output.
 
+.. _doctor-problems:
+
+Problems that doctor finds
+--------------------------
+
+A ``✗`` keeps jobs from going to helpers. The fix is below it. The exit code is then
+1. Here, one helper can't be reached:
+
+.. code-block:: text
+
+   Helpers
+     ✓ helper buildbox1:7700: linux/x86_64, 16 slots, sandbox yes
+     ✗ helper buildbox2:7700: linux/x86_64, 16 slots, sandbox yes: unreachable: Connection refused
+         fix:
+           check that corefarm-helper runs on buildbox2:7700 and listens on a reachable address
+   ...
+   1 problems keep jobs from going to helpers (1 warnings); fixes are above.
+
+Here, the build reads files outside of the project:
+
+.. code-block:: console
+
+   $ /opt/corefarm/corefarm doctor -- make -j40
+   ...
+   Command
+     · traced `make -j40`: stopped the build after 3 intercepted commands
+     ✓ gcc src/main.c: recognized, would run on a helper in exec mode
+     ✗ 2 files it reads are not exported: the remote result would be discarded
+         project root (exported): /home/me/my-project
+         /home/me/sdk/include/board.h
+         /home/me/sdk/include/regs.h
+         fix:
+           add to /home/me/.config/corefarm/config.toml, then restart corefarmd:
+             [daemon]
+             exports = ["/home/me/sdk"]
+
 Nothing runs remotely
 ---------------------
 

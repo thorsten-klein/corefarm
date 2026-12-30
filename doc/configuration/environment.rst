@@ -22,8 +22,8 @@ Environment variables
 
 .. envvar:: COREFARM_EXEC
 
-   Used by ``corefarm``. Extra programs (by name, separated by ``:`` or
-   ``,``) that may run remotely in the sandbox, in addition to
+   Used by ``corefarm``. Extra programs (names or paths, separated by
+   ``:`` or ``,``) that may run remotely in the sandbox, in addition to
    ``[daemon] remote_tools``. ``corefarm run --exec`` and ``corefarm tasks``
    set it. Example: ``COREFARM_EXEC=protoc:flatc``.
 
@@ -139,6 +139,14 @@ Environment variables
    Used by ``corefarm`` when it runs as ``clang-cl.exe``. The real
    ``clang-cl``. Default: as for :envvar:`COREFARM_CL`.
 
+.. envvar:: COREFARM_LOCAL_SLOTS
+
+   Used by ``corefarmd``. Jobs that run on this machine before helpers are
+   used, for example ``4`` to keep it responsive. Overrides ``[daemon]
+   local_slots``; :option:`corefarmd --local-slots` wins. It is read when
+   ``corefarmd`` starts, so restart a running one. Linking and other programs
+   that are not distributed don't count.
+
 .. envvar:: COREFARM_RETRY_FAILED_LOCALLY
 
    Used by ``corefarmd``. ``0`` passes remote failures through instead of
@@ -161,6 +169,11 @@ Environment variables
    instead of the user's or the system's; ``corefarmd``,
    ``corefarm-helper`` and ``corefarm-coordinator`` refuse to start if it
    doesn't exist.
+
+.. envvar:: COREFARM_CONFIG_DIR
+
+   Only for use inside a configuration file: the directory of that file, see
+   :ref:`config-paths`. Don't set it.
 
 .. envvar:: COREFARM_CONFIGS
 

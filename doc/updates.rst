@@ -64,8 +64,9 @@ Upgrade one machine
 -------------------
 
 Click a machine in the web UI. Its dialog shows the version of its helper and of
-its initiator. If the coordinator has a newer one, there is a button to upgrade.
-You need the ``admin`` role, and the machine must be online.
+its initiator, each with a button to upgrade. The button is grey if there is no
+upgrade. Move the mouse over it to see why: for example, the machine is offline, or
+the coordinator has no newer version for it. You need the ``admin`` role.
 
 * The upgrade starts when no job is running.
 * It works for initiators without ``auto_update``, too. To forbid it on a machine,

@@ -27,7 +27,8 @@ Options
 
 .. option:: --slots N
 
-   Jobs to run at once; further jobs queue. Default: the number of CPUs.
+   Jobs to run at once; further jobs queue. Default: the number of CPUs
+   minus 1, so one stays free for the users of the machine.
    This is how many cores the machine donates. Lower it on workstations whose
    users should not notice the farm. A coordinator can override it at
    runtime.
@@ -87,12 +88,12 @@ Options
    again every 60 seconds while a later one is in use. See
    :ref:`coordinator-failover`.
 
-.. option:: --pool NAME
+.. option:: --pool NAME[,NAME...]
 
-   The pool this helper belongs to. Default: ``default``. The coordinator
-   offers a helper only to initiators of the same pool, for example to keep
-   a group of large machines for one team. A pool set in the coordinator's UI
-   overrides it. See :ref:`pools`.
+   The pools this helper belongs to. Default: ``default``. The coordinator
+   offers a helper only to initiators of these pools, for example to keep
+   a group of large machines for one team. Pools set in the coordinator's UI
+   override it. See :ref:`pools`.
 
 .. option:: --name NAME
 

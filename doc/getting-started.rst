@@ -63,55 +63,53 @@ On Linux, the programs are in ``/opt/corefarm``; for other places see
      ✓ config file /home/me/.config/corefarm/config.toml
 
    corefarmd
-     · corefarmd was not running; started it in the background
      ✓ running: pid 4711, version 0.1.0, at /run/user/1000/corefarm.sock
 
    Helpers
+     ✓ coordinator HOST:7690: 2 helpers offered
      ✓ helper buildbox1:7700: linux/x86_64, 16 slots, sandbox yes
-     ✗ helper buildbox2:7700: linux/x86_64, 16 slots, sandbox yes: unreachable: Connection refused
-         fix:
-           check that corefarm-helper runs on buildbox2:7700 and listens on a reachable address
+     ✓ helper buildbox2:7700: linux/x86_64, 16 slots, sandbox yes
      ✓ sandboxed exec mode available: whole compiler runs and allowed tools go remote
-     · 8 local slots, 16 helper slots
+     · 8 local slots, 32 helper slots
          jobs fill the local slots first; only jobs beyond them go to helpers
          fix:
-           build with at least -j24 (e.g. corefarm run -- make -j24)
+           build with at least -j40 (e.g. corefarm run -- make -j40)
    ...
-   1 problems keep jobs from going to helpers (1 warnings); fixes are above.
+   No problems that keep jobs from going to helpers (0 warnings).
+
+The last line says that the farm is ready. Lines with ``·`` are only hints: here,
+which ``-j`` uses all slots.
 
 You don't need to start ``corefarmd`` yourself: the first build that needs it
 starts it in the background, logging to
 ``~/.local/state/corefarm/corefarmd.log``.
 
-Every ``✗`` comes with the fix. Then ask where the jobs of *your* build would go:
+Then check where the jobs of *your* build would go:
 
 .. code-block:: console
 
    $ cd my-project
-   $ /opt/corefarm/corefarm doctor -- make -j24
-
+   $ /opt/corefarm/corefarm doctor -- make -j40
+   ...
    Command
-     · traced `make -j24`: stopped the build after 3 intercepted commands
+     · traced `make -j40`: stopped the build after 4 intercepted commands
      ✓ gcc src/main.c: recognized, would run on a helper in exec mode
-     ✗ 2 files it reads are not exported: the remote result would be discarded
-         project root (exported): /home/me/my-project
-         /home/me/sdk/include/board.h
-         /home/me/sdk/include/regs.h
-         fix:
-           add to /home/me/.config/corefarm/config.toml, then restart corefarmd:
-             [daemon]
-             exports = ["/home/me/sdk"]
+     ✓ all files it reads are exported (project root: /home/me/my-project)
+   ...
+   No problems that keep jobs from going to helpers (0 warnings).
 
-In this trace mode the build's compilers run locally and are only recorded;
-the build is stopped after a few compile jobs. Exit code 1 means something
-keeps jobs local.
+This runs the first few compile jobs on your machine, records them and stops the
+build.
+
+If a line has a ``✗``, the fix is below it. See :ref:`doctor-problems` for
+examples.
 
 4. Build
 --------
 
 .. code-block:: console
 
-   $ /opt/corefarm/corefarm run -- make -j24
+   $ /opt/corefarm/corefarm run -- make -j40
    ...
    [corefarm] build finished in 41.2 s: 412 jobs (380 remote, 32 local, 0 cached, 0 fallback), cache hits 0 %
 
@@ -127,7 +125,7 @@ you prefer to be explicit, use the wrapper:
 
 .. code-block:: console
 
-   $ make -j24 CC="/opt/corefarm/corefarm gcc" CXX="/opt/corefarm/corefarm g++"
+   $ make -j40 CC="/opt/corefarm/corefarm gcc" CXX="/opt/corefarm/corefarm g++"
 
 Reading the build summary
 ~~~~~~~~~~~~~~~~~~~~~~~~~

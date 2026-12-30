@@ -11,6 +11,8 @@ use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::time::{Duration, Instant};
 
+use crate::pools;
+
 #[derive(Debug, Clone)]
 pub struct ScaleConfig {
     pub up: Option<String>,
@@ -42,6 +44,7 @@ pub struct PoolLoad {
 pub struct HelperIdle {
     pub name: String,
     pub addr: String,
+    /// Its pools, with commas.
     pub pool: String,
     pub idle_since: Option<Instant>,
 }
@@ -133,12 +136,12 @@ impl Autoscaler {
         Some(Action::Up { pool: l.pool.clone(), wanted: l.demand - l.offered, demand: l.demand, offered: l.offered })
     }
 
-    fn scale_down(&mut self, now: Instant, pools: &[PoolLoad], helpers: &[HelperIdle]) -> Option<Action> {
+    fn scale_down(&mut self, now: Instant, loads: &[PoolLoad], helpers: &[HelperIdle]) -> Option<Action> {
         self.cfg.down.as_ref()?;
-        let starved = |pool: &str| pools.iter().any(|l| l.pool == pool && l.demand > l.offered);
+        let starved = |pool: &str| loads.iter().any(|l| l.pool == pool && l.demand > l.offered);
         let h = helpers.iter().find(|h| {
             !self.scaled_down.contains(&h.name)
-                && !starved(&h.pool)
+                && !pools::names(&h.pool).any(starved)
                 && h.idle_since.is_some_and(|t| now.duration_since(t) >= self.cfg.idle_after)
         })?;
         self.scaled_down.insert(h.name.clone());

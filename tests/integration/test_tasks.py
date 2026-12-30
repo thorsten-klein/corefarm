@@ -150,3 +150,37 @@ def test_remote_tools_allow_list(exec_farm, project, tmp_path):
     exec_farm.run(piped, cwd=project, PATH=path, COREFARM_CONFIG=str(config))
     assert (project / "out2.txt").read_text() == "ABC\n"
     assert len(exec_farm.daemon.jobs("exec")) == 1, exec_farm.logs()
+
+
+def test_excluded_script_with_the_name_of_the_tool(exec_farm, project):
+    """The script stays local, the tool it calls goes to a helper."""
+    for name, text in {
+        "tools/upper": '#!/bin/sh\ntr a-z A-Z < "$1" > "$2"\n',
+        "scripts/upper": f'#!/bin/sh\necho "$0" >> log\nexec {project}/tools/upper "$@" < /dev/null\n',
+    }.items():
+        f = project / name
+        f.parent.mkdir()
+        f.write_text(text)
+        f.chmod(0o755)
+    (project / "in.txt").write_text("abc\n")
+    config = project / "corefarm.toml"
+    script = project / "scripts" / "upper"
+
+    def build(settings):
+        config.write_text(f"[daemon]\n{settings}\n")
+        for f in ("out.txt", "log"):
+            (project / f).unlink(missing_ok=True)
+        before = len(exec_farm.daemon.jobs("exec"))
+        exec_farm.run([exec_farm.wrapper(), "run", "--", "sh", "-c", "upper in.txt out.txt < /dev/null"], cwd=project,
+                      PATH=f"{script.parent}:{SYSTEM_PATH}", COREFARM_CONFIG=str(config))
+        assert (project / "out.txt").read_text() == "ABC\n"
+        assert (project / "log").read_text() == f"{script}\n"
+        return exec_farm.daemon.jobs("exec")[before:]
+
+    for settings in (
+        'remote_tools = ["upper"]\nexclude = ["$COREFARM_CONFIG_DIR/scripts/*"]',
+        # The script only has the same name.
+        'remote_tools = ["$COREFARM_CONFIG_DIR/tools/upper"]',
+    ):
+        assert len(build(settings)) == 1, exec_farm.logs()
+    assert not build('remote_tools = ["upper"]\nexclude = ["upper"]')

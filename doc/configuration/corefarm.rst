@@ -110,7 +110,8 @@ The library is embedded in the ``corefarm`` binary and extracted to
    Non-compiler programs that may run remotely in the sandbox (exec mode).
    They are intercepted too. Only list deterministic tools that read files
    and write files inside the project, and do nothing else: code generators,
-   compilers for other languages, asset converters. Adds to
+   compilers for other languages, asset converters. An entry with a ``/`` is a
+   path. Adds to
    ``[daemon] remote_tools`` (see :ref:`remote-tools`). See
    :doc:`../examples/code-generators`.
 
@@ -173,15 +174,45 @@ line:
    [daemon]
    remote_tools = ["protoc", "flatc", "glslc", "glslangValidator"]
 
-``corefarm run`` intercepts the listed programs (by file name, wherever they
-are found) and sends them to ``corefarmd``, which runs them on a helper with
+An entry is one of these:
+
+* a file name such as ``protoc``: every program with this name, wherever it is,
+* a path such as ``/usr/bin/protoc``: only this program. ``*`` stands for any text
+  in the directory: ``*/sdk/bin/protoc``. For ``~``, ``$VAR`` and the directory of
+  the configuration file, see :ref:`config-paths`.
+
+Paths are compared as the program is called; symlinks aren't followed.
+
+``corefarm run`` intercepts the listed programs and sends them to ``corefarmd``, which runs them on a helper with
 a sandbox, on a local slot, or, when nothing else works, locally. Programs
 that aren't listed are not intercepted at all.
+
+.. _exclude:
+
+Excluded programs
+~~~~~~~~~~~~~~~~~
+
+``[daemon] exclude`` lists programs that corefarm leaves alone, also compilers. It
+wins over ``remote_tools``. The entries look the same, and ``*`` may also be in the
+file name.
+
+The programs that an excluded one starts are intercepted as usual. This helps with a
+script that has the name of the tool it calls. Here, ``scripts/bin/clang-tidy`` runs
+locally, and the real ``clang-tidy`` it starts goes to a helper:
+
+.. code-block:: toml
+
+   [daemon]
+   remote_tools = ["clang-tidy"]
+   exclude = ["$COREFARM_CONFIG_DIR/scripts/bin/clang-tidy"]
+
+Limits
+~~~~~~
 
 A listed program still runs locally when its stdin is a pipe or a file
 (``gen < schema.txt``, ``cat x | gen``), because remote jobs get no stdin.
 
-Limits:
+Also:
 
 * Statically linked build tools (rare) bypass ``LD_PRELOAD``. Use the wrapper
   for those.
