@@ -266,12 +266,12 @@ each other.
 
 .. _regenerate-certs:
 
-Certificates from before M4
-~~~~~~~~~~~~~~~~~~~~~~~~~~~
+Certificates from before 0.1.0
+~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~
 
 Helpers now also act as TLS *clients* when they connect to a coordinator, so
 the helper certificate must allow client authentication. Certificates made
-before milestone M4 only allow server use: helpers
+before version 0.1.0 only allow server use: helpers
 with such a certificate fail to register with a TLS coordinator. They still
 work with static ``--helper`` lists.
 

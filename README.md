@@ -10,7 +10,6 @@
   <a href="https://github.com/thorsten-klein/corefarm/actions/workflows/build.yml"><img src="https://github.com/thorsten-klein/corefarm/actions/workflows/build.yml/badge.svg" alt="Build"></a>
   <a href="https://thorsten-klein.github.io/corefarm/"><img src="https://img.shields.io/badge/docs-gh--pages-2ea043" alt="Documentation"></a>
   <img src="https://img.shields.io/badge/platforms-linux%20%7C%20macOS%20%7C%20windows-2ea043" alt="Platforms: Linux, macOS, Windows">
-  <img src="https://img.shields.io/badge/status-preview-d29922" alt="Status: preview">
 </p>
 
 <p align="center">
@@ -86,10 +85,6 @@ A full build of Catch2 (164 C++ files) on a laptop with 16 threads:
 More helpers and bigger projects can gain more. The [benchmark](https://thorsten-klein.github.io/corefarm/benchmark.html)
 shows how we measured.
 
-> [!NOTE]
-> corefarm is a preview. Expect rough edges. `corefarm run` and the sandbox only work on
-> Linux. For macOS there is no download yet: build it from source. The [roadmap](https://thorsten-klein.github.io/corefarm/roadmap.html) shows what comes next.
-
 ## Quick start
 
 1. **Set up the first machine.** [Download](https://thorsten-klein.github.io/corefarm/installation.html#download)
@@ -160,7 +155,7 @@ machine can be both.
 | Benchmark | [Benchmark](https://thorsten-klein.github.io/corefarm/benchmark.html) |
 | Something doesn't work | [Troubleshooting](https://thorsten-klein.github.io/corefarm/troubleshooting.html) |
 | Build from source, tests, code layout | [Development](https://thorsten-klein.github.io/corefarm/development.html) |
-| Milestones and known limitations | [Roadmap](https://thorsten-klein.github.io/corefarm/roadmap.html) |
+| What doesn't work yet | [Known limitations](https://thorsten-klein.github.io/corefarm/limitations.html) |
 
 ## Comparison
 

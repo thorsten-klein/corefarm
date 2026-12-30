@@ -104,8 +104,8 @@ cache in a cloud storage.
 **Incredibuild** fits if you want a product with support, use Visual Studio or a game
 engine, or want ready-made cloud helpers.
 
-corefarm is still a preview. The other four have been in use for much longer. See the
-:doc:`roadmap` for what is done and for known limits.
+corefarm is new. The other four have been in use for much longer. See
+:doc:`limitations` for what doesn't work yet.
 
 Coming from another tool
 ------------------------

@@ -61,12 +61,6 @@ More than compiles
    <tasks>` distribute work without a build system, such as shader
    compilation or test shards.
 
-.. note::
-
-   corefarm is a preview (milestone M8). Exec mode, interception and the
-   sandbox are Linux only; macOS and Windows use compile mode. See
-   :doc:`roadmap`.
-
 .. toctree::
    :maxdepth: 2
    :caption: User guide
@@ -115,4 +109,4 @@ More than compiles
 
    troubleshooting
    development
-   roadmap
+   limitations
