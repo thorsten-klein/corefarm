@@ -1421,6 +1421,7 @@ function fieldValue(input) {
   return input.dataset.kind === "percent" ? Number(text) / 100 : Number(text);
 }
 
+/** Closes the dialog, unless something was not saved. */
 async function saveMachine() {
   const changes = new Map(); // path -> body
   for (const input of $("machine-form").querySelectorAll("[data-key]")) {
@@ -1438,10 +1439,8 @@ async function saveMachine() {
   if (!await confirmInitiators(moved.filter((m) => m.from !== m.to))) { show("Nothing was saved.", "muted"); return; }
   try {
     for (const [path, body] of changes) await post(path, body);
+    $("machine-dialog").close();
     await refresh();
-    const m = shownMachine();
-    if (m) renderMachineForm(m);
-    show(changes.size ? "Saved." : "Nothing was changed.", "ok-text");
     refreshStats();
   } catch (err) { show(err.message, "err"); }
 }
@@ -2074,9 +2073,7 @@ $("farm-form").addEventListener("submit", async (e) => {
     await post("/api/settings", {
       max_remote_per_initiator: num("max_remote_per_initiator"), max_load: num("max_load") && num("max_load") / 100, min_free_mem_mb: num("min_free_mem_mb"),
     });
-    $("farm-msg").textContent = "Saved.";
-    setTimeout(() => ($("farm-msg").textContent = ""), 2000);
-    document.activeElement.blur();
+    $("settings-dialog").close();
     refresh();
     refreshStats();
   } catch (err) { $("farm-msg").textContent = err.message; }

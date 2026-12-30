@@ -339,7 +339,7 @@ admins can :ref:`upgrade <upgrade-button>` them here.
 Admins can change these settings. Each field shows the value in use, with the
 default below it: the machine's own setting or the farm's. To go back to the
 default, click *Reset* and save. The allowed range is shown as well. Move the
-mouse over a setting to see what it does.
+mouse over a setting to see what it does. *Save* also closes the dialog.
 
 .. list-table::
    :header-rows: 1
