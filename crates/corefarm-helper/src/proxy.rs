@@ -25,6 +25,8 @@ use corefarm_proto::{
 use serde::{Deserialize, Serialize};
 
 use crate::cas::{Cas, Claim, TryClaim};
+#[cfg(target_os = "linux")]
+use crate::control::{CANCELED, Cancel};
 
 /// errno values used on the wire.
 pub const ENOENT: i32 = 2;
@@ -382,6 +384,7 @@ fn fetch_blocks<C: std::io::Read + std::io::Write + ?Sized>(
 /// says whether it may use the network (see [`network_allowed`]). Returns a
 /// summary for the log, and what the job's reads cost even when it failed.
 #[cfg(target_os = "linux")]
+#[allow(clippy::too_many_arguments)]
 pub fn run_exec<C: std::io::Read + std::io::Write + ?Sized>(
     conn: &mut C,
     cas: &Cas,
@@ -389,6 +392,7 @@ pub fn run_exec<C: std::io::Read + std::io::Write + ?Sized>(
     workdir: &Path,
     job: ExecJob,
     timeout: Duration,
+    cancel: &Cancel,
     stats: &mut Transfer,
 ) -> Result<String> {
     use std::process::{Command, Stdio};
@@ -417,6 +421,7 @@ pub fn run_exec<C: std::io::Read + std::io::Write + ?Sized>(
 
     // Kill the sandbox (and with it the job) on timeout.
     let pid = child.id() as i32;
+    cancel.started(child.id());
     let finished = Arc::new(AtomicBool::new(false));
     let watchdog = {
         let finished = Arc::clone(&finished);
@@ -436,7 +441,8 @@ pub fn run_exec<C: std::io::Read + std::io::Write + ?Sized>(
 
     write_frame(&mut to_child, &ParentMsg::Job(job.clone()))?;
     let from_child = child_messages(from_child);
-    let relayed = relay(conn, cas, meta, &job, &from_child, &mut to_child, stats);
+    let relayed = relay(conn, cas, meta, &job, &from_child, &mut to_child, cancel, stats);
+    cancel.ended();
     let outcome = match relayed {
         Ok(Relayed::Done(summary)) => Ok(summary),
         Ok(Relayed::Failed(why)) => Err(anyhow::anyhow!(why)),
@@ -444,7 +450,11 @@ pub fn run_exec<C: std::io::Read + std::io::Write + ?Sized>(
             let _ = child.kill();
             let status = child.wait()?;
             let stderr = err_reader.join().unwrap_or_default();
-            let why = format!("sandbox ended ({status}): {}", stderr.trim());
+            let why = if cancel.asked() {
+                CANCELED.to_owned()
+            } else {
+                format!("sandbox ended ({status}): {}", stderr.trim())
+            };
             // The initiator may be gone as well; the job is over either way.
             let _ = write_frame(conn, &ExecEvent::Rejected(why.clone()));
             finished.store(true, Ordering::Relaxed);
@@ -469,7 +479,7 @@ pub fn run_exec<C: std::io::Read + std::io::Write + ?Sized>(
 /// Kills a sandbox and all programs of its job. The sandbox goes last: it
 /// adopts programs whose parent is gone, so they are found here too.
 #[cfg(target_os = "linux")]
-fn kill_job(sandbox: i32) {
+pub fn kill_job(sandbox: i32) {
     // A program may start another one while the list is read: look again.
     for _ in 0..100 {
         let programs = descendants(sandbox);
@@ -548,6 +558,7 @@ fn child_messages<R: std::io::Read + Send + 'static>(mut from_child: R) -> std::
 /// heartbeat to `corefarmd` whenever the child is quiet for [`HEARTBEAT`].
 /// Errors are problems talking to `corefarmd`.
 #[cfg(target_os = "linux")]
+#[allow(clippy::too_many_arguments)]
 fn relay<C: std::io::Read + std::io::Write + ?Sized, W: std::io::Write>(
     conn: &mut C,
     cas: &Cas,
@@ -555,6 +566,7 @@ fn relay<C: std::io::Read + std::io::Write + ?Sized, W: std::io::Write>(
     job: &ExecJob,
     from_child: &std::sync::mpsc::Receiver<Result<ChildMsg>>,
     to_child: &mut W,
+    cancel: &Cancel,
     stats: &mut Transfer,
 ) -> Result<Relayed> {
     use std::sync::mpsc::RecvTimeoutError;
@@ -574,6 +586,8 @@ fn relay<C: std::io::Read + std::io::Write + ?Sized, W: std::io::Write>(
                     return Ok(Relayed::ChildGone);
                 }
             }
+            // Its program was killed: that is not the result of the job.
+            ChildMsg::Done(_) if cancel.asked() => return Ok(Relayed::ChildGone),
             ChildMsg::Done(res) => {
                 let summary = format!(
                     "{} exit={} outputs={} network={} ({})",

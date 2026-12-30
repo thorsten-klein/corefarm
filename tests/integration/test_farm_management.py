@@ -390,3 +390,32 @@ def test_roles_limits_and_charts_of_a_machine(farm, project, reference_output, n
     assert samples[0]["load"] is not None
     assert c.api(f"{path}/history")[1][0]["waiting"] is not None
     assert c.api("/api/helpers/nobody/history") == (200, [])
+
+
+def test_running_jobs_can_be_stopped(farm, project, needs_sandbox):
+    c = farm.coord()
+    farm.helper(extra=["--coordinator", c.addr, "--name", "h0"])
+    farm.start()
+    config = project / "corefarm.toml"
+    config.write_text('[daemon]\nremote_tools = ["sh"]\n')
+    # Only the run on the helper is slow: the first one leaves no file behind.
+    (project / "slow.sh").write_text('[ -e "$1" ] && exit 0\nsleep 301\n')
+
+    def jobs():
+        return [j for h in c.state()["helpers"] for j in h["running_jobs"]]
+
+    p = subprocess.Popen([farm.wrapper(), "sh", "slow.sh", "again"], cwd=project, stdin=subprocess.DEVNULL,
+                         env=farm.env(COREFARM_CONFIG=str(config)))
+    try:
+        job = wait_for(jobs, "the job to be listed")[0]
+        assert "slow.sh" in job["label"] and not job["canceled"], job
+        assert c.api("/api/helpers/h0/cancel", {"job": job["id"] + 1})[0] == 404
+        (project / "again").touch()
+        assert c.api("/api/helpers/h0/cancel", {"job": job["id"]})[0] == 200
+        assert p.wait(30) == 0, "the job runs again on the initiator"
+        wait_for(lambda: not jobs(), "the job to end")
+        assert farm.daemon.lines("canceled in the coordinator"), farm.logs()
+        assert c.state()["helpers"][0]["online"]
+    finally:
+        p.kill()
+        p.wait()

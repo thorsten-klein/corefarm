@@ -15,6 +15,8 @@ use anyhow::{Context, Result};
 use corefarm_proto::msvc::{Toolchain, ToolchainKind, parse_cl_banner, parse_clang_cl_version, rename_input_line};
 use corefarm_proto::{CompileJob, CompileResult, Lang, exit_code};
 
+use crate::control::Cancel;
+
 /// A toolchain and the binary that runs it.
 #[derive(Debug, Clone)]
 pub struct Tool {
@@ -83,7 +85,7 @@ impl Tools {
     }
 
     /// Compiles the job's preprocessed source in a scratch directory below `workdir`.
-    pub fn execute(&self, workdir: &Path, job: &CompileJob) -> Result<CompileResult> {
+    pub fn execute(&self, workdir: &Path, job: &CompileJob, cancel: &Cancel) -> Result<CompileResult> {
         let tool = self.get(job).context("toolchain disappeared")?;
         static NEXT_JOB: AtomicU64 = AtomicU64::new(0);
         let dir = workdir.join(format!("msvc-{}-{}", std::process::id(), NEXT_JOB.fetch_add(1, Ordering::Relaxed)));
@@ -92,12 +94,9 @@ impl Tools {
         let input = if job.lang == Lang::C { "input.i" } else { "input.ii" };
         fs::write(dir.join(input), &job.preprocessed).context("write preprocessed input")?;
 
-        let out = Command::new(&tool.path)
-            .args(command_args(tool.info.kind, job, input))
-            .current_dir(&dir)
-            .stdin(Stdio::null())
-            .output()
-            .with_context(|| format!("cannot run {}", tool.path.display()))?;
+        let mut cmd = Command::new(&tool.path);
+        cmd.args(command_args(tool.info.kind, job, input)).current_dir(&dir).stdin(Stdio::null());
+        let out = cancel.output(&mut cmd).with_context(|| format!("cannot run {}", tool.path.display()))?;
         let exit_code = exit_code(out.status);
         let object = if exit_code == 0 { Some(fs::read(dir.join(OBJECT)).context("read object file")?) } else { None };
         let stdout = if tool.info.kind == ToolchainKind::Cl {
@@ -345,15 +344,15 @@ mod tests {
         {
             let mut j = job("clang-cl", &["/O2", "/Z7"], Lang::Cxx);
             j.target = target.into();
-            let res = tools.execute(&workdir, &j).unwrap();
+            let res = tools.execute(&workdir, &j, &Cancel::default()).unwrap();
             assert_eq!(res.exit_code, 0, "{target}: {}", String::from_utf8_lossy(&res.stderr));
             assert_eq!(&res.object.unwrap()[..2], &magic, "{target}");
         }
-        let res = tools.execute(&workdir, &job("clang-cl", &["/WX"], Lang::C)).unwrap();
+        let res = tools.execute(&workdir, &job("clang-cl", &["/WX"], Lang::C), &Cancel::default()).unwrap();
         assert_eq!(res.exit_code, 0);
         let mut broken = job("clang-cl", &[], Lang::C);
         broken.preprocessed = b"int x = ;\n".to_vec();
-        let res = tools.execute(&workdir, &broken).unwrap();
+        let res = tools.execute(&workdir, &broken, &Cancel::default()).unwrap();
         assert_ne!(res.exit_code, 0);
         assert!(res.object.is_none());
         let _ = fs::remove_dir_all(&workdir);

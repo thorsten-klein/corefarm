@@ -216,7 +216,13 @@ can't change anything.
 Overview
    Initiators and helpers online, cores in the farm (the slots the helpers
    offer), running jobs, queued jobs, jobs finished, jobs run on helpers,
-   cache hit rate and the estimated time saved over the history.
+   cache hit rate and the estimated time saved over the history. Click a tile
+   for details.
+
+   *Jobs running* lists the jobs that run on helpers now. An admin can stop
+   them. The helper ends all programs of the job within seconds, and the
+   initiator runs the job itself, so the build does not fail. Helpers of older
+   versions don't list their jobs.
 
 Farm utilization
    Cores in the farm, jobs running on helpers and demand (jobs running
@@ -727,6 +733,9 @@ path, helper, initiator or build) or ``405`` (wrong method).
    * - ``POST /api/join-code``
      - Create a :ref:`join code <join-codes>` for a machine. Without a
        login, only over ``127.0.0.1``
+   * - ``POST /api/helpers/{name}/cancel``
+     - stop a job on a helper, admin only: ``{"job": ID}``, with an ``id`` from
+       ``running_jobs`` in ``GET /api/state``
    * - ``POST /api/helpers/{name}/upgrade``,
        ``POST /api/initiators/{name}/upgrade``
      - :ref:`Upgrade <upgrade-button>` a machine to the newest version

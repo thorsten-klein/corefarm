@@ -262,6 +262,8 @@ impl Coordinator {
             self.allow_machine(machine, who)
         } else if let Some(machine) = path.strip_suffix("/upgrade").filter(|p| machine_in(p).is_some()) {
             self.upgrade_machine(machine, who)
+        } else if let Some((Kind::Helper, name)) = path.strip_suffix("/cancel").and_then(machine_in) {
+            self.cancel_job(&name, &req.body, who)
         } else if let Some(name) = path.strip_prefix("/api/helpers/") {
             self.update_helper(&percent_decode(name), &req.body, who)
         } else if let Some(name) = path.strip_prefix("/api/initiators/") {
@@ -526,6 +528,27 @@ impl Coordinator {
         Response::json(&serde_json::json!({ "version": version }))
     }
 
+    /// Stops a job that runs on a helper.
+    fn cancel_job(&self, helper: &str, body: &[u8], who: &Identity) -> Response {
+        #[derive(Deserialize)]
+        #[serde(deny_unknown_fields)]
+        struct Cancel {
+            job: u64,
+        }
+        let c: Cancel = match parse(body) {
+            Ok(c) => c,
+            Err(r) => return r,
+        };
+        let mut st = self.state.lock().unwrap();
+        let Some(label) = st.cancel_job(helper, c.job) else {
+            return Response::error(404, "this job does not run any more");
+        };
+        eprintln!("[coordinator] helper {helper}: cancel {label} (by {})", who.user);
+        st.audit(&who.user, &format!("helper {helper}"), format!("cancel {label}"));
+        self.save(&st);
+        Response::json(&serde_json::json!({}))
+    }
+
     /// Adds, renames or removes a pool. The answer has the names of all pools.
     fn change_pools(&self, path: &str, body: &[u8], who: &Identity) -> Response {
         #[derive(Deserialize)]
@@ -688,6 +711,12 @@ mod tests {
             },
             None,
         );
+        let job = corefarm_proto::RunningJob { id: 7, label: "exec a".into(), peer: "10.0.0.2:5".into(), millis: 1 };
+        c.state.lock().unwrap().helper_jobs("h1", vec![job]);
+        let cancel = |helper: &str, id: u64| {
+            c.handle_http(&post(&format!("/api/helpers/{helper}/cancel"), &format!(r#"{{"job": {id}}}"#), true)).status
+        };
+        assert_eq!((cancel("h1", 7), cancel("h1", 8), cancel("nope", 7)), (200, 404, 404));
         assert_eq!(c.handle_http(&post("/api/helpers/h1", r#"{"slots": 2}"#, true)).status, 200);
         assert_eq!(c.state.lock().unwrap().helper_settings("h1").slots, Some(2));
         // `null` clears the override; a missing field leaves it alone.

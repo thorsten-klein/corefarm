@@ -56,6 +56,7 @@ use corefarm_proto::{
 };
 
 use crate::cas::Cas;
+use crate::control::{CANCELED, Cancel};
 use crate::proxy::MetaCache;
 
 const USAGE: &str = "\
@@ -350,7 +351,13 @@ impl Drop for RemoveDirOnDrop<'_> {
     }
 }
 
-fn execute(workdir: &Path, job: &CompileJob, compiler: &Path, args: &[String]) -> Result<CompileResult> {
+fn execute(
+    workdir: &Path,
+    job: &CompileJob,
+    compiler: &Path,
+    args: &[String],
+    cancel: &Cancel,
+) -> Result<CompileResult> {
     static NEXT_JOB: AtomicU64 = AtomicU64::new(0);
     let dir = workdir.join(format!("job-{}-{}", std::process::id(), NEXT_JOB.fetch_add(1, Ordering::Relaxed)));
     fs::create_dir(&dir).with_context(|| format!("create {}", dir.display()))?;
@@ -360,8 +367,8 @@ fn execute(workdir: &Path, job: &CompileJob, compiler: &Path, args: &[String]) -
     fs::write(&input, &job.preprocessed).context("write preprocessed input")?;
     let object = dir.join("output.o");
 
-    let out = Command::new(compiler)
-        .args(args)
+    let mut cmd = Command::new(compiler);
+    cmd.args(args)
         .arg("-x")
         .arg(job.lang.preprocessed_x())
         .arg(&input)
@@ -371,9 +378,8 @@ fn execute(workdir: &Path, job: &CompileJob, compiler: &Path, args: &[String]) -
         // Debug info should name the initiator's directory, not our scratch dir.
         .arg(format!("-fdebug-prefix-map={}={}", dir.display(), job.cwd))
         .current_dir(&dir)
-        .stdin(Stdio::null())
-        .output()
-        .with_context(|| format!("cannot run {}", compiler.display()))?;
+        .stdin(Stdio::null());
+    let out = cancel.output(&mut cmd).with_context(|| format!("cannot run {}", compiler.display()))?;
 
     let exit_code = exit_code(out.status);
     let object = if exit_code == 0 { Some(fs::read(&object).context("read object file")?) } else { None };
@@ -400,13 +406,14 @@ fn handle_compile(sh: &Shared, peer: &str, version: u32, job: CompileJob) -> Hel
 
 fn run_compile(sh: &Shared, peer: &str, job: &CompileJob, plan: Plan) -> HelperReply {
     let _slot = sh.control.slots.acquire();
-    let _job = sh.control.track(peer, &format!("compile {}", job.source));
+    let running = sh.control.track(peer, &format!("compile {}", job.source));
     let start = Instant::now();
     let res = match &plan {
-        Plan::Msvc => sh.msvc.execute(&sh.workdir, job),
-        Plan::Gcc { program, args } => execute(&sh.workdir, job, program, args),
+        Plan::Msvc => sh.msvc.execute(&sh.workdir, job, &running.cancel),
+        Plan::Gcc { program, args } => execute(&sh.workdir, job, program, args, &running.cancel),
     };
     match res {
+        _ if running.cancel.asked() => HelperReply::Rejected(CANCELED.into()),
         Ok(res) => {
             eprintln!(
                 "[corefarm-helper] {peer} compile {} exit={} {}ms",
@@ -432,7 +439,14 @@ fn discover_gcc(cfg: &Config) -> gcc::Registry {
     reg
 }
 
-fn handle_exec(sh: &Shared, peer: &str, conn: &mut dyn Conn, version: u32, job: corefarm_proto::ExecJob) -> Result<()> {
+fn handle_exec(
+    sh: &Shared,
+    peer: &str,
+    conn: &mut dyn Conn,
+    raw: TcpStream,
+    version: u32,
+    job: corefarm_proto::ExecJob,
+) -> Result<()> {
     let reject = |conn: &mut dyn Conn, why: String| -> Result<()> {
         eprintln!("[corefarm-helper] {peer} exec {} rejected: {why}", job.label);
         write_frame(conn, &ExecEvent::Rejected(why))
@@ -454,12 +468,13 @@ fn handle_exec(sh: &Shared, peer: &str, conn: &mut dyn Conn, version: u32, job: 
     #[cfg(target_os = "linux")]
     {
         let _slot = sh.control.slots.acquire();
-        let _job = sh.control.track(peer, &format!("exec {}", job.label));
+        let running = sh.control.track(peer, &format!("exec {}", job.label));
+        running.cancel.connection(raw);
         let start = Instant::now();
         let label = job.label.clone();
         let job = corefarm_proto::ExecJob { allow_network: network, ..job };
         let mut stats = proxy::Transfer::default();
-        let r = proxy::run_exec(conn, &sh.cas, &sh.meta, &sh.workdir, job, sh.timeout, &mut stats);
+        let r = proxy::run_exec(conn, &sh.cas, &sh.meta, &sh.workdir, job, sh.timeout, &running.cancel, &mut stats);
         let total = {
             let mut t = sh.transfer.lock().unwrap();
             t.add(&stats);
@@ -474,7 +489,7 @@ fn handle_exec(sh: &Shared, peer: &str, conn: &mut dyn Conn, version: u32, job: 
     }
     #[cfg(not(target_os = "linux"))]
     {
-        let _ = &job;
+        let _ = (&job, &raw);
         unreachable!("sandbox is never enabled off Linux")
     }
 }
@@ -494,6 +509,7 @@ fn handle_conn(sh: &Shared, s: TcpStream) -> Result<()> {
     if matches!(s.peek(&mut [0]), Ok(0)) {
         return Ok(());
     }
+    let raw = s.try_clone()?;
     let mut conn: Box<dyn Conn> = match &sh.tls {
         Some(cfg) => {
             let tls = corefarm_proto::tls::accept(cfg, s).with_context(|| format!("TLS from {peer}"))?;
@@ -522,7 +538,7 @@ fn handle_conn(sh: &Shared, s: TcpStream) -> Result<()> {
             let reply = with_heartbeats(&mut *conn, || handle_compile(sh, &peer, version, job));
             write_frame(&mut conn, &reply)
         }
-        HelperRequest::Exec { version, job } => handle_exec(sh, &peer, &mut *conn, version, job),
+        HelperRequest::Exec { version, job } => handle_exec(sh, &peer, &mut *conn, raw, version, job),
     }
 }
 
@@ -852,7 +868,7 @@ mod tests {
             j.target = triple.to_string();
             j.preprocessed = b"# 1 \"add.c\"\nint add(int a, int b) { return a + b; }\n".to_vec();
             let Ok(Plan::Gcc { program, args }) = shared.plan(&j) else { panic!("{triple}: no plan") };
-            let res = execute(&shared.workdir, &j, &program, &args).unwrap();
+            let res = execute(&shared.workdir, &j, &program, &args, &Cancel::default()).unwrap();
             assert_eq!(res.exit_code, 0, "{triple}: {}", String::from_utf8_lossy(&res.stderr));
             let obj = res.object.unwrap();
             assert!(obj.starts_with(magic), "{triple}: unexpected object header {:02x?}", &obj[..4]);

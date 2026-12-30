@@ -3,17 +3,18 @@
 //! settings pushed by a coordinator.
 
 use std::collections::BTreeMap;
-use std::net::{TcpStream, ToSocketAddrs};
+use std::net::{Shutdown, TcpStream, ToSocketAddrs};
+use std::process::{Command, Output, Stdio};
 use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use std::sync::{Arc, Condvar, Mutex};
 use std::thread;
-use std::time::{Duration, Instant};
+use std::time::{Duration, Instant, SystemTime};
 
 use anyhow::{Context, Result, bail};
 use corefarm_proto::failover::{self, RECHECK_PRIMARY};
 use corefarm_proto::{
-    Conn, CoordReply, CoordRequest, HelperInfo, HelperStatus, PROTOCOL_VERSION, read_frame, write_frame,
-    write_frame_with,
+    Conn, CoordReply, CoordRequest, HelperInfo, HelperStatus, PROTOCOL_VERSION, RunningJob, read_frame,
+    read_frame_with, write_frame_with,
 };
 
 /// How often the helper re-evaluates its state and reports to the coordinator.
@@ -222,23 +223,106 @@ pub fn format_duration(d: Duration) -> String {
     }
 }
 
-/// One job running on this helper, for `corefarm-helper status`.
-#[derive(Debug, Clone, PartialEq)]
+/// Why a canceled job has no result.
+pub const CANCELED: &str = "canceled in the coordinator";
+
+/// A canceled job that is still there after this time waits for its initiator.
+const CANCEL_GRACE: Duration = Duration::from_secs(5);
+
+/// What it takes to cancel a running job.
+#[derive(Debug, Default)]
+pub struct Cancel(Mutex<CancelState>);
+
+#[derive(Debug, Default)]
+struct CancelState {
+    asked: bool,
+    program: Option<u32>,
+    conn: Option<TcpStream>,
+}
+
+impl Cancel {
+    pub fn asked(&self) -> bool {
+        self.0.lock().unwrap().asked
+    }
+
+    /// The connection to the initiator of this job.
+    pub fn connection(&self, conn: TcpStream) {
+        self.0.lock().unwrap().conn = Some(conn);
+    }
+
+    /// The job's program runs now, until [`Cancel::ended`].
+    pub fn started(&self, pid: u32) {
+        let mut s = self.0.lock().unwrap();
+        s.program = Some(pid);
+        if s.asked {
+            kill_programs(pid);
+        }
+    }
+
+    pub fn ended(&self) {
+        self.0.lock().unwrap().program = None;
+    }
+
+    /// Like [`Command::output`], but the program can be canceled.
+    pub fn output(&self, cmd: &mut Command) -> std::io::Result<Output> {
+        let child = cmd.stdout(Stdio::piped()).stderr(Stdio::piped()).spawn()?;
+        self.started(child.id());
+        let out = child.wait_with_output();
+        self.ended();
+        out
+    }
+
+    fn kill(&self) {
+        let mut s = self.0.lock().unwrap();
+        s.asked = true;
+        if let Some(pid) = s.program {
+            kill_programs(pid);
+        }
+    }
+
+    fn disconnect(&self) {
+        if let Some(conn) = &self.0.lock().unwrap().conn {
+            let _ = conn.shutdown(Shutdown::Both);
+        }
+    }
+}
+
+#[cfg(target_os = "linux")]
+fn kill_programs(pid: u32) {
+    crate::proxy::kill_job(pid as i32);
+}
+
+#[cfg(all(unix, not(target_os = "linux")))]
+fn kill_programs(pid: u32) {
+    unsafe { libc::kill(pid as i32, libc::SIGKILL) };
+}
+
+#[cfg(windows)]
+fn kill_programs(pid: u32) {
+    let _ = Command::new("taskkill").args(["/F", "/T", "/PID", &pid.to_string()]).output();
+}
+
+/// One job running on this helper, for `corefarm-helper status` and the web UI.
+#[derive(Debug, Clone)]
 pub struct JobInfo {
     pub peer: String,
     pub label: String,
     pub started: Instant,
+    cancel: Arc<Cancel>,
 }
 
 /// Removes a job from the list of running jobs when dropped.
 pub struct JobGuard<'a> {
     control: &'a Control,
     id: u64,
+    pub cancel: Arc<Cancel>,
 }
 
 impl Drop for JobGuard<'_> {
     fn drop(&mut self) {
         self.control.jobs.lock().unwrap().remove(&self.id);
+        // Closes the connection with the job, even if a cancel still waits.
+        self.cancel.0.lock().unwrap().conn = None;
     }
 }
 
@@ -292,7 +376,8 @@ impl Control {
             local_pause: Mutex::new(None),
             draining: Mutex::new(None),
             jobs: Mutex::new(BTreeMap::new()),
-            next_job: AtomicU64::new(0),
+            // Ids differ after a restart, so a late cancel can't hit another job.
+            next_job: AtomicU64::new(SystemTime::UNIX_EPOCH.elapsed().map_or(0, |t| t.as_millis() as u64)),
             link: Mutex::new(None),
         })
     }
@@ -328,9 +413,41 @@ impl Control {
     /// Registers a running job until the guard is dropped.
     pub fn track(&self, peer: &str, label: &str) -> JobGuard<'_> {
         let id = self.next_job.fetch_add(1, Ordering::Relaxed);
-        let info = JobInfo { peer: peer.to_owned(), label: label.to_owned(), started: Instant::now() };
+        let cancel = Arc::new(Cancel::default());
+        let info = JobInfo {
+            peer: peer.to_owned(),
+            label: label.to_owned(),
+            started: Instant::now(),
+            cancel: Arc::clone(&cancel),
+        };
         self.jobs.lock().unwrap().insert(id, info);
-        JobGuard { control: self, id }
+        JobGuard { control: self, id, cancel }
+    }
+
+    /// Stops a running job. Its initiator then runs it itself.
+    pub fn cancel(&self, id: u64) {
+        let Some(job) = self.jobs.lock().unwrap().get(&id).cloned() else { return };
+        if job.cancel.asked() {
+            return;
+        }
+        eprintln!("[corefarm-helper] {} {} {CANCELED}", job.peer, job.label);
+        thread::spawn(move || {
+            job.cancel.kill();
+            thread::sleep(CANCEL_GRACE);
+            job.cancel.disconnect();
+        });
+    }
+
+    fn running_jobs(&self) -> Vec<RunningJob> {
+        let jobs = self.jobs.lock().unwrap();
+        jobs.iter()
+            .map(|(id, j)| RunningJob {
+                id: *id,
+                label: j.label.clone(),
+                peer: j.peer.clone(),
+                millis: j.started.elapsed().as_millis() as u64,
+            })
+            .collect()
     }
 
     /// Running jobs, oldest first.
@@ -510,8 +627,12 @@ fn session(control: &Control, link: &CoordinatorLink, logged: &mut bool) -> Resu
         if idx > 0 && since.elapsed() >= RECHECK_PRIMARY {
             return Ok(());
         }
-        write_frame(&mut c, &CoordRequest::HelperStatus(control.tick()))?;
-        match read_frame(&mut c)? {
+        write_frame_with(&mut c, &CoordRequest::HelperStatus(control.tick()), &control.running_jobs())?;
+        let (reply, cancel): (_, Vec<u64>) = read_frame_with(&mut c)?;
+        for id in cancel {
+            control.cancel(id);
+        }
+        match reply {
             CoordReply::HelperSettings { enabled, slots } => {
                 control.apply(enabled, slots);
                 control.tick();
@@ -656,5 +777,21 @@ mod tests {
         assert_eq!(c.jobs().len(), 1);
         drop(a);
         assert!(c.jobs().is_empty());
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn cancels_a_job() {
+        let c = Control::new(Policy { slots: 2, ..Policy::default() });
+        let (job, other) = (c.track("1.2.3.4:5", "exec a"), c.track("1.2.3.4:6", "exec b"));
+        let id = c.running_jobs()[0].id;
+        c.cancel(id);
+        // Also when it is canceled before its program starts.
+        let out = job.cancel.output(Command::new("sleep").arg("60")).unwrap();
+        assert!(!out.status.success());
+        assert!(job.cancel.asked() && !other.cancel.asked());
+        drop(job);
+        c.cancel(id);
+        assert_eq!(c.running_jobs().len(), 1);
     }
 }
