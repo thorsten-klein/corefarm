@@ -363,7 +363,8 @@ def test_roles_limits_and_charts_of_a_machine(farm, project, reference_output, n
         return c.state()["initiators"][0]
 
     # A limit of its own.
-    assert c.api(path, {"max_remote": 0})[0] == 400
+    assert c.api(path, {"max_remote": -1})[0] == 400
+    assert c.api(path, {"max_remote": 0})[0] == 200, "0 means no limit"
     assert c.api(path, {"max_remote": 1})[0] == 200
     assert initiator()["max_remote"] == 1
     assert c.api("/api/helpers/h0", {"max_load": -1})[0] == 400

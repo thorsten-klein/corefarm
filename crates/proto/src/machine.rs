@@ -94,7 +94,7 @@ fn cpuinfo(f: &mut Facts, text: &str) {
     // Not `available_parallelism`, which is less in a limited container.
     f.add("threads", Some(threads).filter(|n| *n > 0));
     f.add("processor", field(text, "model name"));
-    f.add("mhz", field(text, "cpu MHz").and_then(|v| v.parse::<f64>().ok()).map(|v| v.round()));
+    f.add("mhz", field(text, "cpu MHz").and_then(|v| v.parse::<f64>().ok()).map(f64::round));
     let is_virtual = field(text, "flags").is_some_and(|v| v.split(' ').any(|flag| flag == "hypervisor"));
     f.add("virtual", is_virtual.then_some("yes"));
 }
@@ -113,13 +113,9 @@ fn os_name(text: &str) -> Option<String> {
 
 #[cfg(windows)]
 fn platform(f: &mut Facts) {
-    let query = |key: &str, name: &str| {
-        let out = std::process::Command::new("reg").args(["query", key, "/v", name]).output().ok()?;
-        reg_value(&String::from_utf8_lossy(&out.stdout), name)
-    };
-    const CPU: &str = r"HKLM\HARDWARE\DESCRIPTION\System\CentralProcessor\0";
-    const WINDOWS: &str = r"HKLM\SOFTWARE\Microsoft\Windows NT\CurrentVersion";
-    const BIOS: &str = r"HKLM\HARDWARE\DESCRIPTION\System\BIOS";
+    const CPU: &str = r"HARDWARE\DESCRIPTION\System\CentralProcessor\0";
+    const WINDOWS: &str = r"SOFTWARE\Microsoft\Windows NT\CurrentVersion";
+    const BIOS: &str = r"HARDWARE\DESCRIPTION\System\BIOS";
     f.add("processor", query(CPU, "ProcessorNameString"));
     f.add("mhz", query(CPU, "~MHz"));
     f.add("system", query(WINDOWS, "ProductName"));
@@ -127,16 +123,52 @@ fn platform(f: &mut Facts) {
     f.add("model", query(BIOS, "SystemProductName"));
 }
 
-/// The value in the output of `reg query KEY /v NAME`: `NAME  TYPE  VALUE`.
-#[cfg(any(windows, test))]
-fn reg_value(output: &str, name: &str) -> Option<String> {
-    let line = output.lines().find_map(|l| l.trim().strip_prefix(name))?;
-    let (kind, value) = line.trim().split_once(char::is_whitespace)?;
-    let value = value.trim();
-    if kind == "REG_DWORD" {
-        return u32::from_str_radix(value.trim_start_matches("0x"), 16).ok().map(|n| n.to_string());
+/// A text or number in the registry, below `HKEY_LOCAL_MACHINE`. Not with
+/// `reg.exe`: starting programs would delay the registration.
+#[cfg(windows)]
+fn query(key: &str, name: &str) -> Option<String> {
+    use std::ffi::c_void;
+
+    #[link(name = "advapi32")]
+    unsafe extern "system" {
+        fn RegGetValueW(
+            root: *mut c_void,
+            key: *const u16,
+            name: *const u16,
+            flags: u32,
+            kind: *mut u32,
+            data: *mut c_void,
+            size: *mut u32,
+        ) -> i32;
     }
-    Some(value.to_owned())
+    const HKEY_LOCAL_MACHINE: isize = 0x8000_0002_u32 as i32 as isize;
+    const TEXT_OR_NUMBER: u32 = 0x02 | 0x10; // RRF_RT_REG_SZ | RRF_RT_REG_DWORD
+    const REG_DWORD: u32 = 4;
+
+    let wide = |s: &str| s.encode_utf16().chain([0]).collect::<Vec<u16>>();
+    let (key, name) = (wide(key), wide(name));
+    let mut data = [0u16; 256];
+    let (mut kind, mut size) = (0, size_of_val(&data) as u32);
+    // SAFETY: both names end with 0, and `size` is the size of `data` in bytes.
+    let error = unsafe {
+        RegGetValueW(
+            HKEY_LOCAL_MACHINE as *mut c_void,
+            key.as_ptr(),
+            name.as_ptr(),
+            TEXT_OR_NUMBER,
+            &mut kind,
+            data.as_mut_ptr().cast(),
+            &mut size,
+        )
+    };
+    if error != 0 {
+        return None;
+    }
+    if kind == REG_DWORD {
+        return Some((u32::from(data[0]) | u32::from(data[1]) << 16).to_string());
+    }
+    let end = data.iter().position(|c| *c == 0).unwrap_or(data.len());
+    Some(String::from_utf16_lossy(&data[..end]))
 }
 
 #[cfg(target_os = "macos")]
@@ -187,11 +219,15 @@ mod tests {
         assert_eq!(cache("2", "512K").as_deref(), Some("L2 512 KiB"));
         assert_eq!(cache("", ""), None);
         assert_eq!(os_name("NAME=x\nPRETTY_NAME=\"Some Linux 1.2\"\n").as_deref(), Some("Some Linux 1.2"));
-        let reg = "\r\nHKEY_LOCAL_MACHINE\\X\r\n    ~MHz    REG_DWORD    0x9c4\r\n";
-        assert_eq!(reg_value(reg, "~MHz").as_deref(), Some("2500"));
-        let reg = "\r\nHKEY_LOCAL_MACHINE\\X\r\n    ProductName    REG_SZ    Windows 11 Pro\r\n";
-        assert_eq!(reg_value(reg, "ProductName").as_deref(), Some("Windows 11 Pro"));
-        assert_eq!(reg_value("ERROR", "~MHz"), None);
+    }
+
+    #[cfg(windows)]
+    #[test]
+    fn registry() {
+        const WINDOWS: &str = r"SOFTWARE\Microsoft\Windows NT\CurrentVersion";
+        assert!(query(WINDOWS, "ProductName").unwrap().contains("Windows"));
+        assert_eq!(query(WINDOWS, "CurrentMajorVersionNumber").as_deref(), Some("10"), "a number");
+        assert_eq!(query(WINDOWS, "NoSuchValue"), None);
     }
 
     #[test]

@@ -374,7 +374,7 @@
     <div class="tabs" role="tablist" id="members-tabs"></div>
     <div role="tabpanel" id="members-panel">
       <p id="members-note"></p>
-      <table><tbody id="members-list"></tbody></table>
+      <table><thead><tr><th>Machine</th><th>Other pools</th><th class="num">Action</th></tr></thead><tbody id="members-list"></tbody></table>
       <form id="members-form" class="add-row"><select name="machine" aria-label="Machine to add" required></select>
         <button class="primary" type="submit">Add</button></form>
       <p><output id="members-msg"></output></p>
@@ -423,7 +423,7 @@
       </form>
       <form id="pools-form" data-tab="Pools">
         <p>An initiator only gets helpers of its pool. A helper can be in several pools. Click a pool to see and change its machines.</p>
-        <table><tbody id="pools-list"></tbody></table>
+        <table><thead><tr><th>Pool</th><th class="num">Action</th></tr></thead><tbody id="pools-list"></tbody></table>
         <p class="add-row"><input type="text" name="name" aria-label="Name of the new pool" placeholder="New pool" required maxlength="64" pattern="[A-Za-z0-9._\-]+"
           title="Letters, digits, dots, _ and -"><button class="primary" type="submit">Add pool</button></p>
         <p class="muted">1 to 64 letters, digits, dots, _ and -. Only a pool that no machine uses can be removed.</p>
@@ -431,11 +431,11 @@
       </form>
       <div data-tab="Machines">
         <p>The machines of the farm. For the settings of a machine, click its name.</p>
-        <table><tbody id="member-list"></tbody></table>
+        <table><thead><tr><th>Machine</th><th>Roles</th><th>Status</th><th class="num">Action</th></tr></thead><tbody id="member-list"></tbody></table>
         <p><output id="removed-msg"></output></p>
         <h3>Banned machines:</h3>
         <p class="muted">A removed machine is banned: it can't connect until you allow it again.</p>
-        <table><tbody id="removed-list"></tbody></table>
+        <table><thead><tr><th>Machine</th><th>Role</th><th class="num">Action</th></tr></thead><tbody id="removed-list"></tbody></table>
       </div>
       <form id="upgrade-form" data-tab="Upgrade">
         <p><span id="upgrade-version"></span> <button type="button" id="release-check">Check for new release</button>
@@ -936,8 +936,8 @@ function versionLine(kind, label, a) {
   } else {
     const why = canEdit ? a.not_upgradable : "Only an admin can upgrade a machine.";
     const tip = why ?? "Starts when no job is running.";
-    action = `<span title="${esc(tip)}"><button data-upgrade="${esc(pathOf(kind, a.name))}"${why ? " disabled" : ""}>${
-      a.update ? `Upgrade to ${esc(a.update)}` : "Upgrade"}</button></span>`;
+    const text = a.update ? `Upgrade to ${a.update}` : "Upgrade";
+    action = `<span title="${esc(tip)}"><button data-upgrade="${esc(pathOf(kind, a.name))}"${why ? " disabled" : ""}>${esc(text)}</button></span>`;
   }
   // Older programs only report it every 10 minutes, not when they connect.
   const missing = a.online ? "not reported yet, this can take 10 minutes" : "unknown until it connects";
@@ -1038,8 +1038,11 @@ const RANGES = {
 const rangeText = ([min, max, unit]) => `Range: ${min} to ${max}${unit}`;
 
 /** The line below an input: its default, the allowed values and a button to go back to the default. */
-const fieldNote = (fallback, range) => `<small class="muted">${fallback == null ? "" : `<span>Default: ${fallback}</span>`}
-    <span>${range}</span>${fallback == null ? "" : '<button type="button" data-reset hidden>Reset</button>'}</small>`;
+function fieldNote(fallback, range) {
+  if (fallback == null) return `<small class="muted"><span>${range}</span></small>`;
+  return `<small class="muted"><span>Default: ${fallback}</span>
+    <span>${range}</span><button type="button" data-reset hidden>Reset</button></small>`;
+}
 
 /** Shows the reset button of an input if its value is not the default. */
 function showReset(input) {
@@ -1095,6 +1098,13 @@ for (const label of document.querySelectorAll("label[data-help]")) {
   label.insertAdjacentHTML("beforeend", fieldNote(NO_LIMIT, rangeText(range)));
 }
 
+/** The default of the setting `key` as text. */
+function defaultText(key, { fallback, none = "", limit = false }) {
+  if (limit && fallback === 0) return NO_LIMIT;
+  if (fallback == null || fallback === "") return none;
+  return esc(fallback) + (RANGES[key]?.[2] ?? "");
+}
+
 /**
  * An input for the setting `key` at `paths`. Only changed ones are saved.
  * With `fallback`, the value used without this setting, it shows the value in
@@ -1102,16 +1112,15 @@ for (const label of document.querySelectorAll("label[data-help]")) {
  * the name of its text in HELP. With `limit`, 0 means no limit.
  */
 function field(label, paths, key, value, options = {}) {
-  const { kind = "number", fallback, none = "", limit = false, help = key, range = "", limits = "" } = options;
-  const known = fallback != null && fallback !== "";
+  const { kind = "number", fallback, none = "", help = key, range = "", limits = "" } = options;
+  const initial = fallback ?? "", shown = value ?? initial;
   const numbers = RANGES[key];
-  const text = limit && fallback === 0 ? NO_LIMIT : known ? esc(fallback) + (numbers?.[2] ?? "") : none;
-  const note = fieldNote("fallback" in options ? text : null, numbers ? rangeText(numbers) : range);
+  const note = fieldNote("fallback" in options ? defaultText(key, options) : null, numbers ? rangeText(numbers) : range);
   // A value set by a script may be above the range: it must not block saving the others
   const allowed = numbers ? `min="${numbers[0]}" max="${Math.max(numbers[1], value ?? 0)}"` : limits;
-  const isDefault = String(value ?? (known ? fallback : "")) === String(known ? fallback : "");
+  const isDefault = String(shown) === String(initial);
   return `<label ${helpTitle(help)}><span>${label} ${HELP_MARK}</span><input aria-description="${esc(HELP[help])}" type="${kind === "text" ? "text" : "number"}" data-paths="${esc(JSON.stringify(paths))}" data-key="${key}"
-    data-kind="${kind}" data-default="${esc(known ? fallback : "")}" value="${esc(value ?? (known ? fallback : ""))}" placeholder="${none}"
+    data-kind="${kind}" data-default="${esc(initial)}" value="${esc(shown)}" placeholder="${none}"
     ${allowed}${canEdit ? "" : " disabled"}>${canEdit && !isDefault ? note.replace(" hidden>", ">") : note}</label>`;
 }
 
@@ -1311,7 +1320,8 @@ async function changeMember(name, add) {
   const all = kind === "helper" ? lastState.helpers : lastState.initiators;
   const x = all.find((y) => y.name === name);
   if (!x) return;
-  const to = add ? (kind === "helper" ? [...namesOf(x.pool), pool].join() : pool) : poolsWithout(x, pool);
+  let to = poolsWithout(x, pool);
+  if (add) to = kind === "helper" ? [...namesOf(x.pool), pool].join() : pool;
   if (kind === "initiator" && !await confirmInitiators([{ name, from: x.pool, to }])) return;
   const show = (text, cls) => { msg.textContent = text; msg.className = cls; };
   try {
@@ -1617,7 +1627,7 @@ function renderTiles(st) {
     [t.running, "jobs running"],
     [queued, "jobs queued", "Jobs that wait for a helper, or run on their own machine because no helper was free."], [t.jobs, "jobs finished"], [t.remote, "ran on helpers"],
     [hitRate, "cache hits"], [saved, "estimated time saved"],
-  ].map(([v, k, help]) => `<div class="tile"${help ? ` title="${esc(help)}"` : ""}><div class="v">${esc(v)}</div><div class="k">${k}</div></div>`).join("");
+  ].map(([v, k, help = ""]) => `<div class="tile" title="${esc(help)}"><div class="v">${esc(v)}</div><div class="k">${k}</div></div>`).join("");
 }
 
 // --- "Add a machine" dialog --------------------------------------------------
