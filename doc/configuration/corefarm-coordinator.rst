@@ -264,6 +264,10 @@ Builds
    ``>2 min``, ``<10 MiB``. The table has the newest 200 builds, 20 on each page.
    *Columns* works as for the machines. Click a build for all its values.
 
+   **Clear** deletes all builds and their jobs, also from the disk. The job
+   counters and the fallback reasons start again. Settings, charts and the
+   audit log stay. You need the ``admin`` role.
+
 Build timeline
    A dialog. On top are all values from the row of the build. Below is one lane
    per slot that ran a job of the build: the initiator's local slots first, then
@@ -725,6 +729,8 @@ path, helper, initiator or build) or ``405`` (wrong method).
    * - ``POST /api/pools``, ``POST /api/pools/remove``
      - Add or remove the pool ``{"name": "release"}``. A pool in use can't be
        removed (``409``)
+   * - ``POST /api/builds/clear``
+     - Delete all builds and their jobs
    * - ``POST /api/fallback-reasons/clear``
      - Count the top fallback reasons again from now on
    * - ``POST /api/release-check``

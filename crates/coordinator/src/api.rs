@@ -278,6 +278,13 @@ impl Coordinator {
             st.audit(&who.user, "fallback reasons", "cleared".into());
             self.save(&st);
             Response::json(&serde_json::json!({}))
+        } else if path == "/api/builds/clear" {
+            let mut st = self.state.lock().unwrap();
+            if let Err(e) = st.clear_builds() {
+                return Response::error(500, format!("can't delete the history: {e}"));
+            }
+            st.audit(&who.user, "builds", "cleared".into());
+            Response::json(&serde_json::json!({}))
         } else if path == "/api/join-code" {
             self.create_join_code(req, who)
         } else if path == "/api/release-check" {
@@ -781,6 +788,8 @@ mod tests {
         assert_eq!(c.handle_http(&post("/api/release-check", "{}", false)).status, 403);
         assert_eq!(c.handle_http(&post("/api/fallback-reasons/clear", "{}", false)).status, 403);
         assert_eq!(c.handle_http(&post("/api/fallback-reasons/clear", "{}", true)).status, 200);
+        assert_eq!(c.handle_http(&post("/api/builds/clear", "{}", false)).status, 403);
+        assert_eq!(c.handle_http(&post("/api/builds/clear", "{}", true)).status, 200);
         let saved = std::fs::read_to_string(&c.state_file).unwrap();
         assert!(saved.contains("\"reasons_since\": 1"), "{saved}");
 

@@ -54,6 +54,19 @@ impl Jsonl {
         Ok(())
     }
 
+    /// Deletes all entries, also those in the rotated file.
+    pub fn clear(&mut self) -> std::io::Result<()> {
+        self.file = None;
+        for p in [Self::rotated(&self.path), self.path.clone()] {
+            match std::fs::remove_file(p) {
+                Err(e) if e.kind() != std::io::ErrorKind::NotFound => return Err(e),
+                _ => {}
+            }
+        }
+        self.lines = 0;
+        Ok(())
+    }
+
     /// The last `cap` entries of `path` (and its rotated file), oldest first.
     /// Lines that don't parse (a torn last line after a crash, say) are skipped.
     pub fn load<T: DeserializeOwned>(path: &Path, cap: usize) -> Vec<T> {
@@ -109,6 +122,11 @@ mod tests {
         std::fs::OpenOptions::new().append(true).open(&path).unwrap().write_all(b"{\"bro").unwrap();
         assert_eq!(Jsonl::load::<u32>(&path, 100), [6, 7, 8, 9]);
         assert!(Jsonl::load::<u32>(&dir.join("missing"), 5).is_empty());
+        log.clear().unwrap();
+        log.clear().unwrap();
+        assert!(Jsonl::load::<u32>(&path, 100).is_empty());
+        log.append(&10u32).unwrap();
+        assert_eq!(Jsonl::load::<u32>(&path, 100), [10]);
         let _ = std::fs::remove_dir_all(&dir);
     }
 
