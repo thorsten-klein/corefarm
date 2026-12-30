@@ -205,6 +205,10 @@ fn render(o: &Opts, snippet: &Config) -> Result<String> {
     if !d.remote_tools.is_empty() {
         out += &format!("remote_tools = {}\n", list(d.remote_tools.iter().map(String::as_str)));
     }
+    if !d.remote_tests.is_empty() {
+        let tests: Vec<String> = d.remote_tests.iter().map(|t| list(t.iter().map(String::as_str))).collect();
+        out += &format!("remote_tests = [{}]\n", tests.join(", "));
+    }
     if !d.exclude.is_empty() {
         out += &format!("exclude = {}\n", list(d.exclude.iter().map(String::as_str)));
     }

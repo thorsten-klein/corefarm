@@ -101,6 +101,10 @@ pub struct DaemonConfig {
     /// that `corefarm run` intercepts and may send to helpers in exec mode.
     /// Everything else runs locally.
     pub remote_tools: Vec<String>,
+    /// Test commands that may run on helpers: the program (like in
+    /// `remote_tools`) and its first arguments. Unlike other jobs, corefarm
+    /// starts them only once, so a failed test stays failed.
+    pub remote_tests: Vec<Vec<String>>,
     /// Programs corefarm leaves alone, also compilers. Same form as
     /// `remote_tools`, and stronger. What they start is still intercepted.
     pub exclude: Vec<String>,
@@ -337,13 +341,21 @@ impl Config {
     /// An entry that can never match is a mistake.
     fn check_programs(&self) -> anyhow::Result<()> {
         let d = &self.daemon;
-        for (key, list) in [("remote_tools", &d.remote_tools), ("exclude", &d.exclude)] {
+        if d.remote_tests.iter().any(Vec::is_empty) {
+            anyhow::bail!("remote_tests: an entry is empty; write [\"PROGRAM\", \"ARGUMENT\", ...]");
+        }
+        let tests = d.remote_tests.iter().filter_map(|t| t.first()).collect();
+        for (key, list) in [
+            ("remote_tools", d.remote_tools.iter().collect::<Vec<_>>()),
+            ("remote_tests", tests),
+            ("exclude", d.exclude.iter().collect()),
+        ] {
             for e in list {
                 if e.contains('/') && !e.starts_with(['/', '*', '$', '~']) && !Path::new(e).is_absolute() {
                     anyhow::bail!("{key}: {e:?} is a relative path; write \"${CONFIG_DIR}/{e}\" or \"*/{e}\"");
                 }
                 // The interception shim needs the name.
-                if key == "remote_tools" && e.rsplit('/').next().is_some_and(|name| name.contains('*')) {
+                if key != "exclude" && e.rsplit('/').next().is_some_and(|name| name.contains('*')) {
                     anyhow::bail!("{key}: {e:?} has a * in the file name; only its directory may have one");
                 }
             }
@@ -356,7 +368,8 @@ impl Config {
         let d = &mut self.daemon;
         expand_opt_str(&mut d.socket);
         d.exports.iter_mut().for_each(expand_pathbuf);
-        for e in d.remote_tools.iter_mut().chain(&mut d.exclude) {
+        let tests = d.remote_tests.iter_mut().filter_map(|t| t.first_mut());
+        for e in d.remote_tools.iter_mut().chain(&mut d.exclude).chain(tests) {
             *e = expand(e);
         }
         expand_opt(&mut d.tls);
@@ -641,6 +654,10 @@ mod tests {
         assert_eq!(error("exclude = ['*-tidy', '/opt/*', '$COREFARM_CONFIG_DIR/x']"), None);
         assert!(error("exclude = ['scripts/x']").unwrap().contains("$COREFARM_CONFIG_DIR/scripts/x"));
         assert!(error("remote_tools = ['/opt/bin/*']").unwrap().contains("file name"));
+        assert_eq!(error("remote_tests = [['python3', '-m', 'pytest'], ['/opt/my tools/run', 'a/b*']]"), None);
+        assert!(error("remote_tests = [['bin/run']]").unwrap().contains("remote_tests"));
+        assert!(error("remote_tests = [['/bin/*']]").unwrap().contains("file name"));
+        assert!(error("remote_tests = [[]]").unwrap().contains("empty"));
     }
 
     #[test]

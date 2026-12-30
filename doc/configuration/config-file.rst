@@ -275,6 +275,11 @@ Reference
        helpers in exec mode; all other programs run locally. Same as
        :option:`corefarm run --exec`, which adds to this list. See
        :ref:`remote-tools`.
+   * - ``remote_tests``
+     - list of commands
+     - Read by ``corefarm``. Test commands that may run on helpers, such as
+       ``[["python3", "-m", "pytest"]]``. A failed test is not run again on your
+       machine. See :ref:`remote-tests`.
    * - ``toolchain_match``
      - string
      - :option:`corefarmd --toolchain-match`: ``"version"`` (default) or

@@ -294,7 +294,7 @@ only serves:
 * system directories: ``/usr``, ``/bin``, ``/sbin``, ``/lib``, ``/lib32``,
   ``/lib64``, ``/libx32``, ``/opt``, ``/nix/store``, ``/etc/alternatives``,
   ``/etc/ld.so.cache``, ``/etc/ld.so.conf``, ``/etc/ld.so.conf.d``,
-  ``/etc/locale.alias``,
+  ``/etc/locale.alias``, ``/etc/localtime``,
 * the job's :ref:`project <project-root>`,
 * the installation of the compiler the job runs (``[daemon]
   auto_export_toolchain``, on by default), see below,

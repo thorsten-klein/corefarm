@@ -168,6 +168,9 @@ fn run(link: &Arc<Link>, jobdir: &Path, job: &ExecJob) -> Result<ExecResult> {
     if !job.allow_network {
         isolate_network().context("network isolation")?;
     }
+    // Programs of the job whose parent ends stay below this process, so that
+    // the helper finds them when it stops the job.
+    check(unsafe { libc::prctl(libc::PR_SET_CHILD_SUBREAPER, 1, 0, 0, 0) }, "prctl(subreaper)")?;
 
     // FUSE: the initiator's tree.
     let fuse = fs::OpenOptions::new().read(true).write(true).open("/dev/fuse").context("open /dev/fuse")?;

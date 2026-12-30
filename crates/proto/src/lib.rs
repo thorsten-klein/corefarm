@@ -425,6 +425,13 @@ pub enum StubMsg {
     },
 }
 
+/// Sent behind [`StubMsg::ExecScoped`] (see [`write_frame_with`]).
+#[derive(Serialize, Deserialize, Debug, Clone, Copy, Default, PartialEq, Eq)]
+pub struct ExecRules {
+    /// A test (`remote_tests`): never started a second time because it failed or is slow.
+    pub test: bool,
+}
+
 /// Per-build settings a stub sends with an exec job (`COREFARM_PROJECT_ROOT`,
 /// `COREFARM_EXPORT`). The daemon only accepts them from its own user (the
 /// local socket is private).
