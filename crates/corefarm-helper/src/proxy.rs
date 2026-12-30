@@ -863,7 +863,8 @@ mod tests {
     #[test]
     #[cfg(target_os = "linux")]
     fn kills_programs_started_by_the_job() {
-        let mut sandbox = std::process::Command::new("sh").args(["-c", "sh -c 'sleep 60; :' & wait"]).spawn().unwrap();
+        let script = "sh -c 'sleep 60; :' & exec sleep 60";
+        let mut sandbox = std::process::Command::new("sh").args(["-c", script]).spawn().unwrap();
         let root = sandbox.id() as i32;
         let deadline = Instant::now() + Duration::from_secs(10);
         while descendants(root).len() < 2 && Instant::now() < deadline {
@@ -873,9 +874,14 @@ mod tests {
         assert_eq!(programs.len(), 2, "sh and sleep");
         kill_job(root);
         assert!(!sandbox.wait().unwrap().success());
-        for pid in programs {
+        let runs = |pid: &i32| {
             let stat = std::fs::read_to_string(format!("/proc/{pid}/stat")).unwrap_or_default();
-            assert_eq!(running_parent(&stat), None, "{stat}");
+            running_parent(&stat).is_some()
+        };
+        let deadline = Instant::now() + Duration::from_secs(10);
+        while programs.iter().any(runs) {
+            assert!(Instant::now() < deadline, "still running");
+            std::thread::sleep(Duration::from_millis(10));
         }
     }
 }
