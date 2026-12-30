@@ -429,7 +429,7 @@ pub fn run_exec<C: std::io::Read + std::io::Write + ?Sized>(
                 std::thread::sleep(Duration::from_millis(100));
             }
             if !finished.load(Ordering::Relaxed) {
-                unsafe { libc::kill(pid, libc::SIGKILL) };
+                kill_job(pid);
             }
         })
     };
@@ -454,7 +454,7 @@ pub fn run_exec<C: std::io::Read + std::io::Write + ?Sized>(
         // The initiator went away (it ran the job locally, or gave up):
         // stop the job instead of letting it run until the timeout.
         Err(e) => {
-            let _ = child.kill();
+            kill_job(pid);
             Err(e.context("initiator connection lost"))
         }
     };
@@ -464,6 +464,56 @@ pub fn run_exec<C: std::io::Read + std::io::Write + ?Sized>(
     let _ = watchdog.join();
     let _ = err_reader.join();
     outcome
+}
+
+/// Kills a sandbox and all programs of its job. The sandbox goes last: it
+/// adopts programs whose parent is gone, so they are found here too.
+#[cfg(target_os = "linux")]
+fn kill_job(sandbox: i32) {
+    // A program may start another one while the list is read: look again.
+    for _ in 0..100 {
+        let programs = descendants(sandbox);
+        if programs.is_empty() {
+            break;
+        }
+        for pid in programs {
+            unsafe { libc::kill(pid, libc::SIGKILL) };
+        }
+        std::thread::sleep(Duration::from_millis(10));
+    }
+    unsafe { libc::kill(sandbox, libc::SIGKILL) };
+}
+
+/// The running programs below process `root`, without `root` itself.
+#[cfg(target_os = "linux")]
+fn descendants(root: i32) -> Vec<i32> {
+    let Ok(entries) = std::fs::read_dir("/proc") else { return Vec::new() };
+    let all: Vec<(i32, i32)> = entries
+        .flatten()
+        .filter_map(|e| {
+            let pid = e.file_name().to_str()?.parse().ok()?;
+            let stat = std::fs::read(e.path().join("stat")).ok()?;
+            Some((pid, running_parent(&String::from_utf8_lossy(&stat))?))
+        })
+        .collect();
+    let mut found = vec![root];
+    let mut next = 0;
+    while next < found.len() {
+        let parent = found[next];
+        found.extend(all.iter().filter(|(_, p)| *p == parent).map(|(pid, _)| *pid));
+        next += 1;
+    }
+    found.split_off(1)
+}
+
+/// The parent in a `/proc/<pid>/stat` line; `None` if the process has ended.
+/// The name before it is in brackets and may contain spaces and brackets.
+#[cfg(target_os = "linux")]
+fn running_parent(stat: &str) -> Option<i32> {
+    let mut fields = stat.rsplit_once(')')?.1.split_whitespace();
+    let state = fields.next()?;
+    let parent = fields.next()?.parse().ok()?;
+    (!matches!(state, "Z" | "X")).then_some(parent)
 }
 
 /// How relaying a job's messages ended.
@@ -797,5 +847,35 @@ mod tests {
         let r = serve(&mut d, &cas, &mc, &job(), req, &mut Transfer::default()).unwrap();
         assert!(matches!(r, ParentMsg::BlockFiles(Err(ESTALE))));
         assert!(cas.get(&digest(b"evil")).is_none());
+    }
+
+    #[test]
+    #[cfg(target_os = "linux")]
+    fn parent_of_a_running_process() {
+        assert_eq!(running_parent("12 (sh) S 7 12 12 0"), Some(7));
+        assert_eq!(running_parent("12 (a) b (c) R 8 12"), Some(8));
+        assert_eq!(running_parent("12 (sh) Z 7 12 12 0"), None);
+        assert_eq!(running_parent("12 (sh) X 7 12 12 0"), None);
+        assert_eq!(running_parent("12 (sh"), None);
+        assert_eq!(running_parent(""), None);
+    }
+
+    #[test]
+    #[cfg(target_os = "linux")]
+    fn kills_programs_started_by_the_job() {
+        let mut sandbox = std::process::Command::new("sh").args(["-c", "sh -c 'sleep 60; :' & wait"]).spawn().unwrap();
+        let root = sandbox.id() as i32;
+        let deadline = Instant::now() + Duration::from_secs(10);
+        while descendants(root).len() < 2 && Instant::now() < deadline {
+            std::thread::sleep(Duration::from_millis(10));
+        }
+        let programs = descendants(root);
+        assert_eq!(programs.len(), 2, "sh and sleep");
+        kill_job(root);
+        assert!(!sandbox.wait().unwrap().success());
+        for pid in programs {
+            let stat = std::fs::read_to_string(format!("/proc/{pid}/stat")).unwrap_or_default();
+            assert_eq!(running_parent(&stat), None, "{stat}");
+        }
     }
 }
