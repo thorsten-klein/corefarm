@@ -94,8 +94,10 @@ How it works
    checks the size and the checksum. A file that doesn't match is deleted.
 4. The helper stops taking new jobs (initiators see it as paused,
    ``updating to VERSION``) and waits until its running jobs have finished.
-   An update never interrupts a job. ``corefarmd`` can't refuse jobs, so it
-   waits until no job holds or waits for a slot.
+   An update doesn't interrupt a job, unless it hangs: a helper waits at most
+   one minute longer than its :option:`corefarm-helper --timeout`.
+   ``corefarmd`` can't refuse jobs, so it waits until no job holds or waits
+   for a slot.
 5. It replaces its executable and restarts with the same arguments:
 
    * **Linux, macOS:** the new file is written next to the executable and
