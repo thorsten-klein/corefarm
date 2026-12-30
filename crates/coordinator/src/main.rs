@@ -35,7 +35,7 @@ use anyhow::{Context, Result, bail};
 use corefarm_proto::machine::MachineInfo;
 use corefarm_proto::tls::{Accepted, ServerStream, TlsFiles};
 use corefarm_proto::{
-    Conn, CoordReply, CoordRequest, HelperInfo, PROTOCOL_VERSION, read_frame, read_frame_with, write_frame,
+    Conn, CoordReply, CoordRequest, HelperInfo, PROTOCOL_VERSION, read_frame_with, write_frame, write_frame_with,
 };
 
 use crate::auth::{Sessions, Users};
@@ -378,9 +378,10 @@ impl Coordinator {
 
     fn helper_loop(&self, name: &str, conn: &mut dyn Conn) -> Result<()> {
         loop {
-            match read_frame(conn)? {
+            let (request, jobs) = read_frame_with(conn)?;
+            match request {
                 CoordRequest::HelperStatus(status) => {
-                    let reply = {
+                    let (reply, cancel) = {
                         let mut st = self.state.lock().unwrap();
                         if !st.is_registered(state::Kind::Helper, name) {
                             drop(st);
@@ -388,13 +389,15 @@ impl Coordinator {
                             return write_frame(conn, &CoordReply::HelperSettings { enabled: false, slots: None });
                         }
                         let s = st.helper_status(name, status);
-                        if st.take_upgrade(state::Kind::Helper, name) {
+                        let cancel = st.helper_jobs(name, jobs);
+                        let reply = if st.take_upgrade(state::Kind::Helper, name) {
                             CoordReply::UpdateNow
                         } else {
                             CoordReply::HelperSettings { enabled: s.enabled, slots: s.slots }
-                        }
+                        };
+                        (reply, cancel)
                     };
-                    write_frame(conn, &reply)?;
+                    write_frame_with(conn, &reply, &cancel)?;
                 }
                 other => bail!("unexpected message from helper {name}: {other:?}"),
             }

@@ -50,7 +50,8 @@
   footer a:hover { color: var(--text); }
   footer svg { width: 20px; height: 20px; fill: currentcolor; }
   .tiles { display: grid; grid-template-columns: repeat(auto-fit, minmax(150px, 1fr)); gap: 12px; padding: 14px 16px; }
-  .tile { background: var(--panel); border: 1px solid var(--line); border-radius: 10px; padding: 12px 14px; text-align: center; }
+  button.tile { background: var(--panel); border-radius: 10px; padding: 12px 14px; text-align: center; }
+  .tile span { display: block; }
   .tile .v { font-size: 24px; font-weight: 650; font-variant-numeric: tabular-nums; }
   .tile .k { color: var(--muted); font-size: 12px; }
   section { background: var(--panel); border: 1px solid var(--line); border-radius: 10px; overflow: hidden; }
@@ -397,6 +398,17 @@
     <div id="columns-list"></div>
   </div>
   <p class="save"><button type="button" id="columns-all">Show all</button></p>
+</dialog>
+<dialog id="tile-dialog" class="wide" aria-labelledby="tile-title">
+  <h2><span id="tile-title"></span><button id="tile-close">Close</button></h2>
+  <div>
+    <p class="muted" id="tile-note"></p>
+    <div class="scroll"><table>
+      <thead><tr id="tile-head"><th>Name</th></tr></thead>
+      <tbody id="tile-rows"></tbody>
+    </table></div>
+    <p><button id="stop-all" hidden>Stop all</button> <output id="tile-msg" class="err"></output></p>
+  </div>
 </dialog>
 <dialog id="job-dialog" class="wide" aria-labelledby="job-title">
   <h2><span id="job-title"></span><button id="job-close">Close</button></h2>
@@ -1554,9 +1566,8 @@ function noCommand(j) {
 
 let shownJob = null;
 
-/** Opens the dialog of the job number `index` in the open build. */
-async function openJob(index) {
-  const j = shownJobs[index];
+/** Opens the dialog of a finished job. */
+async function openJob(j) {
   if (!j) return;
   shownJob = j;
   const from = (ms) => ms ? new Date(ms).toLocaleString() : "";
@@ -1613,20 +1624,143 @@ function renderSettings(s) {
   f.querySelectorAll("input").forEach(showReset);
 }
 
+const machineLink = (name, text = name) => `<button class="link" data-machine="${esc(name)}">${esc(text)}</button>`;
+const machineOf = (initiator) => machines.find((m) => m.initiators.includes(initiator))?.name ?? "";
+const onlineFirst = (list) => list.toSorted((a, b) => b.online - a.online || a.name.localeCompare(b.name));
+const onlineHelpers = (st) => st.helpers.filter((h) => h.online);
+// One that is switched off runs its jobs itself.
+const waitingInitiators = (st) => st.initiators.filter((i) => i.online && i.settings.enabled && i.demand.waiting);
+const runningJobs = (st) => onlineHelpers(st).flatMap((h) => h.running_jobs.map((j) => ({ ...j, helper: h.name })))
+  .toSorted((a, b) => b.millis - a.millis);
+
+const INITIATOR_COLUMNS = [
+  { name: "Initiator", html: (i) => machineLink(machineOf(i), i.name) },
+  { name: "Status", html: (i) => i.online && !i.settings.enabled ? '<span class="pill off">switched off</span>' : onlinePill(i.online) },
+  { name: "Pool", value: (i) => i.pool },
+  { name: "Running on helpers", num: true, value: (i) => i.online ? i.demand.remote : "" },
+  { name: "Queued", num: true, value: (i) => i.online ? i.demand.waiting : "" },
+  { name: "Limit", num: true, value: (i) => i.max_remote ?? "none" },
+  { name: "Jobs finished", num: true, value: (i) => i.jobs },
+];
+const HELPER_COLUMNS = [
+  { name: "Helper", html: (h) => machineLink(h.name) },
+  { name: "Status", html: statusPill },
+  { name: "Pool", value: (h) => h.pool },
+  { name: "Cores in the farm", num: true, value: (h) => h.offered ? h.slots : 0 },
+  { name: "Jobs running", num: true, value: (h) => h.online ? h.running : "" },
+  { name: "Other load", num: true, value: (h) => h.online ? percent(h.load) : "" },
+  { name: "Jobs finished", num: true, value: (h) => h.jobs_done },
+];
+/** The text, cut if it is long; the tooltip has all of it. */
+const shortened = (s) => `<span title="${esc(s)}">${esc(s.length > 60 ? s.slice(0, 60) + "…" : s)}</span>`;
+function stopButton(j) {
+  if (j.canceled) return '<span class="pill warn">stopping</span>';
+  const locked = canEdit ? "" : ' disabled title="Only an admin can stop a job."';
+  return `<button data-stop="${j.id}"${locked}>Stop</button>`;
+}
+const RUNNING_COLUMNS = [
+  { name: "Job", html: (j) => shortened(j.label.replace(/^exec /, "")) },
+  { name: "Helper", html: (j) => machineLink(j.helper) },
+  { name: "Sent by", value: (j) => j.peer.replace(/:\d+$/, "") },
+  { name: "Runs for", num: true, value: (j) => fmtDur(j.millis) },
+  { name: "Action", num: true, html: stopButton },
+];
+const FINISHED_COLUMNS = [
+  { name: "Finished", value: (j) => fmtTime(j.finished) },
+  { name: "Job", html: (j, index) => `<button class="link" data-recent="${index}">${esc(j.label)}</button>` },
+  { name: "Ran", html: (j) => jobPill(j) },
+  { name: "Where", value: (j) => j.outcome === "cached" ? "result cache" : j.host || j.initiator },
+  { name: "Initiator", value: (j) => j.initiator },
+  { name: "Time", num: true, value: (j) => fmtDur(j.millis) },
+];
+const SAVED_COLUMNS = [
+  { name: "Build", html: (b) => `<button class="link" data-build="${b.id}">Build ${b.id}</button>` },
+  { name: "Command", html: (b) => shortened(b.label) },
+  { name: "Initiator", value: (b) => b.initiator },
+  { name: "Wall", num: true, value: (b) => fmtDur(b.wall_ms) },
+  { name: "Job time", num: true, value: (b) => fmtDur(b.job_millis) },
+  { name: "Saved", num: true, value: (b) => fmtDur(b.saved_ms) },
+];
+
+/** The coordinator sends only the newest finished jobs, see `State::snapshot`. */
+const recentNote = (what) => (st) => `${what} among the newest ${st.jobs.length} jobs. Open a build to see all of its jobs.`;
+
+function runningNote(st) {
+  const missing = st.totals.running - runningJobs(st).length;
+  const old = onlineHelpers(st).filter((h) => h.running > h.running_jobs.length).map((h) => h.name);
+  const more = missing > 0 && old.length ? ` ${countOf(missing, "more job")} on ${old.join(", ")}: not listed yet. A helper of an older version must be updated first.` : "";
+  return `Jobs that run on helpers now. If you stop one, its initiator runs it itself.${more}`;
+}
+
+/** The tiles of the overview, and what their dialogs show. */
+const TILES = [
+  { name: "initiators online", value: (st) => st.initiators.filter((i) => i.online).length,
+    note: () => "Machines that send jobs to the farm.", columns: INITIATOR_COLUMNS, rows: (st) => onlineFirst(st.initiators), none: "No initiators yet." },
+  { name: "helpers online", value: (st) => st.totals.helpers_online,
+    note: () => "Machines that run jobs for others.", columns: HELPER_COLUMNS, rows: (st) => onlineFirst(st.helpers), none: "No helpers yet." },
+  { name: "cores in the farm", value: (st) => st.totals.slots_offered,
+    help: "The slots of all helpers that take jobs now. Each slot runs one job at a time.",
+    columns: HELPER_COLUMNS, rows: (st) => onlineHelpers(st).toSorted((a, b) => b.offered - a.offered || b.slots - a.slots), none: "No helper is online." },
+  { name: "jobs running", value: (st) => st.totals.running,
+    note: runningNote, columns: RUNNING_COLUMNS, rows: runningJobs, none: "No job runs on a helper." },
+  { name: "jobs queued", value: (st) => sum(waitingInitiators(st), (i) => i.demand.waiting),
+    help: "Jobs that wait for a helper, or run on their own machine because no helper was free.",
+    columns: INITIATOR_COLUMNS, rows: waitingInitiators, none: "No job waits." },
+  { name: "jobs finished", value: (st) => st.totals.jobs,
+    note: (st) => `The newest ${st.jobs.length} jobs. Open a build to see all of its jobs.`, columns: FINISHED_COLUMNS, rows: (st) => st.jobs, none: "No jobs yet." },
+  { name: "ran on helpers", value: (st) => st.totals.remote, note: recentNote("Jobs that ran on helpers"),
+    columns: FINISHED_COLUMNS, rows: (st) => st.jobs.filter((j) => j.outcome === "remote"), none: "None of the newest jobs." },
+  { name: "cache hits", value: ({ totals: t }) => t.jobs ? percent(t.cached / t.jobs) : "–", note: recentNote("Jobs whose result was in the cache"),
+    columns: FINISHED_COLUMNS, rows: (st) => st.jobs.filter((j) => j.outcome === "cached"), none: "None of the newest jobs." },
+  { name: "estimated time saved", value: () => stats ? fmtDur(stats.totals.saved_ms) : "–",
+    note: () => "Builds that saved the most time, among the newest.", columns: SAVED_COLUMNS,
+    rows: (st) => st.builds.filter((b) => b.saved_ms > 0).toSorted((a, b) => b.saved_ms - a.saved_ms).slice(0, 50), none: "No build saved time yet." },
+];
+let openTile = null;
+let tileRows = [];
+
 function renderTiles(st) {
-  const t = st.totals;
-  const hitRate = t.jobs ? Math.round((100 * t.cached) / t.jobs) + " %" : "–";
-  const saved = stats ? fmtDur(stats.totals.saved_ms) : "–";
-  const initiators = st.initiators.filter((i) => i.online);
-  // One that is switched off runs its jobs itself.
-  const queued = sum(initiators.filter((i) => i.settings.enabled), (i) => i.demand.waiting);
-  $("tiles").innerHTML = [
-    [initiators.length, "initiators online"], [t.helpers_online, "helpers online"],
-    [t.slots_offered, "cores in the farm", "The slots of all helpers that take jobs now. Each slot runs one job at a time."],
-    [t.running, "jobs running"],
-    [queued, "jobs queued", "Jobs that wait for a helper, or run on their own machine because no helper was free."], [t.jobs, "jobs finished"], [t.remote, "ran on helpers"],
-    [hitRate, "cache hits"], [saved, "estimated time saved"],
-  ].map(([v, k, help = ""]) => `<div class="tile" title="${esc(help)}"><div class="v">${esc(v)}</div><div class="k">${k}</div></div>`).join("");
+  const box = $("tiles");
+  // Made once, so the focus and clicks survive a refresh.
+  if (!box.children.length) {
+    box.innerHTML = TILES.map((t, i) => `<button class="tile" data-tile="${i}" aria-haspopup="dialog" title="${esc(t.help ?? "")}">
+      <span class="v"></span><span class="k">${t.name}</span></button>`).join("");
+  }
+  TILES.forEach((t, i) => { box.children[i].querySelector(".v").textContent = t.value(st); });
+}
+
+function renderTileDialog() {
+  if (!$("tile-dialog").open) return;
+  const { note, help, columns, rows, none } = openTile;
+  tileRows = rows(lastState);
+  $("tile-note").textContent = note?.(lastState) ?? help;
+  const cls = (c) => c.num ? ' class="num"' : "";
+  $("tile-head").innerHTML = columns.map((c) => `<th${cls(c)}>${c.name}</th>`).join("");
+  const cells = (r, i) => columns.map((c) => `<td${cls(c)}>${c.html?.(r, i) ?? esc(c.value(r))}</td>`).join("");
+  const html = tileRows.map((r, i) => `<tr>${cells(r, i)}</tr>`).join("")
+    || `<tr><td class="empty" colspan="${columns.length}">${none}</td></tr>`;
+  const t = $("tile-rows");
+  if (t.shown !== html) t.innerHTML = t.shown = html;
+  $("stop-all").hidden = !canEdit || openTile.rows !== runningJobs || tileRows.filter((j) => !j.canceled).length < 2;
+}
+
+function showTile(index) {
+  openTile = TILES[index];
+  $("tile-title").textContent = openTile.name[0].toUpperCase() + openTile.name.slice(1);
+  $("tile-msg").textContent = "";
+  $("tile-dialog").showModal();
+  renderTileDialog();
+}
+
+async function stopJobs(jobs) {
+  const what = jobs.length === 1 ? `<b>${esc(jobs[0].label)}</b> on <b>${esc(jobs[0].helper)}</b>` : `<b>${jobs.length} jobs</b>`;
+  const text = `<p>This stops ${what} at once, with all programs it started.</p>
+    <p>The build does not fail: the initiator runs the job itself.</p>`;
+  const [title, ok] = jobs.length === 1 ? ["Stop this job?", "Stop job"] : ["Stop all jobs?", "Stop all"];
+  if (await ask(title, text, ok) === null) return;
+  const done = await Promise.allSettled(jobs.map((j) => post(`${pathOf("helper", j.helper)}/cancel`, { job: j.id })));
+  $("tile-msg").textContent = done.find((d) => d.reason)?.reason.message ?? "";
+  await refresh();
 }
 
 // --- "Add a machine" dialog --------------------------------------------------
@@ -1823,6 +1957,7 @@ function render(st) {
   machines = groupMachines(st);
   renderMachines();
   renderMachineDialog();
+  renderTileDialog();
   renderSettings(st.settings);
   renderPools();
   renderRemoved();
@@ -2051,10 +2186,10 @@ $("builds").addEventListener("click", (e) => {
 });
 $("build-jobs").addEventListener("click", (e) => {
   const row = e.target.closest("tr[data-job]");
-  if (row) openJob(Number(row.dataset.job));
+  if (row) openJob(shownJobs[row.dataset.job]);
 });
 $("timeline").addEventListener("click", (e) => {
-  if (e.target.dataset.job) openJob(Number(e.target.dataset.job));
+  if (e.target.dataset.job) openJob(shownJobs[e.target.dataset.job]);
 });
 $("build-previous").addEventListener("click", () => showBuildPage(buildPage - 1));
 $("build-next").addEventListener("click", () => showBuildPage(buildPage + 1));
@@ -2115,6 +2250,19 @@ setUpDialog("machine");
 setUpDialog("build");
 setUpDialog("pools");
 setUpDialog("job");
+setUpDialog("tile");
+$("tiles").addEventListener("click", (e) => {
+  const tile = e.target.closest("[data-tile]");
+  if (tile) showTile(tile.dataset.tile);
+});
+$("tile-rows").addEventListener("click", (e) => {
+  const { machine, build, recent, stop } = e.target.dataset;
+  if (machine) showMachine(machine);
+  if (build) openBuild(Number(build));
+  if (recent) openJob(tileRows[recent]);
+  if (stop) stopJobs(tileRows.filter((j) => j.id === Number(stop)));
+});
+$("stop-all").addEventListener("click", () => stopJobs(tileRows.filter((j) => !j.canceled)));
 setUpDialog("columns");
 $("build-columns").addEventListener("click", () => openColumns(buildHead, "Columns of the builds"));
 $("machine-columns").addEventListener("click", () => openColumns(machineHead, "Columns of the machines"));

@@ -579,6 +579,18 @@ pub struct HelperStatus {
     pub paused_reason: Option<String>,
 }
 
+/// A job a helper runs right now. The list goes along with `HelperStatus`; the
+/// reply carries the ids of the jobs to cancel. See [`write_frame_with`].
+#[derive(Serialize, Deserialize, Debug, Clone, PartialEq)]
+pub struct RunningJob {
+    /// Never used twice, not even after a restart of the helper.
+    pub id: u64,
+    pub label: String,
+    /// Who sent it.
+    pub peer: String,
+    pub millis: u64,
+}
+
 /// A helper as listed to initiators.
 #[derive(Serialize, Deserialize, Debug, Clone, PartialEq)]
 pub struct HelperEntry {

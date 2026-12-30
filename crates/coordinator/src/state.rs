@@ -7,7 +7,9 @@ use std::time::{Duration, Instant};
 
 use corefarm_proto::machine::MachineInfo;
 use corefarm_proto::status::BuildTag;
-use corefarm_proto::{Demand, HelperEntry, HelperInfo, HelperStatus, JobOutcome, JobRecord, JobReport, Mode, update};
+use corefarm_proto::{
+    Demand, HelperEntry, HelperInfo, HelperStatus, JobOutcome, JobRecord, JobReport, Mode, RunningJob, update,
+};
 use serde::{Deserialize, Serialize};
 
 use crate::autoscale::{HelperIdle, PoolLoad};
@@ -128,6 +130,9 @@ struct Helper {
     addr: String,
     info: HelperInfo,
     status: Option<HelperStatus>,
+    /// Its running jobs, and the ids of those an admin canceled.
+    jobs: Vec<RunningJob>,
+    cancel: BTreeSet<u64>,
     last_seen: Instant,
     connected: bool,
     /// Which connection is current; a stale connection's end must not mark
@@ -378,6 +383,15 @@ pub struct AuditEntry {
     pub detail: String,
 }
 
+/// A job that runs on a helper.
+#[derive(Serialize, Debug)]
+pub struct RunningJobView {
+    #[serde(flatten)]
+    pub job: RunningJob,
+    /// An admin canceled it; it ends within seconds.
+    pub canceled: bool,
+}
+
 #[derive(Serialize, Debug)]
 pub struct HelperView {
     /// Why the coordinator can't connect to the helper's port; `None`: it can,
@@ -391,6 +405,8 @@ pub struct HelperView {
     pub own_slots: u32,
     pub slots: u32,
     pub running: u32,
+    /// Fewer than `running` for helpers that are too old to list them.
+    pub running_jobs: Vec<RunningJobView>,
     pub load: f64,
     pub free_mem_mb: Option<u64>,
     pub accepting: bool,
@@ -649,6 +665,8 @@ impl State {
             addr,
             info,
             status: None,
+            jobs: Vec::new(),
+            cancel: BTreeSet::new(),
             last_seen: now,
             connected: true,
             conn,
@@ -698,6 +716,22 @@ impl State {
             h.last_seen = now;
         }
         self.helper_settings(name)
+    }
+
+    /// Records the jobs a helper runs. Returns the ids of those it should cancel.
+    pub fn helper_jobs(&mut self, name: &str, jobs: Vec<RunningJob>) -> Vec<u64> {
+        let Some(h) = self.helpers.get_mut(name) else { return Vec::new() };
+        h.cancel.retain(|id| jobs.iter().any(|j| j.id == *id));
+        h.jobs = jobs;
+        h.cancel.iter().copied().collect()
+    }
+
+    /// Cancels a job with the next status of its helper. Returns the job's name.
+    pub fn cancel_job(&mut self, name: &str, id: u64) -> Option<String> {
+        let h = self.helpers.get_mut(name).filter(|h| Self::online(h, Instant::now()))?;
+        let label = h.jobs.iter().find(|j| j.id == id)?.label.clone();
+        h.cancel.insert(id);
+        Some(label)
     }
 
     pub fn helper_settings(&self, name: &str) -> HelperSettings {
@@ -1318,6 +1352,11 @@ impl State {
             own_slots: h.info.slots,
             slots: st.map(|s| s.slots).unwrap_or(0),
             running: st.map(|s| s.running).unwrap_or(0),
+            running_jobs: h
+                .jobs
+                .iter()
+                .map(|j| RunningJobView { job: j.clone(), canceled: h.cancel.contains(&j.id) })
+                .collect(),
             load: st.map(|s| s.load).unwrap_or(0.0),
             free_mem_mb: st.and_then(|s| s.free_mem_mb),
             accepting: st.is_some_and(|s| s.accepting),
@@ -1440,6 +1479,7 @@ impl State {
             own_slots: 0,
             slots: 0,
             running: 0,
+            running_jobs: Vec::new(),
             load: 0.0,
             free_mem_mb: None,
             accepting: false,
@@ -1493,7 +1533,7 @@ impl State {
         let totals = Totals {
             helpers_online: helpers.iter().filter(|h| h.online).count(),
             slots_offered: helpers.iter().filter(|h| h.offered).map(|h| h.slots).sum(),
-            running: helpers.iter().map(|h| h.running).sum(),
+            running: helpers.iter().filter(|h| h.online).map(|h| h.running).sum(),
             jobs: self.totals_jobs,
             cached: self.totals_cached,
             remote: self.totals_remote,
@@ -1584,6 +1624,23 @@ mod tests {
         assert!(s.snapshot().helpers[0].unreachable.is_some(), "result of another connection");
         s.reach_checked("a", conn, None);
         assert_eq!(s.snapshot().helpers[0].unreachable, None);
+    }
+
+    #[test]
+    fn jobs_are_canceled_once() {
+        let job = |id| RunningJob { id, label: format!("exec {id}"), peer: "10.0.0.2:5".into(), millis: 7 };
+        let mut s = State::new(Persisted::default());
+        s.helper_connected("a", "10.0.0.1:7700".into(), info(), None);
+        s.helper_status("a", status(8, 0.1));
+        assert!(s.helper_jobs("a", vec![job(1), job(2)]).is_empty());
+        assert_eq!(s.cancel_job("a", 3), None, "no such job");
+        assert_eq!(s.cancel_job("b", 1), None, "no such helper");
+        assert_eq!(s.cancel_job("a", 2).as_deref(), Some("exec 2"));
+        let canceled = |s: &State| s.snapshot().helpers[0].running_jobs.iter().map(|j| j.canceled).collect::<Vec<_>>();
+        assert_eq!(canceled(&s), [false, true]);
+        assert_eq!(s.helper_jobs("a", vec![job(1), job(2)]), [2]);
+        assert!(s.helper_jobs("a", vec![job(1)]).is_empty(), "it has ended");
+        assert_eq!(canceled(&s), [false]);
     }
 
     #[test]

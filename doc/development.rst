@@ -89,8 +89,9 @@ Connections:
   them, until the helper sends ``Done``.
 * ``corefarm`` → ``corefarmd``: ``CacheHit`` reports a result cache hit.
 * ``corefarm-helper`` ↔ ``corefarm-coordinator``: TCP, optionally mutual TLS.
-  ``HelperHello``, then ``HelperStatus`` every 2 seconds, answered with
-  ``HelperSettings`` (enabled, slots).
+  ``HelperHello``, then ``HelperStatus`` and the running jobs every 2
+  seconds, answered with ``HelperSettings`` (enabled, slots) and the jobs to
+  cancel.
 * ``corefarmd`` ↔ ``corefarm-coordinator``: TCP, optionally mutual TLS.
   ``DaemonHello``, then ``DaemonPoll`` (carrying finished jobs) every 2
   seconds, answered with ``Helpers`` (usable helpers and the per-initiator
