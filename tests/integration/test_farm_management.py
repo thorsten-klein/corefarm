@@ -408,7 +408,8 @@ def test_running_jobs_can_be_stopped(farm, project, needs_sandbox):
                          env=farm.env(COREFARM_CONFIG=str(config)))
     try:
         job = wait_for(jobs, "the job to be listed")[0]
-        assert "slow.sh" in job["label"] and not job["canceled"], job
+        assert "slow.sh" in job["label"]
+        assert not job["canceled"]
         assert c.api("/api/helpers/h0/cancel", {"job": job["id"] + 1})[0] == 404
         (project / "again").touch()
         assert c.api("/api/helpers/h0/cancel", {"job": job["id"]})[0] == 200

@@ -1653,13 +1653,17 @@ const HELPER_COLUMNS = [
 ];
 /** The text, cut if it is long; the tooltip has all of it. */
 const shortened = (s) => `<span title="${esc(s)}">${esc(s.length > 60 ? s.slice(0, 60) + "…" : s)}</span>`;
+function stopButton(j) {
+  if (j.canceled) return '<span class="pill warn">stopping</span>';
+  const locked = canEdit ? "" : ' disabled title="Only an admin can stop a job."';
+  return `<button data-stop="${j.id}"${locked}>Stop</button>`;
+}
 const RUNNING_COLUMNS = [
   { name: "Job", html: (j) => shortened(j.label.replace(/^exec /, "")) },
   { name: "Helper", html: (j) => machineLink(j.helper) },
   { name: "Sent by", value: (j) => j.peer.replace(/:\d+$/, "") },
   { name: "Runs for", num: true, value: (j) => fmtDur(j.millis) },
-  { name: "Action", num: true, html: (j) => j.canceled ? '<span class="pill warn">stopping</span>'
-    : `<button data-stop="${j.id}"${canEdit ? "" : ' disabled title="Only an admin can stop a job."'}>Stop</button>` },
+  { name: "Action", num: true, html: stopButton },
 ];
 const FINISHED_COLUMNS = [
   { name: "Finished", value: (j) => fmtTime(j.finished) },
@@ -1732,7 +1736,8 @@ function renderTileDialog() {
   $("tile-note").textContent = note?.(lastState) ?? help;
   const cls = (c) => c.num ? ' class="num"' : "";
   $("tile-head").innerHTML = columns.map((c) => `<th${cls(c)}>${c.name}</th>`).join("");
-  const html = tileRows.map((r, i) => `<tr>${columns.map((c) => `<td${cls(c)}>${c.html?.(r, i) ?? esc(c.value(r))}</td>`).join("")}</tr>`).join("")
+  const cells = (r, i) => columns.map((c) => `<td${cls(c)}>${c.html?.(r, i) ?? esc(c.value(r))}</td>`).join("");
+  const html = tileRows.map((r, i) => `<tr>${cells(r, i)}</tr>`).join("")
     || `<tr><td class="empty" colspan="${columns.length}">${none}</td></tr>`;
   const t = $("tile-rows");
   if (t.shown !== html) t.innerHTML = t.shown = html;

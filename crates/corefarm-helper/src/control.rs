@@ -245,7 +245,9 @@ impl Cancel {
         self.0.lock().unwrap().asked
     }
 
-    /// The connection to the initiator of this job.
+    /// The connection to the initiator of this job. Only Linux runs jobs that
+    /// can wait for it.
+    #[cfg(target_os = "linux")]
     pub fn connection(&self, conn: TcpStream) {
         self.0.lock().unwrap().conn = Some(conn);
     }
