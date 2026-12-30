@@ -7,7 +7,8 @@
 //! for it in the web UI, it:
 //!
 //! 1. downloads the program file and checks its size and SHA-256;
-//! 2. stops taking new jobs and waits until none is running (never mid-job);
+//! 2. stops taking new jobs and waits until none is running (a helper only as
+//!    long as a job may take, so that a job that hangs can't block the update);
 //! 3. replaces its executable: next to it as a temporary file renamed over
 //!    the original (Unix), or by renaming the running `.exe` to `.exe.old`
 //!    first (Windows; the `.old` file is removed at the next start). When the
@@ -24,7 +25,7 @@ use std::net::{TcpStream, ToSocketAddrs};
 use std::path::{Path, PathBuf};
 use std::sync::{Arc, Condvar, Mutex};
 use std::thread;
-use std::time::Duration;
+use std::time::{Duration, Instant};
 
 use anyhow::{Context, Result, bail};
 
@@ -121,6 +122,8 @@ pub struct Agent {
     pub policy: Policy,
     /// Where builds go when the executable's directory is not writable.
     pub staging: PathBuf,
+    /// Restart after this time even if a job is still running.
+    pub max_wait: Option<Duration>,
 }
 
 /// Downloads the release archive for this system into `dir`, if the coordinator
@@ -132,7 +135,7 @@ pub fn fetch_package(
 ) -> Result<Option<(UpdateOffer, PathBuf)>> {
     let policy = Policy { install: Install::Never, pin: None };
     let name = String::new();
-    let agent = Agent { program: PACKAGE, name, coordinators, tls, policy, staging: dir.to_owned() };
+    let agent = Agent { program: PACKAGE, name, coordinators, tls, policy, staging: dir.to_owned(), max_wait: None };
     let build = AgentBuild::current(PACKAGE, "");
     let (idx, offer) = crate::failover::first_reachable(&agent.coordinators, |a| agent.ask(a, &build))?;
     let offer = offer.with_context(|| format!("the coordinator has no package for {}", build.target))?;
@@ -227,7 +230,13 @@ impl Agent {
         }
         eprintln!("[{}] update: {} verified; waiting for running jobs to finish", self.program, offer.version);
         drain.drain(Some(format!("updating to {}", offer.version)));
-        wait_idle(drain);
+        if !wait_idle(drain, self.max_wait) {
+            eprintln!(
+                "[{}] update: {} job(s) still running after the time limit; stopping them",
+                self.program,
+                drain.busy()
+            );
+        }
         if asked && !place.in_place {
             fs::write(self.staging.join(ASKED_FILE), &offer.version).context("remember the version")?;
         }
@@ -311,18 +320,21 @@ fn make_executable(_: &Path) -> Result<()> {
     Ok(())
 }
 
-/// Waits until no job has been running for a second.
-fn wait_idle(drain: &dyn Drain) {
-    loop {
+/// Waits until no job has been running for a second, at most `limit`. Returns
+/// whether that happened.
+fn wait_idle(drain: &dyn Drain, limit: Option<Duration>) -> bool {
+    let start = Instant::now();
+    while limit.is_none_or(|l| start.elapsed() < l) {
         if drain.busy() == 0 {
             // A job may have been accepted just before the drain started.
             thread::sleep(Duration::from_secs(1));
             if drain.busy() == 0 {
-                return;
+                return true;
             }
         }
         thread::sleep(Duration::from_secs(1));
     }
+    false
 }
 
 /// Where a new build is downloaded to and how it is put in place.
@@ -473,6 +485,7 @@ mod tests {
             tls: None,
             policy: Policy { install: Install::Always, pin: None },
             staging: std::env::temp_dir(),
+            max_wait: None,
         }
     }
 
@@ -573,8 +586,14 @@ mod tests {
     #[test]
     fn waits_for_jobs() {
         let jobs = Jobs(AtomicUsize::new(2));
-        wait_idle(&jobs);
+        assert!(wait_idle(&jobs, None));
         assert_eq!(jobs.0.load(Ordering::Relaxed), 0);
         assert_eq!(old_path(Path::new("a/b.exe")), PathBuf::from("a/b.exe.old"));
+    }
+
+    #[test]
+    fn does_not_wait_forever_for_a_job() {
+        let jobs = Jobs(AtomicUsize::new(usize::MAX));
+        assert!(!wait_idle(&jobs, Some(Duration::from_millis(1))));
     }
 }

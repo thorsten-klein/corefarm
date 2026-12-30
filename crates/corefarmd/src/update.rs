@@ -31,6 +31,7 @@ pub fn spawn(daemon: &Arc<Daemon>, coordinators: Vec<String>, policy: Policy) {
         tls: daemon.tls.clone(),
         policy,
         staging: updater::default_staging_dir(),
+        max_wait: None,
     };
     updater::spawn(agent, Arc::new(Idle(Arc::clone(daemon))));
 }

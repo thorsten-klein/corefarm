@@ -484,8 +484,37 @@ fn tls_files(dir: &Path, cfg: &Config) -> corefarm_proto::tls::TlsFiles {
     corefarm_proto::tls::TlsFiles::in_dir(dir, "helper").with_revoked(cfg.revoked.clone())
 }
 
+/// How long an initiator may be unreachable before its connection fails.
+#[cfg(target_os = "linux")]
+const PEER_GONE: Duration = Duration::from_secs(90);
+
+/// Makes reads and writes fail once the initiator has been unreachable for
+/// [`PEER_GONE`], e.g. a laptop that went to sleep. Without this, a job waits
+/// for its files forever. An initiator that is only slow still answers.
+#[cfg(target_os = "linux")]
+fn notice_gone_peer(s: &TcpStream) -> std::io::Result<()> {
+    use std::os::fd::AsRawFd;
+    let secs = PEER_GONE.as_secs() as libc::c_int;
+    for (level, option, value) in [
+        (libc::SOL_SOCKET, libc::SO_KEEPALIVE, 1),
+        (libc::IPPROTO_TCP, libc::TCP_KEEPIDLE, secs / 3),
+        (libc::IPPROTO_TCP, libc::TCP_KEEPINTVL, secs / 9),
+        (libc::IPPROTO_TCP, libc::TCP_KEEPCNT, 6),
+        (libc::IPPROTO_TCP, libc::TCP_USER_TIMEOUT, secs * 1000),
+    ] {
+        let size = size_of::<libc::c_int>() as libc::socklen_t;
+        if unsafe { libc::setsockopt(s.as_raw_fd(), level, option, (&raw const value).cast(), size) } != 0 {
+            return Err(std::io::Error::last_os_error());
+        }
+    }
+    Ok(())
+}
+
 fn handle_conn(sh: &Shared, s: TcpStream) -> Result<()> {
     s.set_nodelay(true)?;
+    // Only Linux runs jobs that read files from the initiator.
+    #[cfg(target_os = "linux")]
+    notice_gone_peer(&s)?;
     let mut peer = s.peer_addr()?.to_string();
     if sh.tls.is_some() {
         s.set_read_timeout(Some(Duration::from_secs(10)))?;
@@ -698,6 +727,8 @@ fn run(args: Vec<String>) -> Result<()> {
             tls,
             policy: cfg.update.clone(),
             staging: cfg.workdir.join("update"),
+            // A job may take `timeout`. If one still runs after that, it hangs.
+            max_wait: Some(cfg.timeout + Duration::from_secs(60)),
         };
         corefarm_proto::updater::spawn(agent, Arc::clone(&control) as _);
     }
