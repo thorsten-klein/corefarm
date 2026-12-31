@@ -1,0 +1,34 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<urlset xmlns="http://www.sitemaps.org/schemas/sitemap/0.9">
+  <url><loc>https://thorsten-klein.github.io/corefarm/benchmark.html</loc></url>
+  <url><loc>https://thorsten-klein.github.io/corefarm/cache.html</loc></url>
+  <url><loc>https://thorsten-klein.github.io/corefarm/comparison.html</loc></url>
+  <url><loc>https://thorsten-klein.github.io/corefarm/concepts.html</loc></url>
+  <url><loc>https://thorsten-klein.github.io/corefarm/configuration/config-file.html</loc></url>
+  <url><loc>https://thorsten-klein.github.io/corefarm/configuration/corefarm.html</loc></url>
+  <url><loc>https://thorsten-klein.github.io/corefarm/configuration/corefarm-coordinator.html</loc></url>
+  <url><loc>https://thorsten-klein.github.io/corefarm/configuration/corefarm-helper.html</loc></url>
+  <url><loc>https://thorsten-klein.github.io/corefarm/configuration/corefarmd.html</loc></url>
+  <url><loc>https://thorsten-klein.github.io/corefarm/configuration/doctor.html</loc></url>
+  <url><loc>https://thorsten-klein.github.io/corefarm/configuration/environment.html</loc></url>
+  <url><loc>https://thorsten-klein.github.io/corefarm/configuration/services.html</loc></url>
+  <url><loc>https://thorsten-klein.github.io/corefarm/development.html</loc></url>
+  <url><loc>https://thorsten-klein.github.io/corefarm/examples/build-systems.html</loc></url>
+  <url><loc>https://thorsten-klein.github.io/corefarm/examples/ci.html</loc></url>
+  <url><loc>https://thorsten-klein.github.io/corefarm/examples/cloud-bursting.html</loc></url>
+  <url><loc>https://thorsten-klein.github.io/corefarm/examples/code-generators.html</loc></url>
+  <url><loc>https://thorsten-klein.github.io/corefarm/examples/llvm.html</loc></url>
+  <url><loc>https://thorsten-klein.github.io/corefarm/examples/mixed-os.html</loc></url>
+  <url><loc>https://thorsten-klein.github.io/corefarm/examples/single-machine.html</loc></url>
+  <url><loc>https://thorsten-klein.github.io/corefarm/examples/team-farm.html</loc></url>
+  <url><loc>https://thorsten-klein.github.io/corefarm/examples/visual-studio.html</loc></url>
+  <url><loc>https://thorsten-klein.github.io/corefarm/getting-started.html</loc></url>
+  <url><loc>https://thorsten-klein.github.io/corefarm/</loc></url>
+  <url><loc>https://thorsten-klein.github.io/corefarm/installation.html</loc></url>
+  <url><loc>https://thorsten-klein.github.io/corefarm/integration.html</loc></url>
+  <url><loc>https://thorsten-klein.github.io/corefarm/limitations.html</loc></url>
+  <url><loc>https://thorsten-klein.github.io/corefarm/security.html</loc></url>
+  <url><loc>https://thorsten-klein.github.io/corefarm/tasks.html</loc></url>
+  <url><loc>https://thorsten-klein.github.io/corefarm/troubleshooting.html</loc></url>
+  <url><loc>https://thorsten-klein.github.io/corefarm/updates.html</loc></url>
+</urlset>

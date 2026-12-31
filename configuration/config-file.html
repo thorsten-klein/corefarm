@@ -1,0 +1,1057 @@
+
+
+<!DOCTYPE html>
+<html class="writer-html5" lang="en" data-content_root="../">
+<head>
+  <meta charset="utf-8" /><meta name="viewport" content="width=device-width, initial-scale=1" />
+
+  <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+  <title>Configuration file &mdash; corefarm</title>
+
+      <link rel="stylesheet" type="text/css" href="../_static/pygments.css?v=b86133f3" />
+      <link rel="stylesheet" type="text/css" href="../_static/css/theme.css?v=9edc463e" />
+      <link rel="stylesheet" type="text/css" href="../_static/copybutton.css?v=76b2166b" />
+      <link rel="stylesheet" type="text/css" href="../_static/custom.css?v=0cc18d63" />
+
+  
+    <link rel="shortcut icon" href="../_static/icon.svg"/>
+    <link rel="canonical" href="https://thorsten-klein.github.io/corefarm/configuration/config-file.html" />
+      <script src="../_static/jquery.js?v=5d32c60e"></script>
+      <script src="../_static/_sphinx_javascript_frameworks_compat.js?v=2cd50e6c"></script>
+      <script src="../_static/documentation_options.js?v=0c01a084"></script>
+      <script src="../_static/doctools.js?v=9bcbadda"></script>
+      <script src="../_static/sphinx_highlight.js?v=dc90522c"></script>
+      <script src="../_static/clipboard.min.js?v=a7894cd8"></script>
+      <script src="../_static/copybutton.js?v=042253c8"></script>
+    <script src="../_static/js/theme.js"></script>
+    <link rel="index" title="Index" href="../genindex.html" />
+    <link rel="search" title="Search" href="../search.html" />
+    <link rel="next" title="Environment variables" href="environment.html" />
+    <link rel="prev" title="corefarm-coordinator" href="corefarm-coordinator.html" /> 
+</head>
+
+<body class="wy-body-for-nav"> 
+  <div class="wy-grid-for-nav">
+    <nav data-toggle="wy-nav-shift" class="wy-nav-side">
+      <div class="wy-side-scroll">
+        <div class="wy-side-nav-search" >
+
+          
+          
+          <a href="../index.html">
+            
+              <img src="../_static/logo-dark.svg" class="logo" alt="Logo"/>
+          </a>
+<div role="search">
+  <form id="rtd-search-form" class="wy-form" action="../search.html" method="get">
+    <input type="text" name="q" placeholder="Search docs" aria-label="Search docs" />
+    <input type="hidden" name="check_keywords" value="yes" />
+    <input type="hidden" name="area" value="default" />
+  </form>
+</div>
+        </div><div class="wy-menu wy-menu-vertical" data-spy="affix" role="navigation" aria-label="Navigation menu">
+              <p class="caption" role="heading"><span class="caption-text">User guide</span></p>
+<ul>
+<li class="toctree-l1"><a class="reference internal" href="../getting-started.html">Getting started</a><ul>
+<li class="toctree-l2"><a class="reference internal" href="../getting-started.html#set-up-the-coordinator">1. Set up the coordinator</a></li>
+<li class="toctree-l2"><a class="reference internal" href="../getting-started.html#add-your-machines">2. Add your machines</a></li>
+<li class="toctree-l2"><a class="reference internal" href="../getting-started.html#check-the-setup">3. Check the setup</a></li>
+<li class="toctree-l2"><a class="reference internal" href="../getting-started.html#build">4. Build</a><ul>
+<li class="toctree-l3"><a class="reference internal" href="../getting-started.html#reading-the-build-summary">Reading the build summary</a></li>
+</ul>
+</li>
+<li class="toctree-l2"><a class="reference internal" href="../getting-started.html#without-a-coordinator">Without a coordinator</a></li>
+<li class="toctree-l2"><a class="reference internal" href="../getting-started.html#next-steps">Next steps</a></li>
+</ul>
+</li>
+<li class="toctree-l1"><a class="reference internal" href="../integration.html">Use corefarm in your project</a><ul>
+<li class="toctree-l2"><a class="reference internal" href="../integration.html#corefarm-run">corefarm run</a></li>
+<li class="toctree-l2"><a class="reference internal" href="../integration.html#cmake-launcher">CMake launcher</a></li>
+<li class="toctree-l2"><a class="reference internal" href="../integration.html#cc-and-cxx">CC and CXX</a></li>
+<li class="toctree-l2"><a class="reference internal" href="../integration.html#with-ccache">With ccache</a></li>
+<li class="toctree-l2"><a class="reference internal" href="../integration.html#settings-for-the-whole-team">Settings for the whole team</a></li>
+<li class="toctree-l2"><a class="reference internal" href="../integration.html#check-it">Check it</a></li>
+</ul>
+</li>
+<li class="toctree-l1"><a class="reference internal" href="../concepts.html">How it works</a><ul>
+<li class="toctree-l2"><a class="reference internal" href="../concepts.html#components">Components</a></li>
+<li class="toctree-l2"><a class="reference internal" href="../concepts.html#lifecycle-of-a-job">Lifecycle of a job</a></li>
+<li class="toctree-l2"><a class="reference internal" href="../concepts.html#exec-mode-linux">Exec mode (Linux)</a><ul>
+<li class="toctree-l3"><a class="reference internal" href="../concepts.html#large-files-block-wise-transfer">Large files: block-wise transfer</a></li>
+</ul>
+</li>
+<li class="toctree-l2"><a class="reference internal" href="../concepts.html#compile-mode-any-os">Compile mode (any OS)</a><ul>
+<li class="toctree-l3"><a class="reference internal" href="../concepts.html#gcc-toolchain-matching">GCC toolchain matching</a></li>
+<li class="toctree-l3"><a class="reference internal" href="../concepts.html#specs-files">Specs files</a></li>
+<li class="toctree-l3"><a class="reference internal" href="../concepts.html#msvc-compiles">MSVC compiles</a></li>
+</ul>
+</li>
+<li class="toctree-l2"><a class="reference internal" href="../concepts.html#choosing-a-mode">Choosing a mode</a></li>
+<li class="toctree-l2"><a class="reference internal" href="../concepts.html#scheduling">Scheduling</a></li>
+<li class="toctree-l2"><a class="reference internal" href="../concepts.html#fallbacks">Fallbacks</a><ul>
+<li class="toctree-l3"><a class="reference internal" href="../concepts.html#never-waiting-on-a-helper">Never waiting on a helper</a></li>
+<li class="toctree-l3"><a class="reference internal" href="../concepts.html#local-retry">Local retry</a></li>
+</ul>
+</li>
+<li class="toctree-l2"><a class="reference internal" href="../concepts.html#the-project">The project</a></li>
+</ul>
+</li>
+<li class="toctree-l1"><a class="reference internal" href="../comparison.html">corefarm, distcc, icecream, sccache and Incredibuild</a><ul>
+<li class="toctree-l2"><a class="reference internal" href="../comparison.html#which-one-fits">Which one fits?</a></li>
+<li class="toctree-l2"><a class="reference internal" href="../comparison.html#coming-from-another-tool">Coming from another tool</a></li>
+</ul>
+</li>
+<li class="toctree-l1"><a class="reference internal" href="../benchmark.html">Benchmark</a><ul>
+<li class="toctree-l2"><a class="reference internal" href="../benchmark.html#how-we-measured">How we measured</a></li>
+<li class="toctree-l2"><a class="reference internal" href="../benchmark.html#try-it-yourself">Try it yourself</a></li>
+</ul>
+</li>
+<li class="toctree-l1"><a class="reference internal" href="../installation.html">Installation</a><ul>
+<li class="toctree-l2"><a class="reference internal" href="../installation.html#where-the-programs-are">Where the programs are</a></li>
+<li class="toctree-l2"><a class="reference internal" href="../installation.html#download">Download</a></li>
+<li class="toctree-l2"><a class="reference internal" href="../installation.html#prebuilt-binaries">Prebuilt binaries</a><ul>
+<li class="toctree-l3"><a class="reference internal" href="../installation.html#setup-script-linux-windows">Setup script (Linux, Windows)</a></li>
+<li class="toctree-l3"><a class="reference internal" href="../installation.html#add-a-machine">Add a machine</a></li>
+<li class="toctree-l3"><a class="reference internal" href="../installation.html#without-the-setup-script">Without the setup script</a></li>
+<li class="toctree-l3"><a class="reference internal" href="../installation.html#windows-services">Windows services</a></li>
+</ul>
+</li>
+<li class="toctree-l2"><a class="reference internal" href="../installation.html#from-source">From source</a></li>
+<li class="toctree-l2"><a class="reference internal" href="../installation.html#sandbox-requirements-linux-helpers">Sandbox requirements (Linux helpers)</a></li>
+<li class="toctree-l2"><a class="reference internal" href="../installation.html#compilers-for-compile-mode">Compilers for compile mode</a></li>
+<li class="toctree-l2"><a class="reference internal" href="../installation.html#upgrading">Upgrading</a></li>
+</ul>
+</li>
+<li class="toctree-l1"><a class="reference internal" href="../cache.html">Result cache</a><ul>
+<li class="toctree-l2"><a class="reference internal" href="../cache.html#enabling-it">Enabling it</a></li>
+<li class="toctree-l2"><a class="reference internal" href="../cache.html#what-is-cached">What is cached</a></li>
+<li class="toctree-l2"><a class="reference internal" href="../cache.html#the-cache-key">The cache key</a></li>
+<li class="toctree-l2"><a class="reference internal" href="../cache.html#options-that-are-never-cached">Options that are never cached</a></li>
+<li class="toctree-l2"><a class="reference internal" href="../cache.html#corefarm-cache"><code class="docutils literal notranslate"><span class="pre">corefarm</span> <span class="pre">cache</span></code></a></li>
+<li class="toctree-l2"><a class="reference internal" href="../cache.html#shared-cache-server">Shared cache server</a><ul>
+<li class="toctree-l3"><a class="reference internal" href="../cache.html#running-the-server">Running the server</a></li>
+<li class="toctree-l3"><a class="reference internal" href="../cache.html#tokens-ci-writes-developers-read">Tokens: CI writes, developers read</a></li>
+<li class="toctree-l3"><a class="reference internal" href="../cache.html#tls">TLS</a></li>
+<li class="toctree-l3"><a class="reference internal" href="../cache.html#client-certificates-instead-of-tokens">Client certificates instead of tokens</a></li>
+<li class="toctree-l3"><a class="reference internal" href="../cache.html#client-settings">Client settings</a></li>
+<li class="toctree-l3"><a class="reference internal" href="../cache.html#hits-across-machines">Hits across machines</a></li>
+<li class="toctree-l3"><a class="reference internal" href="../cache.html#base-directories-hits-across-checkout-paths">Base directories: hits across checkout paths</a></li>
+<li class="toctree-l3"><a class="reference internal" href="../cache.html#sharing-a-cache-directory">Sharing a cache directory</a></li>
+</ul>
+</li>
+<li class="toctree-l2"><a class="reference internal" href="../cache.html#troubleshooting">Troubleshooting</a></li>
+</ul>
+</li>
+<li class="toctree-l1"><a class="reference internal" href="../tasks.html">Task files</a><ul>
+<li class="toctree-l2"><a class="reference internal" href="../tasks.html#the-task-file">The task file</a></li>
+<li class="toctree-l2"><a class="reference internal" href="../tasks.html#where-tasks-run">Where tasks run</a></li>
+<li class="toctree-l2"><a class="reference internal" href="../tasks.html#options">Options</a></li>
+<li class="toctree-l2"><a class="reference internal" href="../tasks.html#example-shader-compilation">Example: shader compilation</a></li>
+<li class="toctree-l2"><a class="reference internal" href="../tasks.html#example-test-sharding">Example: test sharding</a></li>
+<li class="toctree-l2"><a class="reference internal" href="../tasks.html#tasks-or-corefarm-run">Tasks or <code class="docutils literal notranslate"><span class="pre">corefarm</span> <span class="pre">run</span></code>?</a></li>
+</ul>
+</li>
+<li class="toctree-l1"><a class="reference internal" href="../security.html">Security</a><ul>
+<li class="toctree-l2"><a class="reference internal" href="../security.html#mutual-tls">Mutual TLS</a><ul>
+<li class="toctree-l3"><a class="reference internal" href="../security.html#one-certificate-per-person-ci-runner-and-helper">One certificate per person, CI runner and helper</a></li>
+<li class="toctree-l3"><a class="reference internal" href="../security.html#join-codes">Join codes</a></li>
+<li class="toctree-l3"><a class="reference internal" href="../security.html#join-bundles">Join bundles</a></li>
+<li class="toctree-l3"><a class="reference internal" href="../security.html#listing-and-revoking-certificates">Listing and revoking certificates</a></li>
+<li class="toctree-l3"><a class="reference internal" href="../security.html#rotating-certificates">Rotating certificates</a></li>
+<li class="toctree-l3"><a class="reference internal" href="../security.html#certificates-from-before-0-1-0">Certificates from before 0.1.0</a></li>
+</ul>
+</li>
+<li class="toctree-l2"><a class="reference internal" href="../security.html#what-a-sandboxed-job-can-read">What a sandboxed job can read</a></li>
+<li class="toctree-l2"><a class="reference internal" href="../security.html#what-a-sandboxed-job-can-write">What a sandboxed job can write</a></li>
+<li class="toctree-l2"><a class="reference internal" href="../security.html#environment">Environment</a></li>
+<li class="toctree-l2"><a class="reference internal" href="../security.html#on-the-helper">On the helper</a><ul>
+<li class="toctree-l3"><a class="reference internal" href="../security.html#network-isolation">Network isolation</a></li>
+</ul>
+</li>
+<li class="toctree-l2"><a class="reference internal" href="../security.html#coordinator">Coordinator</a></li>
+<li class="toctree-l2"><a class="reference internal" href="../security.html#result-cache">Result cache</a></li>
+<li class="toctree-l2"><a class="reference internal" href="../security.html#on-the-initiator">On the initiator</a></li>
+<li class="toctree-l2"><a class="reference internal" href="../security.html#reporting-vulnerabilities">Reporting vulnerabilities</a></li>
+</ul>
+</li>
+<li class="toctree-l1"><a class="reference internal" href="../updates.html">Automatic updates</a><ul>
+<li class="toctree-l2"><a class="reference internal" href="../updates.html#upgrade-in-the-web-ui">Upgrade in the web UI</a></li>
+<li class="toctree-l2"><a class="reference internal" href="../updates.html#upgrade-one-machine">Upgrade one machine</a></li>
+<li class="toctree-l2"><a class="reference internal" href="../updates.html#how-it-works">How it works</a></li>
+<li class="toctree-l2"><a class="reference internal" href="../updates.html#publishing-a-release">Publishing a release</a></li>
+<li class="toctree-l2"><a class="reference internal" href="../updates.html#pinning-and-rolling-back">Pinning and rolling back</a></li>
+<li class="toctree-l2"><a class="reference internal" href="../updates.html#web-api">Web API</a></li>
+<li class="toctree-l2"><a class="reference internal" href="../updates.html#compatibility">Compatibility</a></li>
+</ul>
+</li>
+</ul>
+<p class="caption" role="heading"><span class="caption-text">Configuration</span></p>
+<ul class="current">
+<li class="toctree-l1"><a class="reference internal" href="doctor.html">init, doctor and auto-start</a><ul>
+<li class="toctree-l2"><a class="reference internal" href="doctor.html#corefarm-init">corefarm init</a><ul>
+<li class="toctree-l3"><a class="reference internal" href="doctor.html#farm-bundles">Farm bundles</a></li>
+</ul>
+</li>
+<li class="toctree-l2"><a class="reference internal" href="doctor.html#corefarm-doctor">corefarm doctor</a></li>
+<li class="toctree-l2"><a class="reference internal" href="doctor.html#starting-corefarmd-automatically">Starting corefarmd automatically</a></li>
+<li class="toctree-l2"><a class="reference internal" href="doctor.html#build-labels">Build labels</a></li>
+</ul>
+</li>
+<li class="toctree-l1"><a class="reference internal" href="corefarm.html">corefarm</a><ul>
+<li class="toctree-l2"><a class="reference internal" href="corefarm.html#wrapper">Wrapper</a></li>
+<li class="toctree-l2"><a class="reference internal" href="corefarm.html#msvc-drivers">MSVC drivers</a></li>
+<li class="toctree-l2"><a class="reference internal" href="corefarm.html#run-linux"><code class="docutils literal notranslate"><span class="pre">run</span></code> (Linux)</a><ul>
+<li class="toctree-l3"><a class="reference internal" href="corefarm.html#remote-tools-allow-list">Remote tools (allow list)</a></li>
+<li class="toctree-l3"><a class="reference internal" href="corefarm.html#tests">Tests</a></li>
+<li class="toctree-l3"><a class="reference internal" href="corefarm.html#excluded-programs">Excluded programs</a></li>
+<li class="toctree-l3"><a class="reference internal" href="corefarm.html#limits">Limits</a></li>
+</ul>
+</li>
+<li class="toctree-l2"><a class="reference internal" href="corefarm.html#tasks"><code class="docutils literal notranslate"><span class="pre">tasks</span></code></a></li>
+<li class="toctree-l2"><a class="reference internal" href="corefarm.html#cache"><code class="docutils literal notranslate"><span class="pre">cache</span></code></a></li>
+<li class="toctree-l2"><a class="reference internal" href="corefarm.html#cache-serve"><code class="docutils literal notranslate"><span class="pre">cache</span> <span class="pre">serve</span></code></a></li>
+<li class="toctree-l2"><a class="reference internal" href="corefarm.html#certs"><code class="docutils literal notranslate"><span class="pre">certs</span></code></a></li>
+<li class="toctree-l2"><a class="reference internal" href="corefarm.html#options">Options</a></li>
+<li class="toctree-l2"><a class="reference internal" href="corefarm.html#environment">Environment</a></li>
+</ul>
+</li>
+<li class="toctree-l1"><a class="reference internal" href="corefarmd.html">corefarmd</a><ul>
+<li class="toctree-l2"><a class="reference internal" href="corefarmd.html#options">Options</a></li>
+<li class="toctree-l2"><a class="reference internal" href="corefarmd.html#behaviour">Behaviour</a></li>
+<li class="toctree-l2"><a class="reference internal" href="corefarmd.html#log-format">Log format</a></li>
+<li class="toctree-l2"><a class="reference internal" href="corefarmd.html#choosing-slot-counts">Choosing slot counts</a></li>
+</ul>
+</li>
+<li class="toctree-l1"><a class="reference internal" href="corefarm-helper.html">corefarm-helper</a><ul>
+<li class="toctree-l2"><a class="reference internal" href="corefarm-helper.html#options">Options</a></li>
+<li class="toctree-l2"><a class="reference internal" href="corefarm-helper.html#startup">Startup</a></li>
+<li class="toctree-l2"><a class="reference internal" href="corefarm-helper.html#pausing">Pausing</a></li>
+<li class="toctree-l2"><a class="reference internal" href="corefarm-helper.html#status-pause-and-resume">Status, pause and resume</a></li>
+<li class="toctree-l2"><a class="reference internal" href="corefarm-helper.html#windows-service">Windows service</a></li>
+<li class="toctree-l2"><a class="reference internal" href="corefarm-helper.html#disk-usage">Disk usage</a></li>
+<li class="toctree-l2"><a class="reference internal" href="corefarm-helper.html#several-initiators">Several initiators</a></li>
+</ul>
+</li>
+<li class="toctree-l1"><a class="reference internal" href="corefarm-coordinator.html">corefarm-coordinator</a><ul>
+<li class="toctree-l2"><a class="reference internal" href="corefarm-coordinator.html#options">Options</a></li>
+<li class="toctree-l2"><a class="reference internal" href="corefarm-coordinator.html#startup">Startup</a></li>
+<li class="toctree-l2"><a class="reference internal" href="corefarm-coordinator.html#connecting-helpers-and-initiators">Connecting helpers and initiators</a></li>
+<li class="toctree-l2"><a class="reference internal" href="corefarm-coordinator.html#web-ui">Web UI</a></li>
+<li class="toctree-l2"><a class="reference internal" href="corefarm-coordinator.html#machine-dialog">Machine dialog</a></li>
+<li class="toctree-l2"><a class="reference internal" href="corefarm-coordinator.html#farm-settings">Farm settings</a></li>
+<li class="toctree-l2"><a class="reference internal" href="corefarm-coordinator.html#pools">Pools</a></li>
+<li class="toctree-l2"><a class="reference internal" href="corefarm-coordinator.html#fair-share-and-priorities">Fair share and priorities</a></li>
+<li class="toctree-l2"><a class="reference internal" href="corefarm-coordinator.html#history-and-statistics">History and statistics</a></li>
+<li class="toctree-l2"><a class="reference internal" href="corefarm-coordinator.html#login-and-roles">Login and roles</a></li>
+<li class="toctree-l2"><a class="reference internal" href="corefarm-coordinator.html#audit-log">Audit log</a></li>
+<li class="toctree-l2"><a class="reference internal" href="corefarm-coordinator.html#autoscaling-hooks">Autoscaling hooks</a></li>
+<li class="toctree-l2"><a class="reference internal" href="corefarm-coordinator.html#several-coordinators-failover">Several coordinators (failover)</a></li>
+<li class="toctree-l2"><a class="reference internal" href="corefarm-coordinator.html#json-api">JSON API</a><ul>
+<li class="toctree-l3"><a class="reference internal" href="corefarm-coordinator.html#get-api-state"><code class="docutils literal notranslate"><span class="pre">GET</span> <span class="pre">/api/state</span></code></a></li>
+<li class="toctree-l3"><a class="reference internal" href="corefarm-coordinator.html#get-api-builds-id"><code class="docutils literal notranslate"><span class="pre">GET</span> <span class="pre">/api/builds/{id}</span></code></a></li>
+<li class="toctree-l3"><a class="reference internal" href="corefarm-coordinator.html#get-api-helpers-name-history"><code class="docutils literal notranslate"><span class="pre">GET</span> <span class="pre">/api/helpers/{name}/history</span></code></a></li>
+<li class="toctree-l3"><a class="reference internal" href="corefarm-coordinator.html#get-api-stats"><code class="docutils literal notranslate"><span class="pre">GET</span> <span class="pre">/api/stats</span></code></a></li>
+<li class="toctree-l3"><a class="reference internal" href="corefarm-coordinator.html#get-api-builds-json"><code class="docutils literal notranslate"><span class="pre">GET</span> <span class="pre">/api/builds.json</span></code></a></li>
+<li class="toctree-l3"><a class="reference internal" href="corefarm-coordinator.html#post-api-helpers-name"><code class="docutils literal notranslate"><span class="pre">POST</span> <span class="pre">/api/helpers/{name}</span></code></a></li>
+<li class="toctree-l3"><a class="reference internal" href="corefarm-coordinator.html#post-api-initiators-name"><code class="docutils literal notranslate"><span class="pre">POST</span> <span class="pre">/api/initiators/{name}</span></code></a></li>
+<li class="toctree-l3"><a class="reference internal" href="corefarm-coordinator.html#post-api-settings"><code class="docutils literal notranslate"><span class="pre">POST</span> <span class="pre">/api/settings</span></code></a></li>
+</ul>
+</li>
+<li class="toctree-l2"><a class="reference internal" href="corefarm-coordinator.html#state-file">State file</a></li>
+<li class="toctree-l2"><a class="reference internal" href="corefarm-coordinator.html#security">Security</a></li>
+</ul>
+</li>
+<li class="toctree-l1 current"><a class="current reference internal" href="#">Configuration file</a><ul>
+<li class="toctree-l2"><a class="reference internal" href="#where-it-is-read-from">Where it is read from</a></li>
+<li class="toctree-l2"><a class="reference internal" href="#additional-files">Additional files</a></li>
+<li class="toctree-l2"><a class="reference internal" href="#precedence">Precedence</a></li>
+<li class="toctree-l2"><a class="reference internal" href="#errors">Errors</a></li>
+<li class="toctree-l2"><a class="reference internal" href="#paths">Paths</a></li>
+<li class="toctree-l2"><a class="reference internal" href="#example">Example</a></li>
+<li class="toctree-l2"><a class="reference internal" href="#reference">Reference</a><ul>
+<li class="toctree-l3"><a class="reference internal" href="#daemon"><code class="docutils literal notranslate"><span class="pre">[daemon]</span></code></a></li>
+<li class="toctree-l3"><a class="reference internal" href="#helper"><code class="docutils literal notranslate"><span class="pre">[helper]</span></code></a></li>
+<li class="toctree-l3"><a class="reference internal" href="#cache"><code class="docutils literal notranslate"><span class="pre">[cache]</span></code></a></li>
+<li class="toctree-l3"><a class="reference internal" href="#coordinator"><code class="docutils literal notranslate"><span class="pre">[coordinator]</span></code></a></li>
+</ul>
+</li>
+<li class="toctree-l2"><a class="reference internal" href="#examples">Examples</a></li>
+</ul>
+</li>
+<li class="toctree-l1"><a class="reference internal" href="environment.html">Environment variables</a><ul>
+<li class="toctree-l2"><a class="reference internal" href="environment.html#set-internally">Set internally</a></li>
+<li class="toctree-l2"><a class="reference internal" href="environment.html#autoscale-commands">Autoscale commands</a></li>
+</ul>
+</li>
+<li class="toctree-l1"><a class="reference internal" href="services.html">Running as services</a><ul>
+<li class="toctree-l2"><a class="reference internal" href="services.html#helper-systemd-system-service">Helper (systemd system service)</a></li>
+<li class="toctree-l2"><a class="reference internal" href="services.html#coordinator-systemd-system-service">Coordinator (systemd system service)</a></li>
+<li class="toctree-l2"><a class="reference internal" href="services.html#shared-cache-server-systemd-system-service">Shared cache server (systemd system service)</a></li>
+<li class="toctree-l2"><a class="reference internal" href="services.html#daemon-systemd-user-service">Daemon (systemd user service)</a></li>
+<li class="toctree-l2"><a class="reference internal" href="services.html#macos-launchd">macOS (launchd)</a></li>
+<li class="toctree-l2"><a class="reference internal" href="services.html#windows">Windows</a></li>
+</ul>
+</li>
+</ul>
+<p class="caption" role="heading"><span class="caption-text">Examples</span></p>
+<ul>
+<li class="toctree-l1"><a class="reference internal" href="../examples/single-machine.html">Try it on one machine</a><ul>
+<li class="toctree-l2"><a class="reference internal" href="../examples/single-machine.html#try-compile-mode">Try compile mode</a></li>
+<li class="toctree-l2"><a class="reference internal" href="../examples/single-machine.html#see-a-fallback">See a fallback</a></li>
+<li class="toctree-l2"><a class="reference internal" href="../examples/single-machine.html#clean-up">Clean up</a></li>
+</ul>
+</li>
+<li class="toctree-l1"><a class="reference internal" href="../examples/build-systems.html">Build systems</a><ul>
+<li class="toctree-l2"><a class="reference internal" href="../examples/build-systems.html#make">make</a></li>
+<li class="toctree-l2"><a class="reference internal" href="../examples/build-systems.html#cmake-with-ninja">CMake with Ninja</a></li>
+<li class="toctree-l2"><a class="reference internal" href="../examples/build-systems.html#cmake-with-makefiles">CMake with Makefiles</a></li>
+<li class="toctree-l2"><a class="reference internal" href="../examples/build-systems.html#meson">Meson</a></li>
+<li class="toctree-l2"><a class="reference internal" href="../examples/build-systems.html#autotools">Autotools</a></li>
+<li class="toctree-l2"><a class="reference internal" href="../examples/build-systems.html#the-linux-kernel">The Linux kernel</a></li>
+<li class="toctree-l2"><a class="reference internal" href="../examples/build-systems.html#cargo-projects-with-c-dependencies">Cargo projects with C dependencies</a></li>
+<li class="toctree-l2"><a class="reference internal" href="../examples/build-systems.html#bazel-buck-and-other-hermetic-build-tools">Bazel, Buck and other hermetic build tools</a></li>
+<li class="toctree-l2"><a class="reference internal" href="../examples/build-systems.html#ccache">ccache</a></li>
+</ul>
+</li>
+<li class="toctree-l1"><a class="reference internal" href="../examples/llvm.html">How to build LLVM</a></li>
+<li class="toctree-l1"><a class="reference internal" href="../examples/team-farm.html">A team farm with TLS</a><ul>
+<li class="toctree-l2"><a class="reference internal" href="../examples/team-farm.html#set-up-the-coordinator">1. Set up the coordinator</a></li>
+<li class="toctree-l2"><a class="reference internal" href="../examples/team-farm.html#add-all-other-machines">2. Add all other machines</a></li>
+<li class="toctree-l2"><a class="reference internal" href="../examples/team-farm.html#settings-for-each-machine">3. Settings for each machine</a></li>
+<li class="toctree-l2"><a class="reference internal" href="../examples/team-farm.html#share-the-farm">4. Share the farm</a></li>
+<li class="toctree-l2"><a class="reference internal" href="../examples/team-farm.html#shared-sdks">5. Shared SDKs</a></li>
+<li class="toctree-l2"><a class="reference internal" href="../examples/team-farm.html#build">6. Build</a></li>
+<li class="toctree-l2"><a class="reference internal" href="../examples/team-farm.html#day-to-day">Day-to-day</a></li>
+<li class="toctree-l2"><a class="reference internal" href="../examples/team-farm.html#a-standby-coordinator">A standby coordinator</a></li>
+<li class="toctree-l2"><a class="reference internal" href="../examples/team-farm.html#without-a-coordinator">Without a coordinator</a></li>
+<li class="toctree-l2"><a class="reference internal" href="../examples/team-farm.html#checklist">Checklist</a></li>
+</ul>
+</li>
+<li class="toctree-l1"><a class="reference internal" href="../examples/mixed-os.html">Mixed operating systems</a><ul>
+<li class="toctree-l2"><a class="reference internal" href="../examples/mixed-os.html#how-the-target-is-chosen">How the target is chosen</a></li>
+<li class="toctree-l2"><a class="reference internal" href="../examples/mixed-os.html#example-linux-helper-for-macos-developers">Example: Linux helper for macOS developers</a></li>
+<li class="toctree-l2"><a class="reference internal" href="../examples/mixed-os.html#example-windows-developers">Example: Windows developers</a></li>
+<li class="toctree-l2"><a class="reference internal" href="../examples/mixed-os.html#example-windows-developers-with-a-cross-gcc-sdk">Example: Windows developers with a cross-GCC SDK</a></li>
+<li class="toctree-l2"><a class="reference internal" href="../examples/mixed-os.html#same-compiler-versions">Same compiler versions</a></li>
+</ul>
+</li>
+<li class="toctree-l1"><a class="reference internal" href="../examples/visual-studio.html">Visual Studio and MSVC</a><ul>
+<li class="toctree-l2"><a class="reference internal" href="../examples/visual-studio.html#what-a-helper-needs">What a helper needs</a></li>
+<li class="toctree-l2"><a class="reference internal" href="../examples/visual-studio.html#cmake-with-ninja">CMake with Ninja</a></li>
+<li class="toctree-l2"><a class="reference internal" href="../examples/visual-studio.html#msbuild-and-visual-studio">MSBuild and Visual Studio</a></li>
+<li class="toctree-l2"><a class="reference internal" href="../examples/visual-studio.html#what-changes-in-the-build">What changes in the build</a></li>
+<li class="toctree-l2"><a class="reference internal" href="../examples/visual-studio.html#what-stays-local">What stays local</a></li>
+<li class="toctree-l2"><a class="reference internal" href="../examples/visual-studio.html#result-cache">Result cache</a></li>
+<li class="toctree-l2"><a class="reference internal" href="../examples/visual-studio.html#limitations">Limitations</a></li>
+</ul>
+</li>
+<li class="toctree-l1"><a class="reference internal" href="../examples/code-generators.html">Distributing other tools</a><ul>
+<li class="toctree-l2"><a class="reference internal" href="../examples/code-generators.html#which-tools-qualify">Which tools qualify</a></li>
+<li class="toctree-l2"><a class="reference internal" href="../examples/code-generators.html#example-protobuf">Example: protobuf</a></li>
+<li class="toctree-l2"><a class="reference internal" href="../examples/code-generators.html#example-several-tools">Example: several tools</a></li>
+<li class="toctree-l2"><a class="reference internal" href="../examples/code-generators.html#without-corefarm-run">Without <code class="docutils literal notranslate"><span class="pre">corefarm</span> <span class="pre">run</span></code></a></li>
+<li class="toctree-l2"><a class="reference internal" href="../examples/code-generators.html#example-a-shell-script">Example: a shell script</a></li>
+<li class="toctree-l2"><a class="reference internal" href="../examples/code-generators.html#not-suitable">Not suitable</a></li>
+</ul>
+</li>
+<li class="toctree-l1"><a class="reference internal" href="../examples/ci.html">Continuous integration</a><ul>
+<li class="toctree-l2"><a class="reference internal" href="../examples/ci.html#credentials">Credentials</a></li>
+<li class="toctree-l2"><a class="reference internal" href="../examples/ci.html#cache-warm-up">Cache warm-up</a></li>
+<li class="toctree-l2"><a class="reference internal" href="../examples/ci.html#github-actions">GitHub Actions</a></li>
+<li class="toctree-l2"><a class="reference internal" href="../examples/ci.html#gitlab-ci">GitLab CI</a></li>
+<li class="toctree-l2"><a class="reference internal" href="../examples/ci.html#jenkins">Jenkins</a></li>
+<li class="toctree-l2"><a class="reference internal" href="../examples/ci.html#tips">Tips</a></li>
+</ul>
+</li>
+<li class="toctree-l1"><a class="reference internal" href="../examples/cloud-bursting.html">Cloud bursting</a><ul>
+<li class="toctree-l2"><a class="reference internal" href="../examples/cloud-bursting.html#how-it-works">How it works</a></li>
+<li class="toctree-l2"><a class="reference internal" href="../examples/cloud-bursting.html#coordinator">Coordinator</a></li>
+<li class="toctree-l2"><a class="reference internal" href="../examples/cloud-bursting.html#cloud-helpers">Cloud helpers</a></li>
+<li class="toctree-l2"><a class="reference internal" href="../examples/cloud-bursting.html#scale-up">Scale up</a></li>
+<li class="toctree-l2"><a class="reference internal" href="../examples/cloud-bursting.html#scale-down">Scale down</a></li>
+<li class="toctree-l2"><a class="reference internal" href="../examples/cloud-bursting.html#tips">Tips</a></li>
+</ul>
+</li>
+</ul>
+<p class="caption" role="heading"><span class="caption-text">Reference</span></p>
+<ul>
+<li class="toctree-l1"><a class="reference internal" href="../troubleshooting.html">Troubleshooting</a><ul>
+<li class="toctree-l2"><a class="reference internal" href="../troubleshooting.html#problems-that-doctor-finds">Problems that doctor finds</a></li>
+<li class="toctree-l2"><a class="reference internal" href="../troubleshooting.html#nothing-runs-remotely">Nothing runs remotely</a></li>
+<li class="toctree-l2"><a class="reference internal" href="../troubleshooting.html#fallback-messages">Fallback messages</a></li>
+<li class="toctree-l2"><a class="reference internal" href="../troubleshooting.html#helper-says-sandbox-no">Helper says <code class="docutils literal notranslate"><span class="pre">sandbox:</span> <span class="pre">no</span></code></a></li>
+<li class="toctree-l2"><a class="reference internal" href="../troubleshooting.html#network-namespace-problems">Network namespace problems</a></li>
+<li class="toctree-l2"><a class="reference internal" href="../troubleshooting.html#exec-jobs-are-slow">Exec jobs are slow</a></li>
+<li class="toctree-l2"><a class="reference internal" href="../troubleshooting.html#msvc-compiles">MSVC compiles</a></li>
+<li class="toctree-l2"><a class="reference internal" href="../troubleshooting.html#results-differ-from-local-builds">Results differ from local builds</a></li>
+<li class="toctree-l2"><a class="reference internal" href="../troubleshooting.html#reporting-bugs">Reporting bugs</a></li>
+</ul>
+</li>
+<li class="toctree-l1"><a class="reference internal" href="../development.html">Development</a><ul>
+<li class="toctree-l2"><a class="reference internal" href="../development.html#building">Building</a></li>
+<li class="toctree-l2"><a class="reference internal" href="../development.html#tests">Tests</a></li>
+<li class="toctree-l2"><a class="reference internal" href="../development.html#documentation">Documentation</a></li>
+<li class="toctree-l2"><a class="reference internal" href="../development.html#layout">Layout</a></li>
+<li class="toctree-l2"><a class="reference internal" href="../development.html#protocol">Protocol</a></li>
+<li class="toctree-l2"><a class="reference internal" href="../development.html#exec-mode-internals">Exec mode internals</a></li>
+<li class="toctree-l2"><a class="reference internal" href="../development.html#design-boundary-caching-and-interception">Design boundary: caching and interception</a></li>
+<li class="toctree-l2"><a class="reference internal" href="../development.html#releases">Releases</a></li>
+</ul>
+</li>
+<li class="toctree-l1"><a class="reference internal" href="../limitations.html">Known limitations</a></li>
+</ul>
+
+        </div>
+      </div>
+    </nav>
+
+    <section data-toggle="wy-nav-shift" class="wy-nav-content-wrap"><nav class="wy-nav-top" aria-label="Mobile navigation menu" >
+          <i data-toggle="wy-nav-top" class="fa fa-bars"></i>
+          <a href="../index.html">corefarm</a>
+      </nav>
+
+      <div class="wy-nav-content">
+        <div class="rst-content">
+          <div role="navigation" aria-label="Page navigation">
+  <ul class="wy-breadcrumbs">
+      <li><a href="../index.html" class="icon icon-home" aria-label="Home"></a></li>
+      <li class="breadcrumb-item active">Configuration file</li>
+      <li class="wy-breadcrumbs-aside">
+              <a href="https://github.com/thorsten-klein/corefarm/blob/develop/doc/configuration/config-file.rst" class="fa fa-github"> Edit on GitHub</a>
+      </li>
+  </ul>
+  <hr/>
+</div>
+          <div role="main" class="document" itemscope="itemscope" itemtype="http://schema.org/Article">
+           <div itemprop="articleBody">
+             
+  <section id="configuration-file">
+<h1>Configuration file<a class="headerlink" href="#configuration-file" title="Link to this heading"></a></h1>
+<p>You don’t need a configuration file. Every setting has a default, and every
+program can be configured completely on the command line. A file is handy
+for settings you’d otherwise repeat in service units or shell profiles, or to
+configure a machine once for all users.</p>
+<p>One file holds the settings of all programs, each in its own section:</p>
+<table class="docutils align-default">
+<colgroup>
+<col style="width: 20.0%" />
+<col style="width: 30.0%" />
+<col style="width: 50.0%" />
+</colgroup>
+<thead>
+<tr class="row-odd"><th class="head"><p>Section</p></th>
+<th class="head"><p>Read by</p></th>
+<th class="head"><p>Settings for</p></th>
+</tr>
+</thead>
+<tbody>
+<tr class="row-even"><td><p><code class="docutils literal notranslate"><span class="pre">[daemon]</span></code></p></td>
+<td><p><code class="docutils literal notranslate"><span class="pre">corefarmd</span></code></p></td>
+<td><p>the initiator daemon, see <a class="reference internal" href="corefarmd.html"><span class="doc">corefarmd</span></a></p></td>
+</tr>
+<tr class="row-odd"><td><p><code class="docutils literal notranslate"><span class="pre">[helper]</span></code></p></td>
+<td><p><code class="docutils literal notranslate"><span class="pre">corefarm-helper</span></code></p></td>
+<td><p>the helper, see <a class="reference internal" href="corefarm-helper.html"><span class="doc">corefarm-helper</span></a></p></td>
+</tr>
+<tr class="row-even"><td><p><code class="docutils literal notranslate"><span class="pre">[cache]</span></code></p></td>
+<td><p><code class="docutils literal notranslate"><span class="pre">corefarm</span></code></p></td>
+<td><p>the result cache and the shared cache client, see <a class="reference internal" href="../cache.html"><span class="doc">Result cache</span></a></p></td>
+</tr>
+<tr class="row-odd"><td><p><code class="docutils literal notranslate"><span class="pre">[coordinator]</span></code></p></td>
+<td><p><code class="docutils literal notranslate"><span class="pre">corefarm-coordinator</span></code></p></td>
+<td><p>the coordinator, see <a class="reference internal" href="corefarm-coordinator.html"><span class="doc">corefarm-coordinator</span></a></p></td>
+</tr>
+</tbody>
+</table>
+<p>Each program reads only its own section, so the same file can be shared by
+all programs on a machine. The exceptions are on the initiator: <code class="docutils literal notranslate"><span class="pre">corefarm</span></code>
+also reads <code class="docutils literal notranslate"><span class="pre">[daemon]</span> <span class="pre">socket</span></code>, <code class="docutils literal notranslate"><span class="pre">[daemon]</span> <span class="pre">remote_tools</span></code>, <code class="docutils literal notranslate"><span class="pre">[daemon]</span> <span class="pre">exclude</span></code>
+and, for the shared cache’s CA, <code class="docutils literal notranslate"><span class="pre">[daemon]</span> <span class="pre">tls</span></code>.</p>
+<section id="where-it-is-read-from">
+<h2>Where it is read from<a class="headerlink" href="#where-it-is-read-from" title="Link to this heading"></a></h2>
+<p>The first file that exists wins:</p>
+<ol class="arabic simple">
+<li><p>the file named by <span class="target" id="index-0"></span><a class="reference internal" href="environment.html#envvar-COREFARM_CONFIG"><code class="xref std std-envvar docutils literal notranslate"><span class="pre">COREFARM_CONFIG</span></code></a>. If it is set, no other file
+is considered,</p></li>
+<li><p>the user’s file: <code class="docutils literal notranslate"><span class="pre">$XDG_CONFIG_HOME/corefarm/config.toml</span></code>, else
+<code class="docutils literal notranslate"><span class="pre">~/.config/corefarm/config.toml</span></code> (Windows: <code class="docutils literal notranslate"><span class="pre">%APPDATA%\corefarm\config.toml</span></code>),</p></li>
+<li><p><code class="docutils literal notranslate"><span class="pre">/etc/corefarm/config.toml</span></code> (Unix only).</p></li>
+</ol>
+<p><code class="docutils literal notranslate"><span class="pre">corefarmd</span></code>, <code class="docutils literal notranslate"><span class="pre">corefarm-helper</span></code> and <code class="docutils literal notranslate"><span class="pre">corefarm-coordinator</span></code> also accept
+<code class="docutils literal notranslate"><span class="pre">--config</span> <span class="pre">FILE</span></code>. Then they read only that file.</p>
+</section>
+<section id="additional-files">
+<span id="additional-config-files"></span><h2>Additional files<a class="headerlink" href="#additional-files" title="Link to this heading"></a></h2>
+<p><span class="target" id="index-1"></span><a class="reference internal" href="environment.html#envvar-COREFARM_CONFIGS"><code class="xref std std-envvar docutils literal notranslate"><span class="pre">COREFARM_CONFIGS</span></code></a> names more files, separated by <code class="docutils literal notranslate"><span class="pre">:</span></code> (Windows:
+<code class="docutils literal notranslate"><span class="pre">;</span></code>). They are merged with the file found above. For example, a project can
+keep its own settings in its repository:</p>
+<div class="highlight-toml notranslate"><div class="highlight"><pre><span></span><span class="c1"># my-project/corefarm.toml</span>
+<span class="k">[daemon]</span>
+<span class="n">exports</span><span class="w"> </span><span class="o">=</span><span class="w"> </span><span class="p">[</span><span class="s2">"$HOME/sdk-1.0"</span><span class="p">,</span><span class="w"> </span><span class="s2">"$COREFARM_CONFIG_DIR/../shared"</span><span class="p">]</span>
+<span class="n">remote_tools</span><span class="w"> </span><span class="o">=</span><span class="w"> </span><span class="p">[</span><span class="s2">"protoc"</span><span class="p">]</span>
+<span class="n">exclude</span><span class="w"> </span><span class="o">=</span><span class="w"> </span><span class="p">[</span><span class="s2">"$COREFARM_CONFIG_DIR/scripts/*"</span><span class="p">]</span>
+</pre></div>
+</div>
+<div class="highlight-console notranslate"><div class="highlight"><pre><span></span><span class="gp">$ </span><span class="nb">export</span><span class="w"> </span><span class="nv">COREFARM_CONFIGS</span><span class="o">=</span><span class="nv">$PWD</span>/corefarm.toml
+<span class="gp">$ </span>/opt/corefarm/corefarm<span class="w"> </span>run<span class="w"> </span>--<span class="w"> </span>make<span class="w"> </span>-j64
+</pre></div>
+</div>
+<ul class="simple">
+<li><p><strong>Lists add up</strong>, for example <code class="docutils literal notranslate"><span class="pre">exports</span></code>, <code class="docutils literal notranslate"><span class="pre">remote_tools</span></code>, <code class="docutils literal notranslate"><span class="pre">exclude</span></code>,
+<code class="docutils literal notranslate"><span class="pre">helpers</span></code> and <code class="docutils literal notranslate"><span class="pre">project_markers</span></code>.</p></li>
+<li><p><strong>For all other settings, the first file wins</strong>: your own file, then the
+additional files in their order. So a project can give defaults, and you can
+override them. This is also true for <code class="docutils literal notranslate"><span class="pre">coordinator</span></code>: a project can’t add its
+coordinator to yours.</p></li>
+<li><p>Each file must exist and be valid, see <a class="reference internal" href="#errors">Errors</a>.</p></li>
+<li><p>A running <code class="docutils literal notranslate"><span class="pre">corefarmd</span></code> keeps the settings it started with. Restart it after a
+change. For projects with different settings, give each its own
+<span class="target" id="index-2"></span><a class="reference internal" href="environment.html#envvar-COREFARM_SOCKET"><code class="xref std std-envvar docutils literal notranslate"><span class="pre">COREFARM_SOCKET</span></code></a>.</p></li>
+</ul>
+<p><code class="docutils literal notranslate"><span class="pre">corefarm</span> <span class="pre">doctor</span></code> shows the files in use.</p>
+</section>
+<section id="precedence">
+<h2>Precedence<a class="headerlink" href="#precedence" title="Link to this heading"></a></h2>
+<p>Command line options override the file, and the file overrides the built-in
+defaults. For list settings, the command line <em>replaces</em> the list from the
+file instead of adding to it:</p>
+<ul class="simple">
+<li><p><code class="docutils literal notranslate"><span class="pre">corefarmd</span> <span class="pre">--helper</span> <span class="pre">...</span></code> replaces <code class="docutils literal notranslate"><span class="pre">[daemon]</span> <span class="pre">helpers</span></code>,</p></li>
+<li><p><code class="docutils literal notranslate"><span class="pre">corefarmd</span> <span class="pre">--export</span> <span class="pre">...</span></code> replaces <code class="docutils literal notranslate"><span class="pre">[daemon]</span> <span class="pre">exports</span></code>,</p></li>
+<li><p><code class="docutils literal notranslate"><span class="pre">corefarm-helper</span> <span class="pre">--schedule</span> <span class="pre">...</span></code> replaces <code class="docutils literal notranslate"><span class="pre">[helper]</span> <span class="pre">schedule</span></code>.</p></li>
+</ul>
+<p><code class="docutils literal notranslate"><span class="pre">corefarm</span> <span class="pre">run</span> <span class="pre">--exec</span></code> and <span class="target" id="index-3"></span><a class="reference internal" href="environment.html#envvar-COREFARM_EXEC"><code class="xref std std-envvar docutils literal notranslate"><span class="pre">COREFARM_EXEC</span></code></a> <em>add</em> to
+<code class="docutils literal notranslate"><span class="pre">[daemon]</span> <span class="pre">remote_tools</span></code>.</p>
+<p>For the result cache, the <code class="docutils literal notranslate"><span class="pre">COREFARM_CACHE*</span></code> environment variables override
+the <code class="docutils literal notranslate"><span class="pre">[cache]</span></code> section.</p>
+</section>
+<section id="errors">
+<h2>Errors<a class="headerlink" href="#errors" title="Link to this heading"></a></h2>
+<p>The file uses <a class="reference external" href="https://toml.io">TOML</a>. Unknown sections and keys are
+errors, so a typo such as <code class="docutils literal notranslate"><span class="pre">local_slot</span></code> is reported instead of being
+silently ignored.</p>
+<ul class="simple">
+<li><p><code class="docutils literal notranslate"><span class="pre">corefarmd</span></code>, <code class="docutils literal notranslate"><span class="pre">corefarm-helper</span></code> and <code class="docutils literal notranslate"><span class="pre">corefarm-coordinator</span></code> refuse to
+start if the file can’t be read or is invalid, or if
+<span class="target" id="index-4"></span><a class="reference internal" href="environment.html#envvar-COREFARM_CONFIG"><code class="xref std std-envvar docutils literal notranslate"><span class="pre">COREFARM_CONFIG</span></code></a> or <span class="target" id="index-5"></span><a class="reference internal" href="environment.html#envvar-COREFARM_CONFIGS"><code class="xref std std-envvar docutils literal notranslate"><span class="pre">COREFARM_CONFIGS</span></code></a> names a file that
+doesn’t exist.</p></li>
+<li><p><code class="docutils literal notranslate"><span class="pre">corefarm</span></code> (the wrapper) uses its defaults if one of the files is broken, so
+a bad file never breaks a build.</p></li>
+</ul>
+</section>
+<section id="paths">
+<span id="config-paths"></span><h2>Paths<a class="headerlink" href="#paths" title="Link to this heading"></a></h2>
+<p>In every path setting (<code class="docutils literal notranslate"><span class="pre">exports</span></code>, <code class="docutils literal notranslate"><span class="pre">remote_tools</span></code>, <code class="docutils literal notranslate"><span class="pre">exclude</span></code>, <code class="docutils literal notranslate"><span class="pre">tls</span></code>, <code class="docutils literal notranslate"><span class="pre">socket</span></code>, <code class="docutils literal notranslate"><span class="pre">workdir</span></code>,
+<code class="docutils literal notranslate"><span class="pre">dir</span></code>, <code class="docutils literal notranslate"><span class="pre">remote_ca</span></code>, <code class="docutils literal notranslate"><span class="pre">state</span></code>, <code class="docutils literal notranslate"><span class="pre">users</span></code>, <code class="docutils literal notranslate"><span class="pre">clang_cl</span></code>, <code class="docutils literal notranslate"><span class="pre">cl</span></code>), a
+leading <code class="docutils literal notranslate"><span class="pre">~</span></code> stands for the home directory and <code class="docutils literal notranslate"><span class="pre">$VAR</span></code> or <code class="docutils literal notranslate"><span class="pre">${VAR}</span></code> for an
+environment variable of the program reading the file, so one file can be
+shared by a team (<code class="docutils literal notranslate"><span class="pre">exports</span> <span class="pre">=</span> <span class="pre">[&quot;~/sdk-1.0&quot;]</span></code>). Unset variables are left as
+written. Relative paths are relative to the program’s working directory.</p>
+<p>If an entry of <code class="docutils literal notranslate"><span class="pre">exports</span></code> is a link, jobs can read the link and what it points to
+(<code class="docutils literal notranslate"><span class="pre">exports</span> <span class="pre">=</span> <span class="pre">[&quot;/etc/resolv.conf&quot;]</span></code>).</p>
+<p><code class="docutils literal notranslate"><span class="pre">$COREFARM_CONFIG_DIR</span></code> stands for the directory of the file it is written in. So a
+file in a repository can name other files there, wherever the repository is. It works
+in every setting. With several files, each one has its own directory.</p>
+</section>
+<section id="example">
+<h2>Example<a class="headerlink" href="#example" title="Link to this heading"></a></h2>
+<p>Every setting, with the default where there is one. All of them are
+optional; a real file usually needs a handful.</p>
+<div class="highlight-toml notranslate"><div class="highlight"><pre><span></span><span class="k">[daemon]</span>
+<span class="c1"># socket = "/run/user/1000/corefarm.sock"   # see corefarmd --socket</span>
+<span class="n">local_slots</span><span class="w"> </span><span class="o">=</span><span class="w"> </span><span class="mi">8</span><span class="w">                             </span><span class="c1"># default: number of CPUs</span>
+<span class="n">helpers</span><span class="w"> </span><span class="o">=</span><span class="w"> </span><span class="p">[</span><span class="s2">"buildbox1:7700=16"</span><span class="p">,</span><span class="w"> </span><span class="s2">"buildbox2:7700"</span><span class="p">]</span><span class="w">   </span><span class="c1"># host:port[=slots], default slots 4</span>
+<span class="n">coordinator</span><span class="w"> </span><span class="o">=</span><span class="w"> </span><span class="p">[</span><span class="s2">"coord.example.com:7690"</span><span class="p">,</span><span class="w"> </span><span class="s2">"coord2.example.com:7690"</span><span class="p">]</span><span class="w">   </span><span class="c1"># or one string</span>
+<span class="n">pool</span><span class="w"> </span><span class="o">=</span><span class="w"> </span><span class="s2">"default"</span>
+<span class="n">priority</span><span class="w"> </span><span class="o">=</span><span class="w"> </span><span class="mi">1</span>
+<span class="n">exports</span><span class="w"> </span><span class="o">=</span><span class="w"> </span><span class="p">[</span><span class="s2">"~/sdk"</span><span class="p">]</span><span class="w">                         </span><span class="c1"># ~ and $VAR are expanded</span>
+<span class="n">tls</span><span class="w"> </span><span class="o">=</span><span class="w"> </span><span class="s2">"~/.config/corefarm/tls"</span>
+<span class="n">auto_export_toolchain</span><span class="w"> </span><span class="o">=</span><span class="w"> </span><span class="kc">true</span><span class="w">                </span><span class="c1"># export the compiler's installation</span>
+<span class="n">project_markers</span><span class="w"> </span><span class="o">=</span><span class="w"> </span><span class="p">[]</span><span class="w">                        </span><span class="c1"># extra project root markers</span>
+<span class="n">detect_workspace</span><span class="w"> </span><span class="o">=</span><span class="w"> </span><span class="kc">true</span><span class="w">                     </span><span class="c1"># several repos side by side = one project</span>
+<span class="n">timeout</span><span class="w"> </span><span class="o">=</span><span class="w"> </span><span class="mi">300</span><span class="w">                               </span><span class="c1"># cap for one remote attempt, seconds</span>
+<span class="n">allow_network</span><span class="w"> </span><span class="o">=</span><span class="w"> </span><span class="kc">false</span><span class="w">                       </span><span class="c1"># ask helpers for network access</span>
+<span class="n">remote_tools</span><span class="w"> </span><span class="o">=</span><span class="w"> </span><span class="p">[</span><span class="s2">"protoc"</span><span class="p">,</span><span class="w"> </span><span class="s2">"/usr/bin/glslc"</span><span class="p">]</span><span class="w"> </span><span class="c1"># names or paths; default: none</span>
+<span class="n">exclude</span><span class="w"> </span><span class="o">=</span><span class="w"> </span><span class="p">[</span><span class="s2">"*/scripts/bin/*"</span><span class="p">]</span><span class="w">               </span><span class="c1"># never touch these; default: none</span>
+<span class="n">stall_timeout</span><span class="w"> </span><span class="o">=</span><span class="w"> </span><span class="mi">10</span><span class="w">                          </span><span class="c1"># no heartbeat for this long: helper stopped</span>
+<span class="n">speculate</span><span class="w"> </span><span class="o">=</span><span class="w"> </span><span class="kc">true</span><span class="w">                            </span><span class="c1"># also run late remote jobs locally</span>
+<span class="n">straggler_secs</span><span class="w"> </span><span class="o">=</span><span class="w"> </span><span class="mi">30</span><span class="w">                         </span><span class="c1"># late after max(this, 4 x median)</span>
+<span class="n">retry_failed_locally</span><span class="w"> </span><span class="o">=</span><span class="w"> </span><span class="kc">true</span><span class="w">                 </span><span class="c1"># rerun remote failures locally</span>
+<span class="n">toolchain_match</span><span class="w"> </span><span class="o">=</span><span class="w"> </span><span class="s2">"version"</span><span class="w">                 </span><span class="c1"># or "exact"</span>
+<span class="n">autostart</span><span class="w"> </span><span class="o">=</span><span class="w"> </span><span class="kc">true</span><span class="w">                            </span><span class="c1"># start corefarmd on demand</span>
+
+<span class="k">[helper]</span>
+<span class="n">listen</span><span class="w"> </span><span class="o">=</span><span class="w"> </span><span class="s2">"0.0.0.0:7700"</span><span class="w">                     </span><span class="c1"># default: 127.0.0.1:7700</span>
+<span class="n">slots</span><span class="w"> </span><span class="o">=</span><span class="w"> </span><span class="mi">15</span><span class="w">                                  </span><span class="c1"># default: number of CPUs minus 1</span>
+<span class="n">workdir</span><span class="w"> </span><span class="o">=</span><span class="w"> </span><span class="s2">"/var/lib/corefarm"</span><span class="w">               </span><span class="c1"># default: $TMPDIR/corefarm-helper</span>
+<span class="n">cache_size_mb</span><span class="w"> </span><span class="o">=</span><span class="w"> </span><span class="mi">10240</span>
+<span class="n">tls</span><span class="w"> </span><span class="o">=</span><span class="w"> </span><span class="s2">"/etc/corefarm/tls"</span>
+<span class="n">timeout</span><span class="w"> </span><span class="o">=</span><span class="w"> </span><span class="mi">600</span>
+<span class="n">no_sandbox</span><span class="w"> </span><span class="o">=</span><span class="w"> </span><span class="kc">false</span>
+<span class="n">coordinator</span><span class="w"> </span><span class="o">=</span><span class="w"> </span><span class="s2">"coord.example.com:7690"</span>
+<span class="n">pool</span><span class="w"> </span><span class="o">=</span><span class="w"> </span><span class="s2">"default"</span>
+<span class="n">name</span><span class="w"> </span><span class="o">=</span><span class="w"> </span><span class="s2">"build1"</span><span class="w">                             </span><span class="c1"># default: host name</span>
+<span class="n">advertise</span><span class="w"> </span><span class="o">=</span><span class="w"> </span><span class="s2">"build1.example.com:7700"</span>
+<span class="n">schedule</span><span class="w"> </span><span class="o">=</span><span class="w"> </span><span class="p">[</span><span class="s2">"18:00-08:00"</span><span class="p">]</span><span class="w">                  </span><span class="c1"># default: always</span>
+<span class="n">max_load</span><span class="w"> </span><span class="o">=</span><span class="w"> </span><span class="mf">0.8</span><span class="w">                              </span><span class="c1"># default: no limit</span>
+<span class="n">allow_network</span><span class="w"> </span><span class="o">=</span><span class="w"> </span><span class="kc">false</span><span class="w">                       </span><span class="c1"># grant network access on request</span>
+<span class="n">clang_cl</span><span class="w"> </span><span class="o">=</span><span class="w"> </span><span class="s2">"/usr/bin/clang-cl-18"</span><span class="w">           </span><span class="c1"># default: search PATH; "none" to disable</span>
+<span class="n">cl</span><span class="w"> </span><span class="o">=</span><span class="w"> </span><span class="s2">"none"</span><span class="w">                                 </span><span class="c1"># default: cl.exe from PATH (Windows)</span>
+<span class="n">toolchains</span><span class="w"> </span><span class="o">=</span><span class="w"> </span><span class="p">[</span><span class="s2">"/opt/sdk-1.0/bin/arm-none-eabi-gcc"</span><span class="p">,</span><span class="w"> </span><span class="s2">"~/sdk-1.1/bin/arm-none-eabi-gcc"</span><span class="p">]</span>
+<span class="n">toolchain_dirs</span><span class="w"> </span><span class="o">=</span><span class="w"> </span><span class="p">[</span><span class="s2">"/opt"</span><span class="p">,</span><span class="w"> </span><span class="s2">"~/sdks"</span><span class="p">]</span><span class="w">         </span><span class="c1"># default: none (PATH is always searched)</span>
+
+<span class="k">[cache]</span>
+<span class="n">enabled</span><span class="w"> </span><span class="o">=</span><span class="w"> </span><span class="kc">true</span><span class="w">                              </span><span class="c1"># default: false</span>
+<span class="n">dir</span><span class="w"> </span><span class="o">=</span><span class="w"> </span><span class="s2">"/home/me/.cache/corefarm/results"</span>
+<span class="n">size_mb</span><span class="w"> </span><span class="o">=</span><span class="w"> </span><span class="mi">5120</span>
+<span class="n">remote</span><span class="w"> </span><span class="o">=</span><span class="w"> </span><span class="s2">"https://cache.example.com:7710"</span><span class="w">   </span><span class="c1"># default: none</span>
+<span class="n">remote_token</span><span class="w"> </span><span class="o">=</span><span class="w"> </span><span class="s2">"..."</span>
+<span class="n">remote_read_only</span><span class="w"> </span><span class="o">=</span><span class="w"> </span><span class="kc">true</span><span class="w">                     </span><span class="c1"># default: false</span>
+<span class="n">remote_ca</span><span class="w"> </span><span class="o">=</span><span class="w"> </span><span class="s2">"/home/me/.config/corefarm/tls/ca.pem"</span><span class="w">   </span><span class="c1"># default: ca.pem in [daemon] tls</span>
+
+<span class="k">[coordinator]</span>
+<span class="n">listen</span><span class="w"> </span><span class="o">=</span><span class="w"> </span><span class="s2">"0.0.0.0:7690"</span>
+<span class="n">ui</span><span class="w"> </span><span class="o">=</span><span class="w"> </span><span class="s2">"127.0.0.1:7680"</span>
+<span class="n">tls</span><span class="w"> </span><span class="o">=</span><span class="w"> </span><span class="s2">"/etc/corefarm/tls"</span>
+<span class="n">state</span><span class="w"> </span><span class="o">=</span><span class="w"> </span><span class="s2">"/var/lib/corefarm/coordinator.json"</span>
+<span class="n">users</span><span class="w"> </span><span class="o">=</span><span class="w"> </span><span class="s2">"/etc/corefarm/users.toml"</span><span class="w">          </span><span class="c1"># default: no login</span>
+<span class="n">history_jobs</span><span class="w"> </span><span class="o">=</span><span class="w"> </span><span class="mi">50000</span>
+<span class="n">scale_up</span><span class="w"> </span><span class="o">=</span><span class="w"> </span><span class="s2">"/usr/local/bin/add-helpers"</span><span class="w">     </span><span class="c1"># default: none</span>
+<span class="n">scale_down</span><span class="w"> </span><span class="o">=</span><span class="w"> </span><span class="s2">"/usr/local/bin/remove-helper"</span>
+<span class="n">scale_up_after_secs</span><span class="w"> </span><span class="o">=</span><span class="w"> </span><span class="mi">60</span>
+<span class="n">scale_down_idle_mins</span><span class="w"> </span><span class="o">=</span><span class="w"> </span><span class="mi">15</span>
+<span class="n">scale_interval_secs</span><span class="w"> </span><span class="o">=</span><span class="w"> </span><span class="mi">120</span>
+</pre></div>
+</div>
+</section>
+<section id="reference">
+<h2>Reference<a class="headerlink" href="#reference" title="Link to this heading"></a></h2>
+<section id="daemon">
+<h3><code class="docutils literal notranslate"><span class="pre">[daemon]</span></code><a class="headerlink" href="#daemon" title="Link to this heading"></a></h3>
+<table class="docutils align-default">
+<colgroup>
+<col style="width: 18.0%" />
+<col style="width: 22.0%" />
+<col style="width: 60.0%" />
+</colgroup>
+<thead>
+<tr class="row-odd"><th class="head"><p>Key</p></th>
+<th class="head"><p>Type</p></th>
+<th class="head"><p>Same as</p></th>
+</tr>
+</thead>
+<tbody>
+<tr class="row-even"><td><p><code class="docutils literal notranslate"><span class="pre">socket</span></code></p></td>
+<td><p>string</p></td>
+<td><p><a class="reference internal" href="corefarmd.html#cmdoption-corefarmd-socket"><code class="xref std std-option docutils literal notranslate"><span class="pre">corefarmd</span> <span class="pre">--socket</span></code></a>. <code class="docutils literal notranslate"><span class="pre">corefarm</span></code> reads it too, so the
+wrapper finds the daemon. <span class="target" id="index-6"></span><a class="reference internal" href="environment.html#envvar-COREFARM_SOCKET"><code class="xref std std-envvar docutils literal notranslate"><span class="pre">COREFARM_SOCKET</span></code></a> takes precedence
+for both.</p></td>
+</tr>
+<tr class="row-odd"><td><p><code class="docutils literal notranslate"><span class="pre">local_slots</span></code></p></td>
+<td><p>integer</p></td>
+<td><p><a class="reference internal" href="corefarmd.html#cmdoption-corefarmd-local-slots"><code class="xref std std-option docutils literal notranslate"><span class="pre">corefarmd</span> <span class="pre">--local-slots</span></code></a></p></td>
+</tr>
+<tr class="row-even"><td><p><code class="docutils literal notranslate"><span class="pre">helpers</span></code></p></td>
+<td><p>list of strings</p></td>
+<td><p><a class="reference internal" href="corefarmd.html#cmdoption-corefarmd-helper"><code class="xref std std-option docutils literal notranslate"><span class="pre">corefarmd</span> <span class="pre">--helper</span></code></a>, one <code class="docutils literal notranslate"><span class="pre">host:port[=slots]</span></code> per entry</p></td>
+</tr>
+<tr class="row-odd"><td><p><code class="docutils literal notranslate"><span class="pre">coordinator</span></code></p></td>
+<td><p>string or list of strings</p></td>
+<td><p><a class="reference internal" href="corefarmd.html#cmdoption-corefarmd-coordinator"><code class="xref std std-option docutils literal notranslate"><span class="pre">corefarmd</span> <span class="pre">--coordinator</span></code></a>; a list is tried in order</p></td>
+</tr>
+<tr class="row-even"><td><p><code class="docutils literal notranslate"><span class="pre">pool</span></code></p></td>
+<td><p>string</p></td>
+<td><p><a class="reference internal" href="corefarmd.html#cmdoption-corefarmd-pool"><code class="xref std std-option docutils literal notranslate"><span class="pre">corefarmd</span> <span class="pre">--pool</span></code></a></p></td>
+</tr>
+<tr class="row-odd"><td><p><code class="docutils literal notranslate"><span class="pre">priority</span></code></p></td>
+<td><p>integer</p></td>
+<td><p><a class="reference internal" href="corefarmd.html#cmdoption-corefarmd-priority"><code class="xref std std-option docutils literal notranslate"><span class="pre">corefarmd</span> <span class="pre">--priority</span></code></a></p></td>
+</tr>
+<tr class="row-even"><td><p><code class="docutils literal notranslate"><span class="pre">exports</span></code></p></td>
+<td><p>list of paths</p></td>
+<td><p><a class="reference internal" href="corefarmd.html#cmdoption-corefarmd-export"><code class="xref std std-option docutils literal notranslate"><span class="pre">corefarmd</span> <span class="pre">--export</span></code></a>. Each directory must exist.</p></td>
+</tr>
+<tr class="row-odd"><td><p><code class="docutils literal notranslate"><span class="pre">auto_export_toolchain</span></code></p></td>
+<td><p>boolean</p></td>
+<td><p>Export the installation of the compiler an exec job runs, and its
+sysroot (default: <code class="docutils literal notranslate"><span class="pre">true</span></code>). See <a class="reference internal" href="../security.html#export-policy"><span class="std std-ref">What a sandboxed job can read</span></a>.</p></td>
+</tr>
+<tr class="row-even"><td><p><code class="docutils literal notranslate"><span class="pre">project_markers</span></code></p></td>
+<td><p>list of strings</p></td>
+<td><p>File or directory names that mark a project root, checked after
+<code class="docutils literal notranslate"><span class="pre">.corefarm-root</span></code> (default: none). See <a class="reference internal" href="../concepts.html#project-root"><span class="std std-ref">The project</span></a>.</p></td>
+</tr>
+<tr class="row-odd"><td><p><code class="docutils literal notranslate"><span class="pre">detect_workspace</span></code></p></td>
+<td><p>boolean</p></td>
+<td><p>Treat a directory holding several git repositories as one project
+(default: <code class="docutils literal notranslate"><span class="pre">true</span></code>). See <a class="reference internal" href="../concepts.html#project-root"><span class="std std-ref">The project</span></a>.</p></td>
+</tr>
+<tr class="row-even"><td><p><code class="docutils literal notranslate"><span class="pre">tls</span></code></p></td>
+<td><p>path</p></td>
+<td><p><a class="reference internal" href="corefarmd.html#cmdoption-corefarmd-tls"><code class="xref std std-option docutils literal notranslate"><span class="pre">corefarmd</span> <span class="pre">--tls</span></code></a></p></td>
+</tr>
+<tr class="row-odd"><td><p><code class="docutils literal notranslate"><span class="pre">timeout</span></code></p></td>
+<td><p>integer (seconds)</p></td>
+<td><p><a class="reference internal" href="corefarmd.html#cmdoption-corefarmd-timeout"><code class="xref std std-option docutils literal notranslate"><span class="pre">corefarmd</span> <span class="pre">--timeout</span></code></a></p></td>
+</tr>
+<tr class="row-even"><td><p><code class="docutils literal notranslate"><span class="pre">allow_network</span></code></p></td>
+<td><p>boolean</p></td>
+<td><p><a class="reference internal" href="corefarmd.html#cmdoption-corefarmd-allow-network"><code class="xref std std-option docutils literal notranslate"><span class="pre">corefarmd</span> <span class="pre">--allow-network</span></code></a></p></td>
+</tr>
+<tr class="row-odd"><td><p><code class="docutils literal notranslate"><span class="pre">auto_update</span></code></p></td>
+<td><p>boolean</p></td>
+<td><p>Install newer builds the coordinator offers and restart when idle.
+Default: only when an admin <a class="reference internal" href="../updates.html#upgrade-button"><span class="std std-ref">asks for it</span></a>.
+<code class="docutils literal notranslate"><span class="pre">false</span></code>: never. See <a class="reference internal" href="../updates.html"><span class="doc">Automatic updates</span></a>.</p></td>
+</tr>
+<tr class="row-even"><td><p><code class="docutils literal notranslate"><span class="pre">update_version</span></code></p></td>
+<td><p>string</p></td>
+<td><p>Only run this version, if the coordinator has it (pin or roll back).
+See <a class="reference internal" href="../updates.html#pinning-updates"><span class="std std-ref">Pinning and rolling back</span></a>.</p></td>
+</tr>
+<tr class="row-odd"><td><p><code class="docutils literal notranslate"><span class="pre">remote_tools</span></code></p></td>
+<td><p>list of strings</p></td>
+<td><p>Read by <code class="docutils literal notranslate"><span class="pre">corefarm</span></code>, not <code class="docutils literal notranslate"><span class="pre">corefarmd</span></code>. Programs besides compilers,
+by file name, that <code class="docutils literal notranslate"><span class="pre">corefarm</span> <span class="pre">run</span></code> intercepts and that may run on
+helpers in exec mode; all other programs run locally. Same as
+<a class="reference internal" href="corefarm.html#cmdoption-corefarm-run-exec"><code class="xref std std-option docutils literal notranslate"><span class="pre">corefarm</span> <span class="pre">run</span> <span class="pre">--exec</span></code></a>, which adds to this list. See
+<a class="reference internal" href="corefarm.html#remote-tools"><span class="std std-ref">Remote tools (allow list)</span></a>.</p></td>
+</tr>
+<tr class="row-even"><td><p><code class="docutils literal notranslate"><span class="pre">remote_tests</span></code></p></td>
+<td><p>list of commands</p></td>
+<td><p>Read by <code class="docutils literal notranslate"><span class="pre">corefarm</span></code>. Test commands that may run on helpers, such as
+<code class="docutils literal notranslate"><span class="pre">[[&quot;python3&quot;,</span> <span class="pre">&quot;-m&quot;,</span> <span class="pre">&quot;pytest&quot;]]</span></code>. A failed test is not run again on your
+machine. See <a class="reference internal" href="corefarm.html#remote-tests"><span class="std std-ref">Tests</span></a>.</p></td>
+</tr>
+<tr class="row-odd"><td><p><code class="docutils literal notranslate"><span class="pre">toolchain_match</span></code></p></td>
+<td><p>string</p></td>
+<td><p><a class="reference internal" href="corefarmd.html#cmdoption-corefarmd-toolchain-match"><code class="xref std std-option docutils literal notranslate"><span class="pre">corefarmd</span> <span class="pre">--toolchain-match</span></code></a>: <code class="docutils literal notranslate"><span class="pre">&quot;version&quot;</span></code> (default) or
+<code class="docutils literal notranslate"><span class="pre">&quot;exact&quot;</span></code></p></td>
+</tr>
+<tr class="row-even"><td><p><code class="docutils literal notranslate"><span class="pre">autostart</span></code></p></td>
+<td><p>boolean</p></td>
+<td><p>Read by <code class="docutils literal notranslate"><span class="pre">corefarm</span></code>. Start <code class="docutils literal notranslate"><span class="pre">corefarmd</span></code> in the background when a
+build needs it and it isn’t running (default: <code class="docutils literal notranslate"><span class="pre">true</span></code>). See
+<a class="reference internal" href="doctor.html"><span class="doc">init, doctor and auto-start</span></a>; <span class="target" id="index-7"></span><a class="reference internal" href="environment.html#envvar-COREFARM_AUTOSTART"><code class="xref std std-envvar docutils literal notranslate"><span class="pre">COREFARM_AUTOSTART</span></code></a> overrides it.</p></td>
+</tr>
+</tbody>
+</table>
+</section>
+<section id="helper">
+<h3><code class="docutils literal notranslate"><span class="pre">[helper]</span></code><a class="headerlink" href="#helper" title="Link to this heading"></a></h3>
+<table class="docutils align-default">
+<colgroup>
+<col style="width: 18.0%" />
+<col style="width: 22.0%" />
+<col style="width: 60.0%" />
+</colgroup>
+<thead>
+<tr class="row-odd"><th class="head"><p>Key</p></th>
+<th class="head"><p>Type</p></th>
+<th class="head"><p>Same as</p></th>
+</tr>
+</thead>
+<tbody>
+<tr class="row-even"><td><p><code class="docutils literal notranslate"><span class="pre">listen</span></code></p></td>
+<td><p>string</p></td>
+<td><p><a class="reference internal" href="corefarm-helper.html#cmdoption-corefarm-helper-listen"><code class="xref std std-option docutils literal notranslate"><span class="pre">corefarm-helper</span> <span class="pre">--listen</span></code></a></p></td>
+</tr>
+<tr class="row-odd"><td><p><code class="docutils literal notranslate"><span class="pre">slots</span></code></p></td>
+<td><p>integer</p></td>
+<td><p><a class="reference internal" href="corefarm-helper.html#cmdoption-corefarm-helper-slots"><code class="xref std std-option docutils literal notranslate"><span class="pre">corefarm-helper</span> <span class="pre">--slots</span></code></a></p></td>
+</tr>
+<tr class="row-even"><td><p><code class="docutils literal notranslate"><span class="pre">workdir</span></code></p></td>
+<td><p>path</p></td>
+<td><p><a class="reference internal" href="corefarm-helper.html#cmdoption-corefarm-helper-workdir"><code class="xref std std-option docutils literal notranslate"><span class="pre">corefarm-helper</span> <span class="pre">--workdir</span></code></a></p></td>
+</tr>
+<tr class="row-odd"><td><p><code class="docutils literal notranslate"><span class="pre">cache_size_mb</span></code></p></td>
+<td><p>integer (MB)</p></td>
+<td><p><a class="reference internal" href="corefarm-helper.html#cmdoption-corefarm-helper-cache-size"><code class="xref std std-option docutils literal notranslate"><span class="pre">corefarm-helper</span> <span class="pre">--cache-size</span></code></a></p></td>
+</tr>
+<tr class="row-even"><td><p><code class="docutils literal notranslate"><span class="pre">tls</span></code></p></td>
+<td><p>path</p></td>
+<td><p><a class="reference internal" href="corefarm-helper.html#cmdoption-corefarm-helper-tls"><code class="xref std std-option docutils literal notranslate"><span class="pre">corefarm-helper</span> <span class="pre">--tls</span></code></a></p></td>
+</tr>
+<tr class="row-odd"><td><p><code class="docutils literal notranslate"><span class="pre">revoked</span></code></p></td>
+<td><p>path</p></td>
+<td><p><a class="reference internal" href="corefarm-helper.html#cmdoption-corefarm-helper-revoked"><code class="xref std std-option docutils literal notranslate"><span class="pre">corefarm-helper</span> <span class="pre">--revoked</span></code></a></p></td>
+</tr>
+<tr class="row-even"><td><p><code class="docutils literal notranslate"><span class="pre">timeout</span></code></p></td>
+<td><p>integer (seconds)</p></td>
+<td><p><a class="reference internal" href="corefarm-helper.html#cmdoption-corefarm-helper-timeout"><code class="xref std std-option docutils literal notranslate"><span class="pre">corefarm-helper</span> <span class="pre">--timeout</span></code></a></p></td>
+</tr>
+<tr class="row-odd"><td><p><code class="docutils literal notranslate"><span class="pre">no_sandbox</span></code></p></td>
+<td><p>boolean</p></td>
+<td><p><a class="reference internal" href="corefarm-helper.html#cmdoption-corefarm-helper-no-sandbox"><code class="xref std std-option docutils literal notranslate"><span class="pre">corefarm-helper</span> <span class="pre">--no-sandbox</span></code></a></p></td>
+</tr>
+<tr class="row-even"><td><p><code class="docutils literal notranslate"><span class="pre">coordinator</span></code></p></td>
+<td><p>string or list of strings</p></td>
+<td><p><a class="reference internal" href="corefarm-helper.html#cmdoption-corefarm-helper-coordinator"><code class="xref std std-option docutils literal notranslate"><span class="pre">corefarm-helper</span> <span class="pre">--coordinator</span></code></a>; a list is tried in order</p></td>
+</tr>
+<tr class="row-odd"><td><p><code class="docutils literal notranslate"><span class="pre">pool</span></code></p></td>
+<td><p>string</p></td>
+<td><p><a class="reference internal" href="corefarm-helper.html#cmdoption-corefarm-helper-pool"><code class="xref std std-option docutils literal notranslate"><span class="pre">corefarm-helper</span> <span class="pre">--pool</span></code></a></p></td>
+</tr>
+<tr class="row-even"><td><p><code class="docutils literal notranslate"><span class="pre">name</span></code></p></td>
+<td><p>string</p></td>
+<td><p><a class="reference internal" href="corefarm-helper.html#cmdoption-corefarm-helper-name"><code class="xref std std-option docutils literal notranslate"><span class="pre">corefarm-helper</span> <span class="pre">--name</span></code></a></p></td>
+</tr>
+<tr class="row-odd"><td><p><code class="docutils literal notranslate"><span class="pre">advertise</span></code></p></td>
+<td><p>string</p></td>
+<td><p><a class="reference internal" href="corefarm-helper.html#cmdoption-corefarm-helper-advertise"><code class="xref std std-option docutils literal notranslate"><span class="pre">corefarm-helper</span> <span class="pre">--advertise</span></code></a></p></td>
+</tr>
+<tr class="row-even"><td><p><code class="docutils literal notranslate"><span class="pre">schedule</span></code></p></td>
+<td><p>list of strings</p></td>
+<td><p><a class="reference internal" href="corefarm-helper.html#cmdoption-corefarm-helper-schedule"><code class="xref std std-option docutils literal notranslate"><span class="pre">corefarm-helper</span> <span class="pre">--schedule</span></code></a>, one <code class="docutils literal notranslate"><span class="pre">HH:MM-HH:MM</span></code> window per
+entry</p></td>
+</tr>
+<tr class="row-odd"><td><p><code class="docutils literal notranslate"><span class="pre">max_load</span></code></p></td>
+<td><p>number</p></td>
+<td><p><a class="reference internal" href="corefarm-helper.html#cmdoption-corefarm-helper-max-load"><code class="xref std std-option docutils literal notranslate"><span class="pre">corefarm-helper</span> <span class="pre">--max-load</span></code></a></p></td>
+</tr>
+<tr class="row-even"><td><p><code class="docutils literal notranslate"><span class="pre">allow_network</span></code></p></td>
+<td><p>boolean</p></td>
+<td><p><a class="reference internal" href="corefarm-helper.html#cmdoption-corefarm-helper-allow-network"><code class="xref std std-option docutils literal notranslate"><span class="pre">corefarm-helper</span> <span class="pre">--allow-network</span></code></a></p></td>
+</tr>
+<tr class="row-odd"><td><p><code class="docutils literal notranslate"><span class="pre">clang_cl</span></code></p></td>
+<td><p>string</p></td>
+<td><p><a class="reference internal" href="corefarm-helper.html#cmdoption-corefarm-helper-clang-cl"><code class="xref std std-option docutils literal notranslate"><span class="pre">corefarm-helper</span> <span class="pre">--clang-cl</span></code></a></p></td>
+</tr>
+<tr class="row-even"><td><p><code class="docutils literal notranslate"><span class="pre">cl</span></code></p></td>
+<td><p>string</p></td>
+<td><p><a class="reference internal" href="corefarm-helper.html#cmdoption-corefarm-helper-cl"><code class="xref std std-option docutils literal notranslate"><span class="pre">corefarm-helper</span> <span class="pre">--cl</span></code></a></p></td>
+</tr>
+<tr class="row-odd"><td><p><code class="docutils literal notranslate"><span class="pre">toolchains</span></code></p></td>
+<td><p>list of strings</p></td>
+<td><p><a class="reference internal" href="corefarm-helper.html#cmdoption-corefarm-helper-toolchain"><code class="xref std std-option docutils literal notranslate"><span class="pre">corefarm-helper</span> <span class="pre">--toolchain</span></code></a>, one GCC driver per entry; <code class="docutils literal notranslate"><span class="pre">~</span></code>
+is the home directory</p></td>
+</tr>
+<tr class="row-even"><td><p><code class="docutils literal notranslate"><span class="pre">toolchain_dirs</span></code></p></td>
+<td><p>list of strings</p></td>
+<td><p><a class="reference internal" href="corefarm-helper.html#cmdoption-corefarm-helper-toolchain-dir"><code class="xref std std-option docutils literal notranslate"><span class="pre">corefarm-helper</span> <span class="pre">--toolchain-dir</span></code></a>, one directory per entry</p></td>
+</tr>
+<tr class="row-odd"><td><p><code class="docutils literal notranslate"><span class="pre">auto_update</span></code></p></td>
+<td><p>boolean</p></td>
+<td><p>Install newer builds the coordinator offers and restart when idle.
+Default: <code class="docutils literal notranslate"><span class="pre">true</span></code>. See <a class="reference internal" href="../updates.html"><span class="doc">Automatic updates</span></a>.</p></td>
+</tr>
+<tr class="row-even"><td><p><code class="docutils literal notranslate"><span class="pre">update_version</span></code></p></td>
+<td><p>string</p></td>
+<td><p>Only run this version, if the coordinator has it (pin or roll back).
+See <a class="reference internal" href="../updates.html#pinning-updates"><span class="std std-ref">Pinning and rolling back</span></a>.</p></td>
+</tr>
+</tbody>
+</table>
+</section>
+<section id="cache">
+<h3><code class="docutils literal notranslate"><span class="pre">[cache]</span></code><a class="headerlink" href="#cache" title="Link to this heading"></a></h3>
+<table class="docutils align-default">
+<colgroup>
+<col style="width: 18.0%" />
+<col style="width: 22.0%" />
+<col style="width: 60.0%" />
+</colgroup>
+<thead>
+<tr class="row-odd"><th class="head"><p>Key</p></th>
+<th class="head"><p>Type</p></th>
+<th class="head"><p>Same as</p></th>
+</tr>
+</thead>
+<tbody>
+<tr class="row-even"><td><p><code class="docutils literal notranslate"><span class="pre">enabled</span></code></p></td>
+<td><p>boolean</p></td>
+<td><p><span class="target" id="index-8"></span><a class="reference internal" href="environment.html#envvar-COREFARM_CACHE"><code class="xref std std-envvar docutils literal notranslate"><span class="pre">COREFARM_CACHE</span></code></a>. Default: <code class="docutils literal notranslate"><span class="pre">false</span></code>.</p></td>
+</tr>
+<tr class="row-odd"><td><p><code class="docutils literal notranslate"><span class="pre">dir</span></code></p></td>
+<td><p>path</p></td>
+<td><p><span class="target" id="index-9"></span><a class="reference internal" href="environment.html#envvar-COREFARM_CACHE_DIR"><code class="xref std std-envvar docutils literal notranslate"><span class="pre">COREFARM_CACHE_DIR</span></code></a></p></td>
+</tr>
+<tr class="row-even"><td><p><code class="docutils literal notranslate"><span class="pre">size_mb</span></code></p></td>
+<td><p>integer (MB)</p></td>
+<td><p><span class="target" id="index-10"></span><a class="reference internal" href="environment.html#envvar-COREFARM_CACHE_SIZE"><code class="xref std std-envvar docutils literal notranslate"><span class="pre">COREFARM_CACHE_SIZE</span></code></a>. Default: 5120.</p></td>
+</tr>
+<tr class="row-odd"><td><p><code class="docutils literal notranslate"><span class="pre">remote</span></code></p></td>
+<td><p>string</p></td>
+<td><p><span class="target" id="index-11"></span><a class="reference internal" href="environment.html#envvar-COREFARM_CACHE_REMOTE"><code class="xref std std-envvar docutils literal notranslate"><span class="pre">COREFARM_CACHE_REMOTE</span></code></a>: the <a class="reference internal" href="../cache.html#shared-cache"><span class="std std-ref">shared cache server</span></a>, <code class="docutils literal notranslate"><span class="pre">http(s)://host:port</span></code>. Setting it enables the
+cache unless <code class="docutils literal notranslate"><span class="pre">enabled</span> <span class="pre">=</span> <span class="pre">false</span></code>.</p></td>
+</tr>
+<tr class="row-even"><td><p><code class="docutils literal notranslate"><span class="pre">remote_token</span></code></p></td>
+<td><p>string</p></td>
+<td><p><span class="target" id="index-12"></span><a class="reference internal" href="environment.html#envvar-COREFARM_CACHE_TOKEN"><code class="xref std std-envvar docutils literal notranslate"><span class="pre">COREFARM_CACHE_TOKEN</span></code></a>. Keep the file private
+(<code class="docutils literal notranslate"><span class="pre">chmod</span> <span class="pre">600</span></code>) when it holds a token.</p></td>
+</tr>
+<tr class="row-odd"><td><p><code class="docutils literal notranslate"><span class="pre">remote_read_only</span></code></p></td>
+<td><p>boolean</p></td>
+<td><p><span class="target" id="index-13"></span><a class="reference internal" href="environment.html#envvar-COREFARM_CACHE_REMOTE_READ_ONLY"><code class="xref std std-envvar docutils literal notranslate"><span class="pre">COREFARM_CACHE_REMOTE_READ_ONLY</span></code></a>. Default: <code class="docutils literal notranslate"><span class="pre">false</span></code>.</p></td>
+</tr>
+<tr class="row-even"><td><p><code class="docutils literal notranslate"><span class="pre">remote_ca</span></code></p></td>
+<td><p>path</p></td>
+<td><p><span class="target" id="index-14"></span><a class="reference internal" href="environment.html#envvar-COREFARM_CACHE_REMOTE_CA"><code class="xref std std-envvar docutils literal notranslate"><span class="pre">COREFARM_CACHE_REMOTE_CA</span></code></a>. Default: <code class="docutils literal notranslate"><span class="pre">ca.pem</span></code> in the
+<code class="docutils literal notranslate"><span class="pre">[daemon]</span> <span class="pre">tls</span></code> directory.</p></td>
+</tr>
+<tr class="row-odd"><td><p><code class="docutils literal notranslate"><span class="pre">base_dir</span></code></p></td>
+<td><p>string or list of paths</p></td>
+<td><p><span class="target" id="index-15"></span><a class="reference internal" href="environment.html#envvar-COREFARM_CACHE_BASEDIR"><code class="xref std std-envvar docutils literal notranslate"><span class="pre">COREFARM_CACHE_BASEDIR</span></code></a>: checkouts and SDKs whose absolute
+location shouldn’t matter for hits (<code class="docutils literal notranslate"><span class="pre">[&quot;~/ws&quot;,</span> <span class="pre">&quot;~/sdk-1.0&quot;]</span></code>), see
+<a class="reference internal" href="../cache.html#base-dir"><span class="std std-ref">Base directories: hits across checkout paths</span></a>. Default: none.</p></td>
+</tr>
+</tbody>
+</table>
+</section>
+<section id="coordinator">
+<h3><code class="docutils literal notranslate"><span class="pre">[coordinator]</span></code><a class="headerlink" href="#coordinator" title="Link to this heading"></a></h3>
+<table class="docutils align-default">
+<colgroup>
+<col style="width: 18.0%" />
+<col style="width: 22.0%" />
+<col style="width: 60.0%" />
+</colgroup>
+<thead>
+<tr class="row-odd"><th class="head"><p>Key</p></th>
+<th class="head"><p>Type</p></th>
+<th class="head"><p>Same as</p></th>
+</tr>
+</thead>
+<tbody>
+<tr class="row-even"><td><p><code class="docutils literal notranslate"><span class="pre">listen</span></code></p></td>
+<td><p>string</p></td>
+<td><p><a class="reference internal" href="corefarm-coordinator.html#cmdoption-corefarm-coordinator-listen"><code class="xref std std-option docutils literal notranslate"><span class="pre">corefarm-coordinator</span> <span class="pre">--listen</span></code></a></p></td>
+</tr>
+<tr class="row-odd"><td><p><code class="docutils literal notranslate"><span class="pre">ui</span></code></p></td>
+<td><p>string</p></td>
+<td><p><a class="reference internal" href="corefarm-coordinator.html#cmdoption-corefarm-coordinator-ui"><code class="xref std std-option docutils literal notranslate"><span class="pre">corefarm-coordinator</span> <span class="pre">--ui</span></code></a></p></td>
+</tr>
+<tr class="row-even"><td><p><code class="docutils literal notranslate"><span class="pre">advertise</span></code></p></td>
+<td><p>string</p></td>
+<td><p><a class="reference internal" href="corefarm-coordinator.html#cmdoption-corefarm-coordinator-advertise"><code class="xref std std-option docutils literal notranslate"><span class="pre">corefarm-coordinator</span> <span class="pre">--advertise</span></code></a></p></td>
+</tr>
+<tr class="row-odd"><td><p><code class="docutils literal notranslate"><span class="pre">tls</span></code></p></td>
+<td><p>path</p></td>
+<td><p><a class="reference internal" href="corefarm-coordinator.html#cmdoption-corefarm-coordinator-tls"><code class="xref std std-option docutils literal notranslate"><span class="pre">corefarm-coordinator</span> <span class="pre">--tls</span></code></a></p></td>
+</tr>
+<tr class="row-even"><td><p><code class="docutils literal notranslate"><span class="pre">revoked</span></code></p></td>
+<td><p>path</p></td>
+<td><p><a class="reference internal" href="corefarm-coordinator.html#cmdoption-corefarm-coordinator-revoked"><code class="xref std std-option docutils literal notranslate"><span class="pre">corefarm-coordinator</span> <span class="pre">--revoked</span></code></a></p></td>
+</tr>
+<tr class="row-odd"><td><p><code class="docutils literal notranslate"><span class="pre">state</span></code></p></td>
+<td><p>path</p></td>
+<td><p><a class="reference internal" href="corefarm-coordinator.html#cmdoption-corefarm-coordinator-state"><code class="xref std std-option docutils literal notranslate"><span class="pre">corefarm-coordinator</span> <span class="pre">--state</span></code></a></p></td>
+</tr>
+<tr class="row-even"><td><p><code class="docutils literal notranslate"><span class="pre">users</span></code></p></td>
+<td><p>path</p></td>
+<td><p><a class="reference internal" href="corefarm-coordinator.html#cmdoption-corefarm-coordinator-users"><code class="xref std std-option docutils literal notranslate"><span class="pre">corefarm-coordinator</span> <span class="pre">--users</span></code></a></p></td>
+</tr>
+<tr class="row-odd"><td><p><code class="docutils literal notranslate"><span class="pre">history_jobs</span></code></p></td>
+<td><p>integer</p></td>
+<td><p>Jobs kept in the build history, in memory and per history file. Default:
+50000. See <a class="reference internal" href="corefarm-coordinator.html#history"><span class="std std-ref">History and statistics</span></a>.</p></td>
+</tr>
+<tr class="row-even"><td><p><code class="docutils literal notranslate"><span class="pre">scale_up</span></code></p></td>
+<td><p>string</p></td>
+<td><p><a class="reference internal" href="corefarm-coordinator.html#cmdoption-corefarm-coordinator-scale-up"><code class="xref std std-option docutils literal notranslate"><span class="pre">corefarm-coordinator</span> <span class="pre">--scale-up</span></code></a></p></td>
+</tr>
+<tr class="row-odd"><td><p><code class="docutils literal notranslate"><span class="pre">scale_down</span></code></p></td>
+<td><p>string</p></td>
+<td><p><a class="reference internal" href="corefarm-coordinator.html#cmdoption-corefarm-coordinator-scale-down"><code class="xref std std-option docutils literal notranslate"><span class="pre">corefarm-coordinator</span> <span class="pre">--scale-down</span></code></a></p></td>
+</tr>
+<tr class="row-even"><td><p><code class="docutils literal notranslate"><span class="pre">scale_up_after_secs</span></code></p></td>
+<td><p>integer (seconds)</p></td>
+<td><p>How long demand must exceed the offered slots before <code class="docutils literal notranslate"><span class="pre">scale_up</span></code>
+runs. Default: 60.</p></td>
+</tr>
+<tr class="row-odd"><td><p><code class="docutils literal notranslate"><span class="pre">scale_down_idle_mins</span></code></p></td>
+<td><p>integer (minutes)</p></td>
+<td><p>How long a helper must be idle before <code class="docutils literal notranslate"><span class="pre">scale_down</span></code> runs for it.
+Default: 15.</p></td>
+</tr>
+<tr class="row-even"><td><p><code class="docutils literal notranslate"><span class="pre">scale_interval_secs</span></code></p></td>
+<td><p>integer (seconds)</p></td>
+<td><p>Least time between the starts of two scale commands. Default: 120.</p></td>
+</tr>
+<tr class="row-odd"><td><p><code class="docutils literal notranslate"><span class="pre">update_dir</span></code></p></td>
+<td><p>path</p></td>
+<td><p><a class="reference internal" href="corefarm-coordinator.html#cmdoption-corefarm-coordinator-update-dir"><code class="xref std std-option docutils literal notranslate"><span class="pre">corefarm-coordinator</span> <span class="pre">--update-dir</span></code></a></p></td>
+</tr>
+<tr class="row-even"><td><p><code class="docutils literal notranslate"><span class="pre">update_pin</span></code></p></td>
+<td><p>string</p></td>
+<td><p>Offer this version to all helpers and initiators, even when newer ones
+are in <code class="docutils literal notranslate"><span class="pre">update_dir</span></code> (roll back). See <a class="reference internal" href="../updates.html#pinning-updates"><span class="std std-ref">Pinning and rolling back</span></a>.</p></td>
+</tr>
+<tr class="row-odd"><td><p><code class="docutils literal notranslate"><span class="pre">web_upgrade</span></code></p></td>
+<td><p>boolean</p></td>
+<td><p>Admins may upgrade in the web UI. Default: true. See <a class="reference internal" href="../updates.html#web-upgrade"><span class="std std-ref">Upgrade in the web
+UI</span></a>.</p></td>
+</tr>
+<tr class="row-even"><td><p><code class="docutils literal notranslate"><span class="pre">release_check</span></code></p></td>
+<td><p>boolean</p></td>
+<td><p>Ask GitHub every hour for a new release, and show a note in the web UI.
+Default: true. See <a class="reference internal" href="../updates.html#web-upgrade"><span class="std std-ref">Upgrade in the web UI</span></a>.</p></td>
+</tr>
+</tbody>
+</table>
+</section>
+</section>
+<section id="examples">
+<h2>Examples<a class="headerlink" href="#examples" title="Link to this heading"></a></h2>
+<p>A developer’s <code class="docutils literal notranslate"><span class="pre">~/.config/corefarm/config.toml</span></code>, so that <code class="docutils literal notranslate"><span class="pre">corefarmd</span></code> needs
+no options and every build uses the result cache:</p>
+<div class="highlight-toml notranslate"><div class="highlight"><pre><span></span><span class="k">[daemon]</span>
+<span class="n">coordinator</span><span class="w"> </span><span class="o">=</span><span class="w"> </span><span class="s2">"coord.example.com:7690"</span>
+<span class="n">tls</span><span class="w"> </span><span class="o">=</span><span class="w"> </span><span class="s2">"/home/alice/.config/corefarm/tls"</span>
+
+<span class="k">[cache]</span>
+<span class="n">enabled</span><span class="w"> </span><span class="o">=</span><span class="w"> </span><span class="kc">true</span>
+<span class="n">remote</span><span class="w"> </span><span class="o">=</span><span class="w"> </span><span class="s2">"https://coord.example.com:7710"</span>
+<span class="n">remote_token</span><span class="w"> </span><span class="o">=</span><span class="w"> </span><span class="s2">"&lt;read token&gt;"</span>
+<span class="n">remote_read_only</span><span class="w"> </span><span class="o">=</span><span class="w"> </span><span class="kc">true</span>
+</pre></div>
+</div>
+<p>A workstation’s <code class="docutils literal notranslate"><span class="pre">/etc/corefarm/config.toml</span></code>, donating four cores outside
+office hours:</p>
+<div class="highlight-toml notranslate"><div class="highlight"><pre><span></span><span class="k">[helper]</span>
+<span class="n">listen</span><span class="w"> </span><span class="o">=</span><span class="w"> </span><span class="s2">"0.0.0.0:7700"</span>
+<span class="n">slots</span><span class="w"> </span><span class="o">=</span><span class="w"> </span><span class="mi">4</span>
+<span class="n">workdir</span><span class="w"> </span><span class="o">=</span><span class="w"> </span><span class="s2">"/var/lib/corefarm"</span>
+<span class="n">tls</span><span class="w"> </span><span class="o">=</span><span class="w"> </span><span class="s2">"/etc/corefarm/tls"</span>
+<span class="n">coordinator</span><span class="w"> </span><span class="o">=</span><span class="w"> </span><span class="s2">"coord.example.com:7690"</span>
+<span class="n">schedule</span><span class="w"> </span><span class="o">=</span><span class="w"> </span><span class="p">[</span><span class="s2">"18:00-08:00"</span><span class="p">]</span>
+<span class="n">max_load</span><span class="w"> </span><span class="o">=</span><span class="w"> </span><span class="mf">0.5</span>
+</pre></div>
+</div>
+</section>
+</section>
+
+
+           </div>
+          </div>
+          <footer><div class="rst-footer-buttons" role="navigation" aria-label="Footer">
+        <a href="corefarm-coordinator.html" class="btn btn-neutral float-left" title="corefarm-coordinator" accesskey="p" rel="prev"><span class="fa fa-arrow-circle-left" aria-hidden="true"></span> Previous</a>
+        <a href="environment.html" class="btn btn-neutral float-right" title="Environment variables" accesskey="n" rel="next">Next <span class="fa fa-arrow-circle-right" aria-hidden="true"></span></a>
+    </div>
+
+  <hr/>
+
+  <div role="contentinfo">
+    <p>&#169; Copyright corefarm contributors.</p>
+  </div>
+
+  Built with <a href="https://www.sphinx-doc.org/">Sphinx</a> using a
+    <a href="https://github.com/readthedocs/sphinx_rtd_theme">theme</a>
+    provided by <a href="https://readthedocs.org">Read the Docs</a>.
+  
+  <p>Version 0.1.5-dev.1.ga006382</p>
+
+
+</footer>
+        </div>
+      </div>
+    </section>
+  </div>
+  <script>
+      jQuery(function () {
+          SphinxRtdTheme.Navigation.enable(true);
+      });
+  </script> 
+
+</body>
+</html>

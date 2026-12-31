@@ -1,0 +1,861 @@
+
+
+<!DOCTYPE html>
+<html class="writer-html5" lang="en" data-content_root="./">
+<head>
+  <meta charset="utf-8" /><meta name="viewport" content="width=device-width, initial-scale=1" />
+<meta content="The result cache of corefarm: ccache-style keys, a local cache and a shared cache server for CI and the team." name="description" />
+
+  <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+  <title>Result cache &mdash; corefarm</title>
+
+      <link rel="stylesheet" type="text/css" href="_static/pygments.css?v=b86133f3" />
+      <link rel="stylesheet" type="text/css" href="_static/css/theme.css?v=9edc463e" />
+      <link rel="stylesheet" type="text/css" href="_static/copybutton.css?v=76b2166b" />
+      <link rel="stylesheet" type="text/css" href="_static/custom.css?v=0cc18d63" />
+
+  
+    <link rel="shortcut icon" href="_static/icon.svg"/>
+    <link rel="canonical" href="https://thorsten-klein.github.io/corefarm/cache.html" />
+      <script src="_static/jquery.js?v=5d32c60e"></script>
+      <script src="_static/_sphinx_javascript_frameworks_compat.js?v=2cd50e6c"></script>
+      <script src="_static/documentation_options.js?v=0c01a084"></script>
+      <script src="_static/doctools.js?v=9bcbadda"></script>
+      <script src="_static/sphinx_highlight.js?v=dc90522c"></script>
+      <script src="_static/clipboard.min.js?v=a7894cd8"></script>
+      <script src="_static/copybutton.js?v=042253c8"></script>
+    <script src="_static/js/theme.js"></script>
+    <link rel="index" title="Index" href="genindex.html" />
+    <link rel="search" title="Search" href="search.html" />
+    <link rel="next" title="Task files" href="tasks.html" />
+    <link rel="prev" title="Installation" href="installation.html" /> 
+</head>
+
+<body class="wy-body-for-nav"> 
+  <div class="wy-grid-for-nav">
+    <nav data-toggle="wy-nav-shift" class="wy-nav-side">
+      <div class="wy-side-scroll">
+        <div class="wy-side-nav-search" >
+
+          
+          
+          <a href="index.html">
+            
+              <img src="_static/logo-dark.svg" class="logo" alt="Logo"/>
+          </a>
+<div role="search">
+  <form id="rtd-search-form" class="wy-form" action="search.html" method="get">
+    <input type="text" name="q" placeholder="Search docs" aria-label="Search docs" />
+    <input type="hidden" name="check_keywords" value="yes" />
+    <input type="hidden" name="area" value="default" />
+  </form>
+</div>
+        </div><div class="wy-menu wy-menu-vertical" data-spy="affix" role="navigation" aria-label="Navigation menu">
+              <p class="caption" role="heading"><span class="caption-text">User guide</span></p>
+<ul class="current">
+<li class="toctree-l1"><a class="reference internal" href="getting-started.html">Getting started</a><ul>
+<li class="toctree-l2"><a class="reference internal" href="getting-started.html#set-up-the-coordinator">1. Set up the coordinator</a></li>
+<li class="toctree-l2"><a class="reference internal" href="getting-started.html#add-your-machines">2. Add your machines</a></li>
+<li class="toctree-l2"><a class="reference internal" href="getting-started.html#check-the-setup">3. Check the setup</a></li>
+<li class="toctree-l2"><a class="reference internal" href="getting-started.html#build">4. Build</a><ul>
+<li class="toctree-l3"><a class="reference internal" href="getting-started.html#reading-the-build-summary">Reading the build summary</a></li>
+</ul>
+</li>
+<li class="toctree-l2"><a class="reference internal" href="getting-started.html#without-a-coordinator">Without a coordinator</a></li>
+<li class="toctree-l2"><a class="reference internal" href="getting-started.html#next-steps">Next steps</a></li>
+</ul>
+</li>
+<li class="toctree-l1"><a class="reference internal" href="integration.html">Use corefarm in your project</a><ul>
+<li class="toctree-l2"><a class="reference internal" href="integration.html#corefarm-run">corefarm run</a></li>
+<li class="toctree-l2"><a class="reference internal" href="integration.html#cmake-launcher">CMake launcher</a></li>
+<li class="toctree-l2"><a class="reference internal" href="integration.html#cc-and-cxx">CC and CXX</a></li>
+<li class="toctree-l2"><a class="reference internal" href="integration.html#with-ccache">With ccache</a></li>
+<li class="toctree-l2"><a class="reference internal" href="integration.html#settings-for-the-whole-team">Settings for the whole team</a></li>
+<li class="toctree-l2"><a class="reference internal" href="integration.html#check-it">Check it</a></li>
+</ul>
+</li>
+<li class="toctree-l1"><a class="reference internal" href="concepts.html">How it works</a><ul>
+<li class="toctree-l2"><a class="reference internal" href="concepts.html#components">Components</a></li>
+<li class="toctree-l2"><a class="reference internal" href="concepts.html#lifecycle-of-a-job">Lifecycle of a job</a></li>
+<li class="toctree-l2"><a class="reference internal" href="concepts.html#exec-mode-linux">Exec mode (Linux)</a><ul>
+<li class="toctree-l3"><a class="reference internal" href="concepts.html#large-files-block-wise-transfer">Large files: block-wise transfer</a></li>
+</ul>
+</li>
+<li class="toctree-l2"><a class="reference internal" href="concepts.html#compile-mode-any-os">Compile mode (any OS)</a><ul>
+<li class="toctree-l3"><a class="reference internal" href="concepts.html#gcc-toolchain-matching">GCC toolchain matching</a></li>
+<li class="toctree-l3"><a class="reference internal" href="concepts.html#specs-files">Specs files</a></li>
+<li class="toctree-l3"><a class="reference internal" href="concepts.html#msvc-compiles">MSVC compiles</a></li>
+</ul>
+</li>
+<li class="toctree-l2"><a class="reference internal" href="concepts.html#choosing-a-mode">Choosing a mode</a></li>
+<li class="toctree-l2"><a class="reference internal" href="concepts.html#scheduling">Scheduling</a></li>
+<li class="toctree-l2"><a class="reference internal" href="concepts.html#fallbacks">Fallbacks</a><ul>
+<li class="toctree-l3"><a class="reference internal" href="concepts.html#never-waiting-on-a-helper">Never waiting on a helper</a></li>
+<li class="toctree-l3"><a class="reference internal" href="concepts.html#local-retry">Local retry</a></li>
+</ul>
+</li>
+<li class="toctree-l2"><a class="reference internal" href="concepts.html#the-project">The project</a></li>
+</ul>
+</li>
+<li class="toctree-l1"><a class="reference internal" href="comparison.html">corefarm, distcc, icecream, sccache and Incredibuild</a><ul>
+<li class="toctree-l2"><a class="reference internal" href="comparison.html#which-one-fits">Which one fits?</a></li>
+<li class="toctree-l2"><a class="reference internal" href="comparison.html#coming-from-another-tool">Coming from another tool</a></li>
+</ul>
+</li>
+<li class="toctree-l1"><a class="reference internal" href="benchmark.html">Benchmark</a><ul>
+<li class="toctree-l2"><a class="reference internal" href="benchmark.html#how-we-measured">How we measured</a></li>
+<li class="toctree-l2"><a class="reference internal" href="benchmark.html#try-it-yourself">Try it yourself</a></li>
+</ul>
+</li>
+<li class="toctree-l1"><a class="reference internal" href="installation.html">Installation</a><ul>
+<li class="toctree-l2"><a class="reference internal" href="installation.html#where-the-programs-are">Where the programs are</a></li>
+<li class="toctree-l2"><a class="reference internal" href="installation.html#download">Download</a></li>
+<li class="toctree-l2"><a class="reference internal" href="installation.html#prebuilt-binaries">Prebuilt binaries</a><ul>
+<li class="toctree-l3"><a class="reference internal" href="installation.html#setup-script-linux-windows">Setup script (Linux, Windows)</a></li>
+<li class="toctree-l3"><a class="reference internal" href="installation.html#add-a-machine">Add a machine</a></li>
+<li class="toctree-l3"><a class="reference internal" href="installation.html#without-the-setup-script">Without the setup script</a></li>
+<li class="toctree-l3"><a class="reference internal" href="installation.html#windows-services">Windows services</a></li>
+</ul>
+</li>
+<li class="toctree-l2"><a class="reference internal" href="installation.html#from-source">From source</a></li>
+<li class="toctree-l2"><a class="reference internal" href="installation.html#sandbox-requirements-linux-helpers">Sandbox requirements (Linux helpers)</a></li>
+<li class="toctree-l2"><a class="reference internal" href="installation.html#compilers-for-compile-mode">Compilers for compile mode</a></li>
+<li class="toctree-l2"><a class="reference internal" href="installation.html#upgrading">Upgrading</a></li>
+</ul>
+</li>
+<li class="toctree-l1 current"><a class="current reference internal" href="#">Result cache</a><ul>
+<li class="toctree-l2"><a class="reference internal" href="#enabling-it">Enabling it</a></li>
+<li class="toctree-l2"><a class="reference internal" href="#what-is-cached">What is cached</a></li>
+<li class="toctree-l2"><a class="reference internal" href="#the-cache-key">The cache key</a></li>
+<li class="toctree-l2"><a class="reference internal" href="#options-that-are-never-cached">Options that are never cached</a></li>
+<li class="toctree-l2"><a class="reference internal" href="#corefarm-cache"><code class="docutils literal notranslate"><span class="pre">corefarm</span> <span class="pre">cache</span></code></a></li>
+<li class="toctree-l2"><a class="reference internal" href="#shared-cache-server">Shared cache server</a><ul>
+<li class="toctree-l3"><a class="reference internal" href="#running-the-server">Running the server</a></li>
+<li class="toctree-l3"><a class="reference internal" href="#tokens-ci-writes-developers-read">Tokens: CI writes, developers read</a></li>
+<li class="toctree-l3"><a class="reference internal" href="#tls">TLS</a></li>
+<li class="toctree-l3"><a class="reference internal" href="#client-certificates-instead-of-tokens">Client certificates instead of tokens</a></li>
+<li class="toctree-l3"><a class="reference internal" href="#client-settings">Client settings</a></li>
+<li class="toctree-l3"><a class="reference internal" href="#hits-across-machines">Hits across machines</a></li>
+<li class="toctree-l3"><a class="reference internal" href="#base-directories-hits-across-checkout-paths">Base directories: hits across checkout paths</a></li>
+<li class="toctree-l3"><a class="reference internal" href="#sharing-a-cache-directory">Sharing a cache directory</a></li>
+</ul>
+</li>
+<li class="toctree-l2"><a class="reference internal" href="#troubleshooting">Troubleshooting</a></li>
+</ul>
+</li>
+<li class="toctree-l1"><a class="reference internal" href="tasks.html">Task files</a><ul>
+<li class="toctree-l2"><a class="reference internal" href="tasks.html#the-task-file">The task file</a></li>
+<li class="toctree-l2"><a class="reference internal" href="tasks.html#where-tasks-run">Where tasks run</a></li>
+<li class="toctree-l2"><a class="reference internal" href="tasks.html#options">Options</a></li>
+<li class="toctree-l2"><a class="reference internal" href="tasks.html#example-shader-compilation">Example: shader compilation</a></li>
+<li class="toctree-l2"><a class="reference internal" href="tasks.html#example-test-sharding">Example: test sharding</a></li>
+<li class="toctree-l2"><a class="reference internal" href="tasks.html#tasks-or-corefarm-run">Tasks or <code class="docutils literal notranslate"><span class="pre">corefarm</span> <span class="pre">run</span></code>?</a></li>
+</ul>
+</li>
+<li class="toctree-l1"><a class="reference internal" href="security.html">Security</a><ul>
+<li class="toctree-l2"><a class="reference internal" href="security.html#mutual-tls">Mutual TLS</a><ul>
+<li class="toctree-l3"><a class="reference internal" href="security.html#one-certificate-per-person-ci-runner-and-helper">One certificate per person, CI runner and helper</a></li>
+<li class="toctree-l3"><a class="reference internal" href="security.html#join-codes">Join codes</a></li>
+<li class="toctree-l3"><a class="reference internal" href="security.html#join-bundles">Join bundles</a></li>
+<li class="toctree-l3"><a class="reference internal" href="security.html#listing-and-revoking-certificates">Listing and revoking certificates</a></li>
+<li class="toctree-l3"><a class="reference internal" href="security.html#rotating-certificates">Rotating certificates</a></li>
+<li class="toctree-l3"><a class="reference internal" href="security.html#certificates-from-before-0-1-0">Certificates from before 0.1.0</a></li>
+</ul>
+</li>
+<li class="toctree-l2"><a class="reference internal" href="security.html#what-a-sandboxed-job-can-read">What a sandboxed job can read</a></li>
+<li class="toctree-l2"><a class="reference internal" href="security.html#what-a-sandboxed-job-can-write">What a sandboxed job can write</a></li>
+<li class="toctree-l2"><a class="reference internal" href="security.html#environment">Environment</a></li>
+<li class="toctree-l2"><a class="reference internal" href="security.html#on-the-helper">On the helper</a><ul>
+<li class="toctree-l3"><a class="reference internal" href="security.html#network-isolation">Network isolation</a></li>
+</ul>
+</li>
+<li class="toctree-l2"><a class="reference internal" href="security.html#coordinator">Coordinator</a></li>
+<li class="toctree-l2"><a class="reference internal" href="security.html#result-cache">Result cache</a></li>
+<li class="toctree-l2"><a class="reference internal" href="security.html#on-the-initiator">On the initiator</a></li>
+<li class="toctree-l2"><a class="reference internal" href="security.html#reporting-vulnerabilities">Reporting vulnerabilities</a></li>
+</ul>
+</li>
+<li class="toctree-l1"><a class="reference internal" href="updates.html">Automatic updates</a><ul>
+<li class="toctree-l2"><a class="reference internal" href="updates.html#upgrade-in-the-web-ui">Upgrade in the web UI</a></li>
+<li class="toctree-l2"><a class="reference internal" href="updates.html#upgrade-one-machine">Upgrade one machine</a></li>
+<li class="toctree-l2"><a class="reference internal" href="updates.html#how-it-works">How it works</a></li>
+<li class="toctree-l2"><a class="reference internal" href="updates.html#publishing-a-release">Publishing a release</a></li>
+<li class="toctree-l2"><a class="reference internal" href="updates.html#pinning-and-rolling-back">Pinning and rolling back</a></li>
+<li class="toctree-l2"><a class="reference internal" href="updates.html#web-api">Web API</a></li>
+<li class="toctree-l2"><a class="reference internal" href="updates.html#compatibility">Compatibility</a></li>
+</ul>
+</li>
+</ul>
+<p class="caption" role="heading"><span class="caption-text">Configuration</span></p>
+<ul>
+<li class="toctree-l1"><a class="reference internal" href="configuration/doctor.html">init, doctor and auto-start</a><ul>
+<li class="toctree-l2"><a class="reference internal" href="configuration/doctor.html#corefarm-init">corefarm init</a><ul>
+<li class="toctree-l3"><a class="reference internal" href="configuration/doctor.html#farm-bundles">Farm bundles</a></li>
+</ul>
+</li>
+<li class="toctree-l2"><a class="reference internal" href="configuration/doctor.html#corefarm-doctor">corefarm doctor</a></li>
+<li class="toctree-l2"><a class="reference internal" href="configuration/doctor.html#starting-corefarmd-automatically">Starting corefarmd automatically</a></li>
+<li class="toctree-l2"><a class="reference internal" href="configuration/doctor.html#build-labels">Build labels</a></li>
+</ul>
+</li>
+<li class="toctree-l1"><a class="reference internal" href="configuration/corefarm.html">corefarm</a><ul>
+<li class="toctree-l2"><a class="reference internal" href="configuration/corefarm.html#wrapper">Wrapper</a></li>
+<li class="toctree-l2"><a class="reference internal" href="configuration/corefarm.html#msvc-drivers">MSVC drivers</a></li>
+<li class="toctree-l2"><a class="reference internal" href="configuration/corefarm.html#run-linux"><code class="docutils literal notranslate"><span class="pre">run</span></code> (Linux)</a><ul>
+<li class="toctree-l3"><a class="reference internal" href="configuration/corefarm.html#remote-tools-allow-list">Remote tools (allow list)</a></li>
+<li class="toctree-l3"><a class="reference internal" href="configuration/corefarm.html#tests">Tests</a></li>
+<li class="toctree-l3"><a class="reference internal" href="configuration/corefarm.html#excluded-programs">Excluded programs</a></li>
+<li class="toctree-l3"><a class="reference internal" href="configuration/corefarm.html#limits">Limits</a></li>
+</ul>
+</li>
+<li class="toctree-l2"><a class="reference internal" href="configuration/corefarm.html#tasks"><code class="docutils literal notranslate"><span class="pre">tasks</span></code></a></li>
+<li class="toctree-l2"><a class="reference internal" href="configuration/corefarm.html#cache"><code class="docutils literal notranslate"><span class="pre">cache</span></code></a></li>
+<li class="toctree-l2"><a class="reference internal" href="configuration/corefarm.html#cache-serve"><code class="docutils literal notranslate"><span class="pre">cache</span> <span class="pre">serve</span></code></a></li>
+<li class="toctree-l2"><a class="reference internal" href="configuration/corefarm.html#certs"><code class="docutils literal notranslate"><span class="pre">certs</span></code></a></li>
+<li class="toctree-l2"><a class="reference internal" href="configuration/corefarm.html#options">Options</a></li>
+<li class="toctree-l2"><a class="reference internal" href="configuration/corefarm.html#environment">Environment</a></li>
+</ul>
+</li>
+<li class="toctree-l1"><a class="reference internal" href="configuration/corefarmd.html">corefarmd</a><ul>
+<li class="toctree-l2"><a class="reference internal" href="configuration/corefarmd.html#options">Options</a></li>
+<li class="toctree-l2"><a class="reference internal" href="configuration/corefarmd.html#behaviour">Behaviour</a></li>
+<li class="toctree-l2"><a class="reference internal" href="configuration/corefarmd.html#log-format">Log format</a></li>
+<li class="toctree-l2"><a class="reference internal" href="configuration/corefarmd.html#choosing-slot-counts">Choosing slot counts</a></li>
+</ul>
+</li>
+<li class="toctree-l1"><a class="reference internal" href="configuration/corefarm-helper.html">corefarm-helper</a><ul>
+<li class="toctree-l2"><a class="reference internal" href="configuration/corefarm-helper.html#options">Options</a></li>
+<li class="toctree-l2"><a class="reference internal" href="configuration/corefarm-helper.html#startup">Startup</a></li>
+<li class="toctree-l2"><a class="reference internal" href="configuration/corefarm-helper.html#pausing">Pausing</a></li>
+<li class="toctree-l2"><a class="reference internal" href="configuration/corefarm-helper.html#status-pause-and-resume">Status, pause and resume</a></li>
+<li class="toctree-l2"><a class="reference internal" href="configuration/corefarm-helper.html#windows-service">Windows service</a></li>
+<li class="toctree-l2"><a class="reference internal" href="configuration/corefarm-helper.html#disk-usage">Disk usage</a></li>
+<li class="toctree-l2"><a class="reference internal" href="configuration/corefarm-helper.html#several-initiators">Several initiators</a></li>
+</ul>
+</li>
+<li class="toctree-l1"><a class="reference internal" href="configuration/corefarm-coordinator.html">corefarm-coordinator</a><ul>
+<li class="toctree-l2"><a class="reference internal" href="configuration/corefarm-coordinator.html#options">Options</a></li>
+<li class="toctree-l2"><a class="reference internal" href="configuration/corefarm-coordinator.html#startup">Startup</a></li>
+<li class="toctree-l2"><a class="reference internal" href="configuration/corefarm-coordinator.html#connecting-helpers-and-initiators">Connecting helpers and initiators</a></li>
+<li class="toctree-l2"><a class="reference internal" href="configuration/corefarm-coordinator.html#web-ui">Web UI</a></li>
+<li class="toctree-l2"><a class="reference internal" href="configuration/corefarm-coordinator.html#machine-dialog">Machine dialog</a></li>
+<li class="toctree-l2"><a class="reference internal" href="configuration/corefarm-coordinator.html#farm-settings">Farm settings</a></li>
+<li class="toctree-l2"><a class="reference internal" href="configuration/corefarm-coordinator.html#pools">Pools</a></li>
+<li class="toctree-l2"><a class="reference internal" href="configuration/corefarm-coordinator.html#fair-share-and-priorities">Fair share and priorities</a></li>
+<li class="toctree-l2"><a class="reference internal" href="configuration/corefarm-coordinator.html#history-and-statistics">History and statistics</a></li>
+<li class="toctree-l2"><a class="reference internal" href="configuration/corefarm-coordinator.html#login-and-roles">Login and roles</a></li>
+<li class="toctree-l2"><a class="reference internal" href="configuration/corefarm-coordinator.html#audit-log">Audit log</a></li>
+<li class="toctree-l2"><a class="reference internal" href="configuration/corefarm-coordinator.html#autoscaling-hooks">Autoscaling hooks</a></li>
+<li class="toctree-l2"><a class="reference internal" href="configuration/corefarm-coordinator.html#several-coordinators-failover">Several coordinators (failover)</a></li>
+<li class="toctree-l2"><a class="reference internal" href="configuration/corefarm-coordinator.html#json-api">JSON API</a><ul>
+<li class="toctree-l3"><a class="reference internal" href="configuration/corefarm-coordinator.html#get-api-state"><code class="docutils literal notranslate"><span class="pre">GET</span> <span class="pre">/api/state</span></code></a></li>
+<li class="toctree-l3"><a class="reference internal" href="configuration/corefarm-coordinator.html#get-api-builds-id"><code class="docutils literal notranslate"><span class="pre">GET</span> <span class="pre">/api/builds/{id}</span></code></a></li>
+<li class="toctree-l3"><a class="reference internal" href="configuration/corefarm-coordinator.html#get-api-helpers-name-history"><code class="docutils literal notranslate"><span class="pre">GET</span> <span class="pre">/api/helpers/{name}/history</span></code></a></li>
+<li class="toctree-l3"><a class="reference internal" href="configuration/corefarm-coordinator.html#get-api-stats"><code class="docutils literal notranslate"><span class="pre">GET</span> <span class="pre">/api/stats</span></code></a></li>
+<li class="toctree-l3"><a class="reference internal" href="configuration/corefarm-coordinator.html#get-api-builds-json"><code class="docutils literal notranslate"><span class="pre">GET</span> <span class="pre">/api/builds.json</span></code></a></li>
+<li class="toctree-l3"><a class="reference internal" href="configuration/corefarm-coordinator.html#post-api-helpers-name"><code class="docutils literal notranslate"><span class="pre">POST</span> <span class="pre">/api/helpers/{name}</span></code></a></li>
+<li class="toctree-l3"><a class="reference internal" href="configuration/corefarm-coordinator.html#post-api-initiators-name"><code class="docutils literal notranslate"><span class="pre">POST</span> <span class="pre">/api/initiators/{name}</span></code></a></li>
+<li class="toctree-l3"><a class="reference internal" href="configuration/corefarm-coordinator.html#post-api-settings"><code class="docutils literal notranslate"><span class="pre">POST</span> <span class="pre">/api/settings</span></code></a></li>
+</ul>
+</li>
+<li class="toctree-l2"><a class="reference internal" href="configuration/corefarm-coordinator.html#state-file">State file</a></li>
+<li class="toctree-l2"><a class="reference internal" href="configuration/corefarm-coordinator.html#security">Security</a></li>
+</ul>
+</li>
+<li class="toctree-l1"><a class="reference internal" href="configuration/config-file.html">Configuration file</a><ul>
+<li class="toctree-l2"><a class="reference internal" href="configuration/config-file.html#where-it-is-read-from">Where it is read from</a></li>
+<li class="toctree-l2"><a class="reference internal" href="configuration/config-file.html#additional-files">Additional files</a></li>
+<li class="toctree-l2"><a class="reference internal" href="configuration/config-file.html#precedence">Precedence</a></li>
+<li class="toctree-l2"><a class="reference internal" href="configuration/config-file.html#errors">Errors</a></li>
+<li class="toctree-l2"><a class="reference internal" href="configuration/config-file.html#paths">Paths</a></li>
+<li class="toctree-l2"><a class="reference internal" href="configuration/config-file.html#example">Example</a></li>
+<li class="toctree-l2"><a class="reference internal" href="configuration/config-file.html#reference">Reference</a><ul>
+<li class="toctree-l3"><a class="reference internal" href="configuration/config-file.html#daemon"><code class="docutils literal notranslate"><span class="pre">[daemon]</span></code></a></li>
+<li class="toctree-l3"><a class="reference internal" href="configuration/config-file.html#helper"><code class="docutils literal notranslate"><span class="pre">[helper]</span></code></a></li>
+<li class="toctree-l3"><a class="reference internal" href="configuration/config-file.html#cache"><code class="docutils literal notranslate"><span class="pre">[cache]</span></code></a></li>
+<li class="toctree-l3"><a class="reference internal" href="configuration/config-file.html#coordinator"><code class="docutils literal notranslate"><span class="pre">[coordinator]</span></code></a></li>
+</ul>
+</li>
+<li class="toctree-l2"><a class="reference internal" href="configuration/config-file.html#examples">Examples</a></li>
+</ul>
+</li>
+<li class="toctree-l1"><a class="reference internal" href="configuration/environment.html">Environment variables</a><ul>
+<li class="toctree-l2"><a class="reference internal" href="configuration/environment.html#set-internally">Set internally</a></li>
+<li class="toctree-l2"><a class="reference internal" href="configuration/environment.html#autoscale-commands">Autoscale commands</a></li>
+</ul>
+</li>
+<li class="toctree-l1"><a class="reference internal" href="configuration/services.html">Running as services</a><ul>
+<li class="toctree-l2"><a class="reference internal" href="configuration/services.html#helper-systemd-system-service">Helper (systemd system service)</a></li>
+<li class="toctree-l2"><a class="reference internal" href="configuration/services.html#coordinator-systemd-system-service">Coordinator (systemd system service)</a></li>
+<li class="toctree-l2"><a class="reference internal" href="configuration/services.html#shared-cache-server-systemd-system-service">Shared cache server (systemd system service)</a></li>
+<li class="toctree-l2"><a class="reference internal" href="configuration/services.html#daemon-systemd-user-service">Daemon (systemd user service)</a></li>
+<li class="toctree-l2"><a class="reference internal" href="configuration/services.html#macos-launchd">macOS (launchd)</a></li>
+<li class="toctree-l2"><a class="reference internal" href="configuration/services.html#windows">Windows</a></li>
+</ul>
+</li>
+</ul>
+<p class="caption" role="heading"><span class="caption-text">Examples</span></p>
+<ul>
+<li class="toctree-l1"><a class="reference internal" href="examples/single-machine.html">Try it on one machine</a><ul>
+<li class="toctree-l2"><a class="reference internal" href="examples/single-machine.html#try-compile-mode">Try compile mode</a></li>
+<li class="toctree-l2"><a class="reference internal" href="examples/single-machine.html#see-a-fallback">See a fallback</a></li>
+<li class="toctree-l2"><a class="reference internal" href="examples/single-machine.html#clean-up">Clean up</a></li>
+</ul>
+</li>
+<li class="toctree-l1"><a class="reference internal" href="examples/build-systems.html">Build systems</a><ul>
+<li class="toctree-l2"><a class="reference internal" href="examples/build-systems.html#make">make</a></li>
+<li class="toctree-l2"><a class="reference internal" href="examples/build-systems.html#cmake-with-ninja">CMake with Ninja</a></li>
+<li class="toctree-l2"><a class="reference internal" href="examples/build-systems.html#cmake-with-makefiles">CMake with Makefiles</a></li>
+<li class="toctree-l2"><a class="reference internal" href="examples/build-systems.html#meson">Meson</a></li>
+<li class="toctree-l2"><a class="reference internal" href="examples/build-systems.html#autotools">Autotools</a></li>
+<li class="toctree-l2"><a class="reference internal" href="examples/build-systems.html#the-linux-kernel">The Linux kernel</a></li>
+<li class="toctree-l2"><a class="reference internal" href="examples/build-systems.html#cargo-projects-with-c-dependencies">Cargo projects with C dependencies</a></li>
+<li class="toctree-l2"><a class="reference internal" href="examples/build-systems.html#bazel-buck-and-other-hermetic-build-tools">Bazel, Buck and other hermetic build tools</a></li>
+<li class="toctree-l2"><a class="reference internal" href="examples/build-systems.html#ccache">ccache</a></li>
+</ul>
+</li>
+<li class="toctree-l1"><a class="reference internal" href="examples/llvm.html">How to build LLVM</a></li>
+<li class="toctree-l1"><a class="reference internal" href="examples/team-farm.html">A team farm with TLS</a><ul>
+<li class="toctree-l2"><a class="reference internal" href="examples/team-farm.html#set-up-the-coordinator">1. Set up the coordinator</a></li>
+<li class="toctree-l2"><a class="reference internal" href="examples/team-farm.html#add-all-other-machines">2. Add all other machines</a></li>
+<li class="toctree-l2"><a class="reference internal" href="examples/team-farm.html#settings-for-each-machine">3. Settings for each machine</a></li>
+<li class="toctree-l2"><a class="reference internal" href="examples/team-farm.html#share-the-farm">4. Share the farm</a></li>
+<li class="toctree-l2"><a class="reference internal" href="examples/team-farm.html#shared-sdks">5. Shared SDKs</a></li>
+<li class="toctree-l2"><a class="reference internal" href="examples/team-farm.html#build">6. Build</a></li>
+<li class="toctree-l2"><a class="reference internal" href="examples/team-farm.html#day-to-day">Day-to-day</a></li>
+<li class="toctree-l2"><a class="reference internal" href="examples/team-farm.html#a-standby-coordinator">A standby coordinator</a></li>
+<li class="toctree-l2"><a class="reference internal" href="examples/team-farm.html#without-a-coordinator">Without a coordinator</a></li>
+<li class="toctree-l2"><a class="reference internal" href="examples/team-farm.html#checklist">Checklist</a></li>
+</ul>
+</li>
+<li class="toctree-l1"><a class="reference internal" href="examples/mixed-os.html">Mixed operating systems</a><ul>
+<li class="toctree-l2"><a class="reference internal" href="examples/mixed-os.html#how-the-target-is-chosen">How the target is chosen</a></li>
+<li class="toctree-l2"><a class="reference internal" href="examples/mixed-os.html#example-linux-helper-for-macos-developers">Example: Linux helper for macOS developers</a></li>
+<li class="toctree-l2"><a class="reference internal" href="examples/mixed-os.html#example-windows-developers">Example: Windows developers</a></li>
+<li class="toctree-l2"><a class="reference internal" href="examples/mixed-os.html#example-windows-developers-with-a-cross-gcc-sdk">Example: Windows developers with a cross-GCC SDK</a></li>
+<li class="toctree-l2"><a class="reference internal" href="examples/mixed-os.html#same-compiler-versions">Same compiler versions</a></li>
+</ul>
+</li>
+<li class="toctree-l1"><a class="reference internal" href="examples/visual-studio.html">Visual Studio and MSVC</a><ul>
+<li class="toctree-l2"><a class="reference internal" href="examples/visual-studio.html#what-a-helper-needs">What a helper needs</a></li>
+<li class="toctree-l2"><a class="reference internal" href="examples/visual-studio.html#cmake-with-ninja">CMake with Ninja</a></li>
+<li class="toctree-l2"><a class="reference internal" href="examples/visual-studio.html#msbuild-and-visual-studio">MSBuild and Visual Studio</a></li>
+<li class="toctree-l2"><a class="reference internal" href="examples/visual-studio.html#what-changes-in-the-build">What changes in the build</a></li>
+<li class="toctree-l2"><a class="reference internal" href="examples/visual-studio.html#what-stays-local">What stays local</a></li>
+<li class="toctree-l2"><a class="reference internal" href="examples/visual-studio.html#result-cache">Result cache</a></li>
+<li class="toctree-l2"><a class="reference internal" href="examples/visual-studio.html#limitations">Limitations</a></li>
+</ul>
+</li>
+<li class="toctree-l1"><a class="reference internal" href="examples/code-generators.html">Distributing other tools</a><ul>
+<li class="toctree-l2"><a class="reference internal" href="examples/code-generators.html#which-tools-qualify">Which tools qualify</a></li>
+<li class="toctree-l2"><a class="reference internal" href="examples/code-generators.html#example-protobuf">Example: protobuf</a></li>
+<li class="toctree-l2"><a class="reference internal" href="examples/code-generators.html#example-several-tools">Example: several tools</a></li>
+<li class="toctree-l2"><a class="reference internal" href="examples/code-generators.html#without-corefarm-run">Without <code class="docutils literal notranslate"><span class="pre">corefarm</span> <span class="pre">run</span></code></a></li>
+<li class="toctree-l2"><a class="reference internal" href="examples/code-generators.html#example-a-shell-script">Example: a shell script</a></li>
+<li class="toctree-l2"><a class="reference internal" href="examples/code-generators.html#not-suitable">Not suitable</a></li>
+</ul>
+</li>
+<li class="toctree-l1"><a class="reference internal" href="examples/ci.html">Continuous integration</a><ul>
+<li class="toctree-l2"><a class="reference internal" href="examples/ci.html#credentials">Credentials</a></li>
+<li class="toctree-l2"><a class="reference internal" href="examples/ci.html#cache-warm-up">Cache warm-up</a></li>
+<li class="toctree-l2"><a class="reference internal" href="examples/ci.html#github-actions">GitHub Actions</a></li>
+<li class="toctree-l2"><a class="reference internal" href="examples/ci.html#gitlab-ci">GitLab CI</a></li>
+<li class="toctree-l2"><a class="reference internal" href="examples/ci.html#jenkins">Jenkins</a></li>
+<li class="toctree-l2"><a class="reference internal" href="examples/ci.html#tips">Tips</a></li>
+</ul>
+</li>
+<li class="toctree-l1"><a class="reference internal" href="examples/cloud-bursting.html">Cloud bursting</a><ul>
+<li class="toctree-l2"><a class="reference internal" href="examples/cloud-bursting.html#how-it-works">How it works</a></li>
+<li class="toctree-l2"><a class="reference internal" href="examples/cloud-bursting.html#coordinator">Coordinator</a></li>
+<li class="toctree-l2"><a class="reference internal" href="examples/cloud-bursting.html#cloud-helpers">Cloud helpers</a></li>
+<li class="toctree-l2"><a class="reference internal" href="examples/cloud-bursting.html#scale-up">Scale up</a></li>
+<li class="toctree-l2"><a class="reference internal" href="examples/cloud-bursting.html#scale-down">Scale down</a></li>
+<li class="toctree-l2"><a class="reference internal" href="examples/cloud-bursting.html#tips">Tips</a></li>
+</ul>
+</li>
+</ul>
+<p class="caption" role="heading"><span class="caption-text">Reference</span></p>
+<ul>
+<li class="toctree-l1"><a class="reference internal" href="troubleshooting.html">Troubleshooting</a><ul>
+<li class="toctree-l2"><a class="reference internal" href="troubleshooting.html#problems-that-doctor-finds">Problems that doctor finds</a></li>
+<li class="toctree-l2"><a class="reference internal" href="troubleshooting.html#nothing-runs-remotely">Nothing runs remotely</a></li>
+<li class="toctree-l2"><a class="reference internal" href="troubleshooting.html#fallback-messages">Fallback messages</a></li>
+<li class="toctree-l2"><a class="reference internal" href="troubleshooting.html#helper-says-sandbox-no">Helper says <code class="docutils literal notranslate"><span class="pre">sandbox:</span> <span class="pre">no</span></code></a></li>
+<li class="toctree-l2"><a class="reference internal" href="troubleshooting.html#network-namespace-problems">Network namespace problems</a></li>
+<li class="toctree-l2"><a class="reference internal" href="troubleshooting.html#exec-jobs-are-slow">Exec jobs are slow</a></li>
+<li class="toctree-l2"><a class="reference internal" href="troubleshooting.html#msvc-compiles">MSVC compiles</a></li>
+<li class="toctree-l2"><a class="reference internal" href="troubleshooting.html#results-differ-from-local-builds">Results differ from local builds</a></li>
+<li class="toctree-l2"><a class="reference internal" href="troubleshooting.html#reporting-bugs">Reporting bugs</a></li>
+</ul>
+</li>
+<li class="toctree-l1"><a class="reference internal" href="development.html">Development</a><ul>
+<li class="toctree-l2"><a class="reference internal" href="development.html#building">Building</a></li>
+<li class="toctree-l2"><a class="reference internal" href="development.html#tests">Tests</a></li>
+<li class="toctree-l2"><a class="reference internal" href="development.html#documentation">Documentation</a></li>
+<li class="toctree-l2"><a class="reference internal" href="development.html#layout">Layout</a></li>
+<li class="toctree-l2"><a class="reference internal" href="development.html#protocol">Protocol</a></li>
+<li class="toctree-l2"><a class="reference internal" href="development.html#exec-mode-internals">Exec mode internals</a></li>
+<li class="toctree-l2"><a class="reference internal" href="development.html#design-boundary-caching-and-interception">Design boundary: caching and interception</a></li>
+<li class="toctree-l2"><a class="reference internal" href="development.html#releases">Releases</a></li>
+</ul>
+</li>
+<li class="toctree-l1"><a class="reference internal" href="limitations.html">Known limitations</a></li>
+</ul>
+
+        </div>
+      </div>
+    </nav>
+
+    <section data-toggle="wy-nav-shift" class="wy-nav-content-wrap"><nav class="wy-nav-top" aria-label="Mobile navigation menu" >
+          <i data-toggle="wy-nav-top" class="fa fa-bars"></i>
+          <a href="index.html">corefarm</a>
+      </nav>
+
+      <div class="wy-nav-content">
+        <div class="rst-content">
+          <div role="navigation" aria-label="Page navigation">
+  <ul class="wy-breadcrumbs">
+      <li><a href="index.html" class="icon icon-home" aria-label="Home"></a></li>
+      <li class="breadcrumb-item active">Result cache</li>
+      <li class="wy-breadcrumbs-aside">
+              <a href="https://github.com/thorsten-klein/corefarm/blob/develop/doc/cache.rst" class="fa fa-github"> Edit on GitHub</a>
+      </li>
+  </ul>
+  <hr/>
+</div>
+          <div role="main" class="document" itemscope="itemscope" itemtype="http://schema.org/Article">
+           <div itemprop="articleBody">
+             
+  <section id="result-cache">
+<h1>Result cache<a class="headerlink" href="#result-cache" title="Link to this heading"></a></h1>
+<p>The result cache keeps the object file of every successful compile. When the
+same compile comes up again (after <code class="docutils literal notranslate"><span class="pre">make</span> <span class="pre">clean</span></code>, on another branch, in a
+second checkout), corefarm writes the stored object file instead of
+compiling, on your machine and in a fraction of the time.</p>
+<p>The cache is off by default. It works with or without <code class="docutils literal notranslate"><span class="pre">corefarmd</span></code> and
+helpers: the lookup happens in <code class="docutils literal notranslate"><span class="pre">corefarm</span></code> before a job is scheduled, so a
+hit never takes a slot.</p>
+<p>A team can add a <a class="reference internal" href="#shared-cache"><span class="std std-ref">shared cache server</span></a>: CI fills it,
+and developers get hits for code they have never compiled themselves.</p>
+<section id="enabling-it">
+<h2>Enabling it<a class="headerlink" href="#enabling-it" title="Link to this heading"></a></h2>
+<p>Set <span class="target" id="index-0"></span><a class="reference internal" href="configuration/environment.html#envvar-COREFARM_CACHE"><code class="xref std std-envvar docutils literal notranslate"><span class="pre">COREFARM_CACHE</span></code></a> for your builds:</p>
+<div class="highlight-console notranslate"><div class="highlight"><pre><span></span><span class="gp">$ </span><span class="nv">COREFARM_CACHE</span><span class="o">=</span><span class="m">1</span><span class="w"> </span>/opt/corefarm/corefarm<span class="w"> </span>run<span class="w"> </span>--<span class="w"> </span>make<span class="w"> </span>-j64
+<span class="gp">$ </span><span class="nv">COREFARM_CACHE</span><span class="o">=</span><span class="m">1</span><span class="w"> </span>make<span class="w"> </span>-j64<span class="w"> </span><span class="nv">CC</span><span class="o">=</span><span class="s2">"/opt/corefarm/corefarm gcc"</span><span class="w"> </span><span class="nv">CXX</span><span class="o">=</span><span class="s2">"/opt/corefarm/corefarm g++"</span>
+</pre></div>
+</div>
+<p>or switch it on for good in the <a class="reference internal" href="configuration/config-file.html"><span class="doc">configuration file</span></a>:</p>
+<div class="highlight-toml notranslate"><div class="highlight"><pre><span></span><span class="k">[cache]</span>
+<span class="n">enabled</span><span class="w"> </span><span class="o">=</span><span class="w"> </span><span class="kc">true</span>
+<span class="c1"># dir = "/home/me/.cache/corefarm/results"</span>
+<span class="c1"># size_mb = 5120</span>
+</pre></div>
+</div>
+<p><code class="docutils literal notranslate"><span class="pre">COREFARM_CACHE=0</span></code> switches it off for one build even if the file enables
+it. Configuring a <a class="reference internal" href="#shared-cache"><span class="std std-ref">shared cache</span></a> switches the cache on as
+well, unless <code class="docutils literal notranslate"><span class="pre">COREFARM_CACHE=0</span></code> or <code class="docutils literal notranslate"><span class="pre">enabled</span> <span class="pre">=</span> <span class="pre">false</span></code> says otherwise.</p>
+<table class="docutils align-default">
+<colgroup>
+<col style="width: 25.0%" />
+<col style="width: 25.0%" />
+<col style="width: 50.0%" />
+</colgroup>
+<thead>
+<tr class="row-odd"><th class="head"><p>Variable</p></th>
+<th class="head"><p><code class="docutils literal notranslate"><span class="pre">[cache]</span></code> key</p></th>
+<th class="head"><p>Meaning</p></th>
+</tr>
+</thead>
+<tbody>
+<tr class="row-even"><td><p><span class="target" id="index-1"></span><a class="reference internal" href="configuration/environment.html#envvar-COREFARM_CACHE"><code class="xref std std-envvar docutils literal notranslate"><span class="pre">COREFARM_CACHE</span></code></a></p></td>
+<td><p><code class="docutils literal notranslate"><span class="pre">enabled</span></code></p></td>
+<td><p>On when set to anything but <code class="docutils literal notranslate"><span class="pre">0</span></code> or empty. Default: off.</p></td>
+</tr>
+<tr class="row-odd"><td><p><span class="target" id="index-2"></span><a class="reference internal" href="configuration/environment.html#envvar-COREFARM_CACHE_DIR"><code class="xref std std-envvar docutils literal notranslate"><span class="pre">COREFARM_CACHE_DIR</span></code></a></p></td>
+<td><p><code class="docutils literal notranslate"><span class="pre">dir</span></code></p></td>
+<td><p>Cache directory. Default: <code class="docutils literal notranslate"><span class="pre">$XDG_CACHE_HOME/corefarm/results</span></code>, else
+<code class="docutils literal notranslate"><span class="pre">~/.cache/corefarm/results</span></code> (Windows:
+<code class="docutils literal notranslate"><span class="pre">%LOCALAPPDATA%\corefarm\results</span></code>).</p></td>
+</tr>
+<tr class="row-even"><td><p><span class="target" id="index-3"></span><a class="reference internal" href="configuration/environment.html#envvar-COREFARM_CACHE_SIZE"><code class="xref std std-envvar docutils literal notranslate"><span class="pre">COREFARM_CACHE_SIZE</span></code></a></p></td>
+<td><p><code class="docutils literal notranslate"><span class="pre">size_mb</span></code></p></td>
+<td><p>Size limit in MB. Default: 5120.</p></td>
+</tr>
+</tbody>
+</table>
+<p>When the cache grows beyond its limit, the least recently used entries are
+removed until it is at 80 % of the limit. The check runs on about one store
+in 64, so the cache can briefly exceed the limit.</p>
+</section>
+<section id="what-is-cached">
+<h2>What is cached<a class="headerlink" href="#what-is-cached" title="Link to this heading"></a></h2>
+<ul class="simple">
+<li><p>Compiles that corefarm could distribute: gcc and clang (and their versioned
+or cross-prefixed names) with <code class="docutils literal notranslate"><span class="pre">-c</span></code>, a C or C++ source and none of the
+options that make a compile local-only (<code class="docutils literal notranslate"><span class="pre">-E</span></code>, <code class="docutils literal notranslate"><span class="pre">-S</span></code>, <code class="docutils literal notranslate"><span class="pre">-x</span></code>, <code class="docutils literal notranslate"><span class="pre">&#64;file</span></code>,
+<code class="docutils literal notranslate"><span class="pre">-save-temps</span></code>, <code class="docutils literal notranslate"><span class="pre">-march=native</span></code>, …; see <a class="reference internal" href="concepts.html"><span class="doc">How it works</span></a>).</p></li>
+<li><p>MSVC compiles (<code class="docutils literal notranslate"><span class="pre">cl</span></code>, <code class="docutils literal notranslate"><span class="pre">clang-cl</span></code>) that corefarm could distribute, with
+their own key; see <a class="reference internal" href="examples/visual-studio.html"><span class="doc">Visual Studio and MSVC</span></a>.</p></li>
+<li><p>Only successful compiles (exit code 0). Failed compiles always run again.</p></li>
+<li><p>The object file plus the compiler’s stdout and stderr, so warnings show up
+again on a hit.</p></li>
+</ul>
+<p>Dependency files (<code class="docutils literal notranslate"><span class="pre">-MD</span></code>, <code class="docutils literal notranslate"><span class="pre">-MMD</span></code>) are written by the local preprocessing
+step on every run, so they are up to date on hits too.</p>
+<p>Each hit is reported to <code class="docutils literal notranslate"><span class="pre">corefarmd</span></code> (when it runs), which logs
+<code class="docutils literal notranslate"><span class="pre">[corefarmd]</span> <span class="pre">cached</span> <span class="pre">src/main.c</span></code> and counts it in the coordinator’s build
+monitor.</p>
+<div class="admonition note">
+<p class="admonition-title">Note</p>
+<p>To compute the key, corefarm preprocesses every cacheable compile on your
+machine, also in exec mode, where it otherwise wouldn’t. That costs some
+initiator CPU on misses. In compile mode, the preprocessed source is
+reused for the remote compile.</p>
+</div>
+</section>
+<section id="the-cache-key">
+<h2>The cache key<a class="headerlink" href="#the-cache-key" title="Link to this heading"></a></h2>
+<p>A cache entry is found by a hash of everything that determines the object
+file, in the style of ccache’s preprocessor mode:</p>
+<ul class="simple">
+<li><p>the cache format version,</p></li>
+<li><p>the <strong>compiler identity</strong>: a hash of the compiler binary (as found in
+<code class="docutils literal notranslate"><span class="pre">PATH</span></code>) and the output of <code class="docutils literal notranslate"><span class="pre">&lt;compiler&gt;</span> <span class="pre">--version</span></code> (with any
+<code class="docutils literal notranslate"><span class="pre">--target</span></code> option), so a compiler update or a different target never
+hits old entries,</p></li>
+<li><p>the <strong>language</strong> (C or C++),</p></li>
+<li><p>the <strong>compile options</strong> that aren’t preprocessor options, in order:
+<code class="docutils literal notranslate"><span class="pre">-O2</span></code>, <code class="docutils literal notranslate"><span class="pre">-g</span></code>, <code class="docutils literal notranslate"><span class="pre">-W...</span></code>, <code class="docutils literal notranslate"><span class="pre">-f...</span></code>, <code class="docutils literal notranslate"><span class="pre">-std=...</span></code> and so on. Preprocessor
+options (<code class="docutils literal notranslate"><span class="pre">-I</span></code>, <code class="docutils literal notranslate"><span class="pre">-D</span></code>, <code class="docutils literal notranslate"><span class="pre">-include</span></code>, <code class="docutils literal notranslate"><span class="pre">-MF</span></code>, …) and the source and
+output paths are left out: their effect is in the preprocessed source,</p></li>
+<li><p>the <strong>working directory</strong>, only when debug info records it: with <code class="docutils literal notranslate"><span class="pre">-g</span></code>
+(other than <code class="docutils literal notranslate"><span class="pre">-g0</span></code>) and no <code class="docutils literal notranslate"><span class="pre">-fdebug-prefix-map</span></code>, <code class="docutils literal notranslate"><span class="pre">-ffile-prefix-map</span></code>
+or <code class="docutils literal notranslate"><span class="pre">-fdebug-compilation-dir</span></code>,</p></li>
+<li><p>a hash of the <strong>preprocessed source</strong>, which contains every included header
+and every macro expansion.</p></li>
+</ul>
+<p>Consequences:</p>
+<ul class="simple">
+<li><p>Changes that leave the preprocessed source unchanged still hit, for
+example editing a comment without adding or removing lines.</p></li>
+<li><p>Moving the object file (<code class="docutils literal notranslate"><span class="pre">-o</span></code>) doesn’t matter.</p></li>
+<li><p>The preprocessed source records header paths as the compiler found them.
+With absolute <code class="docutils literal notranslate"><span class="pre">-I</span></code> paths, checkouts in different directories get
+different keys. So do builds with <code class="docutils literal notranslate"><span class="pre">-g</span></code>: their key includes the working
+directory, or the <code class="docutils literal notranslate"><span class="pre">-ffile-prefix-map</span></code>/<code class="docutils literal notranslate"><span class="pre">-fdebug-prefix-map</span></code> option,
+which usually contains it.</p></li>
+<li><p>Environment variables are not part of the key.</p></li>
+</ul>
+<p>Interception never feeds the key. In exec mode a job’s file accesses are
+observed, but a hit must not depend on having seen every one of them, so the
+key is computed from the command line and the preprocessed source only.
+<code class="docutils literal notranslate"><span class="pre">corefarm</span> <span class="pre">run</span></code> just routes compiles to <code class="docutils literal notranslate"><span class="pre">corefarm</span></code>; whether a compile is
+cached is decided the same way for the wrapper and for interception.</p>
+</section>
+<section id="options-that-are-never-cached">
+<h2>Options that are never cached<a class="headerlink" href="#options-that-are-never-cached" title="Link to this heading"></a></h2>
+<p>Compiles with these options run normally and are not stored, because their
+results can’t be reproduced from the key (they write extra files next to the
+object, or embed the output path or command line):</p>
+<ul class="simple">
+<li><p><code class="docutils literal notranslate"><span class="pre">--coverage</span></code>, <code class="docutils literal notranslate"><span class="pre">-ftest-coverage</span></code>, <code class="docutils literal notranslate"><span class="pre">-fprofile-arcs</span></code>, <code class="docutils literal notranslate"><span class="pre">-fprofile-*</span></code>,</p></li>
+<li><p><code class="docutils literal notranslate"><span class="pre">-gsplit-dwarf</span></code>,</p></li>
+<li><p><code class="docutils literal notranslate"><span class="pre">-frecord-*</span></code> (such as <code class="docutils literal notranslate"><span class="pre">-frecord-gcc-switches</span></code>),</p></li>
+<li><p><code class="docutils literal notranslate"><span class="pre">-fdump-*</span></code>,</p></li>
+<li><p><code class="docutils literal notranslate"><span class="pre">-MJ</span></code> (also joined, as <code class="docutils literal notranslate"><span class="pre">-MJfile</span></code>),</p></li>
+<li><p><code class="docutils literal notranslate"><span class="pre">-fcrash-diagnostics*</span></code>,</p></li>
+<li><p><code class="docutils literal notranslate"><span class="pre">-ftime-report</span></code>, <code class="docutils literal notranslate"><span class="pre">-ftime-trace*</span></code>.</p></li>
+</ul>
+</section>
+<section id="corefarm-cache">
+<h2><code class="docutils literal notranslate"><span class="pre">corefarm</span> <span class="pre">cache</span></code><a class="headerlink" href="#corefarm-cache" title="Link to this heading"></a></h2>
+<div class="highlight-console notranslate"><div class="highlight"><pre><span></span><span class="gp">$ </span>/opt/corefarm/corefarm<span class="w"> </span>cache<span class="w"> </span>stats
+<span class="go">directory: /home/me/.cache/corefarm/results</span>
+<span class="go">enabled:   yes</span>
+<span class="go">entries:   1834</span>
+<span class="go">size:      412.7 MiB of 5120 MiB</span>
+<span class="go">hits:      5210 local, 1834 shared</span>
+<span class="go">misses:    402</span>
+<span class="go">shared:    https://cache.example.com:7710 (read-only)</span>
+<span class="go">uploads:   0</span>
+<span class="go">errors:    0 (shared cache unreachable or refused)</span>
+<span class="gp">$ </span>/opt/corefarm/corefarm<span class="w"> </span>cache<span class="w"> </span>clear
+<span class="go">cleared /home/me/.cache/corefarm/results</span>
+</pre></div>
+</div>
+<p><code class="docutils literal notranslate"><span class="pre">stats</span></code> is the default. Both commands also work while the cache is
+switched off, on the directory it would use. The counters (hits, misses,
+uploads, errors) count since the last <code class="docutils literal notranslate"><span class="pre">clear</span></code>; <code class="docutils literal notranslate"><span class="pre">shared</span></code> hits are entries
+downloaded from the shared cache.</p>
+</section>
+<section id="shared-cache-server">
+<span id="shared-cache"></span><h2>Shared cache server<a class="headerlink" href="#shared-cache-server" title="Link to this heading"></a></h2>
+<p><code class="docutils literal notranslate"><span class="pre">corefarm</span> <span class="pre">cache</span> <span class="pre">serve</span></code> runs a cache server that many machines share. It
+stores the same entries under the same keys as the local cache; the keys are
+still computed by each client from the compiler, the options and the
+preprocessed source, so the server never needs a compiler or the sources.</p>
+<p>With a shared cache configured, each cacheable compile goes through:</p>
+<ol class="arabic simple">
+<li><p>the <strong>local cache</strong>: a hit is answered right away,</p></li>
+<li><p>the <strong>shared cache</strong>: a hit is written to the local cache too, so the
+next build doesn’t need the network,</p></li>
+<li><p>the <strong>compile</strong> (locally or on a helper). When it succeeds, the result is
+stored locally and uploaded to the shared cache, unless the client is
+read-only.</p></li>
+</ol>
+<p>The shared cache can never break or slow down a build much: every problem
+(server down, wrong token, timeout, garbage reply) counts as a miss. The
+client gives up connecting after 2 seconds and waits at most 10 seconds for
+a reply. After a connection problem, it leaves the server alone for 30
+seconds, so an unreachable server costs one timeout, not one per compile.</p>
+<section id="running-the-server">
+<h3>Running the server<a class="headerlink" href="#running-the-server" title="Link to this heading"></a></h3>
+<div class="highlight-console notranslate"><div class="highlight"><pre><span></span><span class="gp">$ </span>openssl<span class="w"> </span>rand<span class="w"> </span>-hex<span class="w"> </span><span class="m">32</span><span class="w"> </span>&gt;<span class="w"> </span>/etc/corefarm/cache-read.tokens
+<span class="gp">$ </span>openssl<span class="w"> </span>rand<span class="w"> </span>-hex<span class="w"> </span><span class="m">32</span><span class="w"> </span>&gt;<span class="w"> </span>/etc/corefarm/cache-write.tokens
+<span class="gp">$ </span>/opt/corefarm/corefarm<span class="w"> </span>cache<span class="w"> </span>serve<span class="w"> </span>--listen<span class="w"> </span><span class="m">0</span>.0.0.0:7710<span class="w"> </span>--dir<span class="w"> </span>/var/lib/corefarm/cache<span class="w"> </span><span class="se">\</span>
+<span class="w">      </span>--max-size<span class="w"> </span><span class="m">51200</span><span class="w"> </span><span class="se">\</span>
+<span class="w">      </span>--read-token-file<span class="w"> </span>/etc/corefarm/cache-read.tokens<span class="w"> </span><span class="se">\</span>
+<span class="w">      </span>--write-token-file<span class="w"> </span>/etc/corefarm/cache-write.tokens<span class="w"> </span><span class="se">\</span>
+<span class="w">      </span>--tls<span class="w"> </span>/etc/corefarm/tls
+<span class="go">[corefarm cache] listening on 0.0.0.0:7710 (dir: /var/lib/corefarm/cache, max: 51200 MiB, tls: yes, reads: token, writes: token)</span>
+</pre></div>
+</div>
+<p>See <a class="reference internal" href="configuration/corefarm.html#cache-serve"><span class="std std-ref">corefarm cache serve</span></a> for all options and
+<a class="reference internal" href="configuration/services.html"><span class="doc">Running as services</span></a> for a systemd unit. The server evicts least
+recently used entries like the local cache, so give it a generous
+<code class="docutils literal notranslate"><span class="pre">--max-size</span></code>: a few times the size of one full build per compiler and
+configuration you want to keep.</p>
+</section>
+<section id="tokens-ci-writes-developers-read">
+<h3>Tokens: CI writes, developers read<a class="headerlink" href="#tokens-ci-writes-developers-read" title="Link to this heading"></a></h3>
+<p>The server knows two kinds of bearer token:</p>
+<ul class="simple">
+<li><p><strong>write tokens</strong> (<code class="docutils literal notranslate"><span class="pre">--write-token-file</span></code>) may upload and download. Without
+this option nobody can upload.</p></li>
+<li><p><strong>read tokens</strong> (<code class="docutils literal notranslate"><span class="pre">--read-token-file</span></code>) may only download. Without this
+option anybody who can reach the server may download.</p></li>
+</ul>
+<p>Token files hold one token per line (<code class="docutils literal notranslate"><span class="pre">#</span></code> starts a comment), so a token can
+be replaced without downtime: add the new one, update the clients, remove
+the old one, restart the server.</p>
+<p>The usual setup gives write tokens to CI only and read tokens to developers:</p>
+<ul class="simple">
+<li><p>CI builds every commit of the main branches from a clean checkout. Its
+results are trustworthy and exactly what developers will build next.</p></li>
+<li><p>Developers’ machines download, but never upload. A developer’s
+experiments, local patches and half-finished changes don’t fill the cache,
+and a compromised workstation can’t plant object files that end up in
+everybody’s builds.</p></li>
+</ul>
+<p>Anyone with a write token can put arbitrary object files into other
+people’s builds, so treat write tokens like deployment credentials.</p>
+<p>A developer’s configuration file:</p>
+<div class="highlight-toml notranslate"><div class="highlight"><pre><span></span><span class="k">[cache]</span>
+<span class="n">remote</span><span class="w"> </span><span class="o">=</span><span class="w"> </span><span class="s2">"https://cache.example.com:7710"</span>
+<span class="n">remote_token</span><span class="w"> </span><span class="o">=</span><span class="w"> </span><span class="s2">"&lt;read token&gt;"</span>
+<span class="n">remote_read_only</span><span class="w"> </span><span class="o">=</span><span class="w"> </span><span class="kc">true</span>
+</pre></div>
+</div>
+<p>and a CI job’s environment:</p>
+<div class="highlight-console notranslate"><div class="highlight"><pre><span></span><span class="gp">$ </span><span class="nb">export</span><span class="w"> </span><span class="nv">COREFARM_CACHE_REMOTE</span><span class="o">=</span>https://cache.example.com:7710
+<span class="gp">$ </span><span class="nb">export</span><span class="w"> </span><span class="nv">COREFARM_CACHE_TOKEN</span><span class="o">=</span><span class="s2">"</span><span class="nv">$CACHE_WRITE_TOKEN</span><span class="s2">"</span><span class="w">     </span><span class="c1"># from the CI secret store</span>
+<span class="gp">$ </span><span class="nb">export</span><span class="w"> </span><span class="nv">COREFARM_CACHE_REMOTE_CA</span><span class="o">=</span>/etc/corefarm/tls/ca.pem
+<span class="gp">$ </span>/opt/corefarm/corefarm<span class="w"> </span>run<span class="w"> </span>--<span class="w"> </span>make<span class="w"> </span>-j64
+</pre></div>
+</div>
+<p><code class="docutils literal notranslate"><span class="pre">remote_read_only</span></code> makes the client skip uploads altogether. Without it, a
+client with a read token still tries to upload, and the server refuses with
+<code class="docutils literal notranslate"><span class="pre">403</span></code> (counted as errors in <code class="docutils literal notranslate"><span class="pre">corefarm</span> <span class="pre">cache</span> <span class="pre">stats</span></code>).</p>
+</section>
+<section id="tls">
+<h3>TLS<a class="headerlink" href="#tls" title="Link to this heading"></a></h3>
+<p>Without <code class="docutils literal notranslate"><span class="pre">--tls</span></code>, the server speaks plain HTTP and tokens travel in clear
+text: only use that on a trusted network. With <code class="docutils literal notranslate"><span class="pre">--tls</span> <span class="pre">DIR</span></code>, the server
+uses <code class="docutils literal notranslate"><span class="pre">DIR/helper.pem</span></code> and <code class="docutils literal notranslate"><span class="pre">DIR/helper.key</span></code> from <code class="docutils literal notranslate"><span class="pre">corefarm</span> <span class="pre">certs</span></code>
+(see <a class="reference internal" href="security.html"><span class="doc">Security</span></a>). Clients connect to <code class="docutils literal notranslate"><span class="pre">https://</span></code> URLs and verify the
+server against the farm CA: <span class="target" id="index-4"></span><a class="reference internal" href="configuration/environment.html#envvar-COREFARM_CACHE_REMOTE_CA"><code class="xref std std-envvar docutils literal notranslate"><span class="pre">COREFARM_CACHE_REMOTE_CA</span></code></a> or
+<code class="docutils literal notranslate"><span class="pre">[cache]</span> <span class="pre">remote_ca</span></code>, by default <code class="docutils literal notranslate"><span class="pre">ca.pem</span></code> in the <code class="docutils literal notranslate"><span class="pre">[daemon]</span> <span class="pre">tls</span></code>
+directory. As everywhere in corefarm, the certificate name checked is
+<code class="docutils literal notranslate"><span class="pre">corefarm-helper</span></code>, not the host name, so any address works. For <code class="docutils literal notranslate"><span class="pre">curl</span></code>
+or a browser, issue the server a certificate with its real name:
+<code class="docutils literal notranslate"><span class="pre">corefarm</span> <span class="pre">certs</span> <span class="pre">issue</span> <span class="pre">--role</span> <span class="pre">helper</span> <span class="pre">--name</span> <span class="pre">cache</span> <span class="pre">--san</span> <span class="pre">cache.example.com</span></code>.</p>
+</section>
+<section id="client-certificates-instead-of-tokens">
+<h3>Client certificates instead of tokens<a class="headerlink" href="#client-certificates-instead-of-tokens" title="Link to this heading"></a></h3>
+<p>Over HTTPS, clients whose <code class="docutils literal notranslate"><span class="pre">[daemon]</span> <span class="pre">tls</span></code> directory holds <code class="docutils literal notranslate"><span class="pre">initiator.pem</span></code>
+and <code class="docutils literal notranslate"><span class="pre">initiator.key</span></code> present that certificate to the cache server. A valid
+certificate from the farm CA then counts like a token, as set by
+<a class="reference internal" href="configuration/corefarm.html#cmdoption-corefarm-cache-serve-cert-access"><code class="xref std std-option docutils literal notranslate"><span class="pre">corefarm</span> <span class="pre">cache</span> <span class="pre">serve</span> <span class="pre">--cert-access</span></code></a>: <code class="docutils literal notranslate"><span class="pre">read</span></code> (default), <code class="docutils literal notranslate"><span class="pre">write</span></code> or
+<code class="docutils literal notranslate"><span class="pre">none</span></code>. So developers with a <a class="reference internal" href="security.html#issue-certs"><span class="std std-ref">personal certificate</span></a>
+need no read token at all, and the server log names them:</p>
+<div class="highlight-text notranslate"><div class="highlight"><pre><span></span>[corefarm cache] 10.0.0.23:51522 alice (initiator) GET /v1/3f9c0a1b2c3d4e5f... 200 18342
+</pre></div>
+</div>
+<p>Revoked certificates (<code class="docutils literal notranslate"><span class="pre">revoked.txt</span></code> in the TLS directory, or
+<a class="reference internal" href="configuration/corefarm.html#cmdoption-corefarm-cache-serve-revoked"><code class="xref std std-option docutils literal notranslate"><span class="pre">corefarm</span> <span class="pre">cache</span> <span class="pre">serve</span> <span class="pre">--revoked</span></code></a>) fail the handshake. Clients without
+a certificate still connect and use their tokens.</p>
+</section>
+<section id="client-settings">
+<h3>Client settings<a class="headerlink" href="#client-settings" title="Link to this heading"></a></h3>
+<table class="docutils align-default">
+<colgroup>
+<col style="width: 30.0%" />
+<col style="width: 22.0%" />
+<col style="width: 48.0%" />
+</colgroup>
+<thead>
+<tr class="row-odd"><th class="head"><p>Variable</p></th>
+<th class="head"><p><code class="docutils literal notranslate"><span class="pre">[cache]</span></code> key</p></th>
+<th class="head"><p>Meaning</p></th>
+</tr>
+</thead>
+<tbody>
+<tr class="row-even"><td><p><span class="target" id="index-5"></span><a class="reference internal" href="configuration/environment.html#envvar-COREFARM_CACHE_REMOTE"><code class="xref std std-envvar docutils literal notranslate"><span class="pre">COREFARM_CACHE_REMOTE</span></code></a></p></td>
+<td><p><code class="docutils literal notranslate"><span class="pre">remote</span></code></p></td>
+<td><p><code class="docutils literal notranslate"><span class="pre">http://host:port</span></code> or <code class="docutils literal notranslate"><span class="pre">https://host:port</span></code>, optionally with a path
+prefix (<code class="docutils literal notranslate"><span class="pre">https://proxy/corefarm</span></code>) for a server behind a reverse
+proxy. Default: none.</p></td>
+</tr>
+<tr class="row-odd"><td><p><span class="target" id="index-6"></span><a class="reference internal" href="configuration/environment.html#envvar-COREFARM_CACHE_TOKEN"><code class="xref std std-envvar docutils literal notranslate"><span class="pre">COREFARM_CACHE_TOKEN</span></code></a></p></td>
+<td><p><code class="docutils literal notranslate"><span class="pre">remote_token</span></code></p></td>
+<td><p>Bearer token sent to the server.</p></td>
+</tr>
+<tr class="row-even"><td><p><span class="target" id="index-7"></span><a class="reference internal" href="configuration/environment.html#envvar-COREFARM_CACHE_REMOTE_READ_ONLY"><code class="xref std std-envvar docutils literal notranslate"><span class="pre">COREFARM_CACHE_REMOTE_READ_ONLY</span></code></a></p></td>
+<td><p><code class="docutils literal notranslate"><span class="pre">remote_read_only</span></code></p></td>
+<td><p>Never upload. Default: off.</p></td>
+</tr>
+<tr class="row-odd"><td><p><span class="target" id="index-8"></span><a class="reference internal" href="configuration/environment.html#envvar-COREFARM_CACHE_REMOTE_CA"><code class="xref std std-envvar docutils literal notranslate"><span class="pre">COREFARM_CACHE_REMOTE_CA</span></code></a></p></td>
+<td><p><code class="docutils literal notranslate"><span class="pre">remote_ca</span></code></p></td>
+<td><p>CA certificate for <code class="docutils literal notranslate"><span class="pre">https</span></code>. Default: <code class="docutils literal notranslate"><span class="pre">ca.pem</span></code> in the
+<code class="docutils literal notranslate"><span class="pre">[daemon]</span> <span class="pre">tls</span></code> directory.</p></td>
+</tr>
+</tbody>
+</table>
+</section>
+<section id="hits-across-machines">
+<h3>Hits across machines<a class="headerlink" href="#hits-across-machines" title="Link to this heading"></a></h3>
+<p>A shared hit needs the same key as the compile that filled the cache:</p>
+<ul class="simple">
+<li><p>the <strong>same compiler binary</strong> and <code class="docutils literal notranslate"><span class="pre">--version</span></code> output: use the same
+toolchain packages or containers on CI and developer machines,</p></li>
+<li><p>the <strong>same paths in the preprocessed source</strong>: headers found through
+absolute <code class="docutils literal notranslate"><span class="pre">-I</span></code> paths carry the checkout location, and so do the headers
+of an SDK installed under each user’s home directory. Configure
+<a class="reference internal" href="#base-dir"><span class="std std-ref">base directories</span></a>,</p></li>
+<li><p>for debug builds, the <strong>same working directory</strong>, relative to the base
+directory when one is configured,</p></li>
+<li><p>the <strong>same options</strong>, of course.</p></li>
+</ul>
+</section>
+<section id="base-directories-hits-across-checkout-paths">
+<span id="base-dir"></span><h3>Base directories: hits across checkout paths<a class="headerlink" href="#base-directories-hits-across-checkout-paths" title="Link to this heading"></a></h3>
+<p>Build systems such as CMake pass absolute paths (<code class="docutils literal notranslate"><span class="pre">-I/home/alice/ws/include</span></code>,
+<code class="docutils literal notranslate"><span class="pre">/home/alice/ws/src/a.c</span></code>), and the preprocessed source keeps them in its
+line markers. With <code class="docutils literal notranslate"><span class="pre">-g</span></code> they also end up in the debug info. So Alice in
+<code class="docutils literal notranslate"><span class="pre">/home/alice/ws</span></code>, Bob in <code class="docutils literal notranslate"><span class="pre">/home/bob/src/ws</span></code> and CI in
+<code class="docutils literal notranslate"><span class="pre">/builds/1234/ws</span></code> all get different keys for the same sources, and the
+shared cache rarely hits. Tell corefarm which directories don’t matter, like
+ccache’s <code class="docutils literal notranslate"><span class="pre">base_dir</span></code>:</p>
+<div class="highlight-toml notranslate"><div class="highlight"><pre><span></span><span class="k">[cache]</span>
+<span class="n">base_dir</span><span class="w"> </span><span class="o">=</span><span class="w"> </span><span class="p">[</span><span class="s2">"~/ws"</span><span class="p">,</span><span class="w"> </span><span class="s2">"~/sdk-1.0"</span><span class="p">]</span><span class="w">     </span><span class="c1"># checkouts and toolchain/SDK installs</span>
+</pre></div>
+</div>
+<p>or <span class="target" id="index-9"></span><a class="reference internal" href="configuration/environment.html#envvar-COREFARM_CACHE_BASEDIR"><code class="xref std std-envvar docutils literal notranslate"><span class="pre">COREFARM_CACHE_BASEDIR</span></code></a> (<code class="docutils literal notranslate"><span class="pre">:</span></code>-separated; <code class="docutils literal notranslate"><span class="pre">;</span></code> on Windows),
+for example in CI: <code class="docutils literal notranslate"><span class="pre">COREFARM_CACHE_BASEDIR=$CI_PROJECT_DIR</span></code>. <code class="docutils literal notranslate"><span class="pre">~</span></code> stands
+for the home directory; relative paths and <code class="docutils literal notranslate"><span class="pre">/</span></code> are ignored.</p>
+<p>For every cacheable compile, corefarm then</p>
+<ul class="simple">
+<li><p>adds <code class="docutils literal notranslate"><span class="pre">-ffile-prefix-map=&lt;base&gt;=.</span></code> for each base directory, so the object
+file says <code class="docutils literal notranslate"><span class="pre">./src/a.c</span></code> instead of <code class="docutils literal notranslate"><span class="pre">/home/alice/ws/src/a.c</span></code> in its debug
+info and in <code class="docutils literal notranslate"><span class="pre">__FILE__</span></code>, wherever it was built, and</p></li>
+<li><p>computes the key with each base prefix replaced by <code class="docutils literal notranslate"><span class="pre">.</span></code> in the compile
+options, in the line markers of the preprocessed source and in the working
+directory that debug info records, which is exactly what the prefix map
+does to the object.</p></li>
+</ul>
+<p>Same key, same object: a hit is byte for byte what the compile would have
+produced. Things to know:</p>
+<ul class="simple">
+<li><p><strong>Debug info contains relative paths.</strong> File names are relative to the
+base directory (<code class="docutils literal notranslate"><span class="pre">./src/a.c</span></code>), and so is the compilation directory
+(<code class="docutils literal notranslate"><span class="pre">./build</span></code>). Point the debugger at your checkout, e.g. <code class="docutils literal notranslate"><span class="pre">gdb</span> <span class="pre">-ex</span>
+<span class="pre">'directory</span> <span class="pre">/home/alice/ws'</span></code> or <code class="docutils literal notranslate"><span class="pre">set</span> <span class="pre">substitute-path</span> <span class="pre">.</span> <span class="pre">/home/alice/ws</span></code>,
+and IDEs at the source root. <code class="docutils literal notranslate"><span class="pre">__FILE__</span></code> and <code class="docutils literal notranslate"><span class="pre">assert()</span></code> messages print
+relative paths too.</p></li>
+<li><p>The <strong>build directory</strong> inside the base directory still counts for debug
+builds (<code class="docutils literal notranslate"><span class="pre">./build</span></code> and <code class="docutils literal notranslate"><span class="pre">./build-debug</span></code> are different compilation
+directories), so use the same build directory name everywhere.</p></li>
+<li><p>Dependency files (<code class="docutils literal notranslate"><span class="pre">-MD</span></code>) and the build itself keep absolute paths; only
+the cache key and the object’s embedded paths change.</p></li>
+<li><p>Warnings replayed from a hit mention the paths of the machine that
+compiled it.</p></li>
+<li><p>The compiler must support <code class="docutils literal notranslate"><span class="pre">-ffile-prefix-map</span></code> (GCC 8, Clang 10 or
+newer). corefarm checks once per compiler; older ones compile without base
+directories. MSVC compiles don’t use base directories.</p></li>
+<li><p>All base directories are mapped to <code class="docutils literal notranslate"><span class="pre">.</span></code>. Overlapping ones are fine: the
+longest matching prefix wins, in the key and in the compiler.</p></li>
+</ul>
+<p><code class="docutils literal notranslate"><span class="pre">COREFARM_VERBOSE=1</span></code> prints <code class="docutils literal notranslate"><span class="pre">shared</span> <span class="pre">cache</span> <span class="pre">hit</span></code> for every hit from the
+server and the reason for every shared-cache error.</p>
+</section>
+<section id="sharing-a-cache-directory">
+<h3>Sharing a cache directory<a class="headerlink" href="#sharing-a-cache-directory" title="Link to this heading"></a></h3>
+<p>Entries are written atomically (to a temporary file, then renamed), so
+several builds can use the same local directory at the same time, and a
+directory on NFS technically works. Prefer the cache server, though: with a
+shared directory everybody who can write it can plant object files, hits
+across machines need the same compiler and paths just the same, and eviction
+runs in every client, all of which must use the same size limit.</p>
+<p>Don’t combine it with ccache in front of corefarm (see
+<a class="reference internal" href="examples/build-systems.html"><span class="doc">Build systems</span></a>): use one cache or the other.</p>
+</section>
+</section>
+<section id="troubleshooting">
+<h2>Troubleshooting<a class="headerlink" href="#troubleshooting" title="Link to this heading"></a></h2>
+<p><code class="docutils literal notranslate"><span class="pre">COREFARM_VERBOSE=1</span></code> prints <code class="docutils literal notranslate"><span class="pre">corefarm:</span> <span class="pre">cache</span> <span class="pre">hit</span> <span class="pre">for</span> <span class="pre">src/main.c</span></code> for
+every hit, and the reason when the cache can’t be used (for example, the
+compiler can’t be run with <code class="docutils literal notranslate"><span class="pre">--version</span></code>). Corrupt or truncated entries are
+deleted and treated as misses; entries from the shared cache are checked
+before they are used or stored locally.</p>
+<p>If shared hits never happen, compare the <code class="docutils literal notranslate"><span class="pre">errors</span></code> counter of
+<code class="docutils literal notranslate"><span class="pre">corefarm</span> <span class="pre">cache</span> <span class="pre">stats</span></code> (connection or token problems) with the server’s
+log, which has one line per request with its status code (<code class="docutils literal notranslate"><span class="pre">401</span></code>: missing
+or wrong token, <code class="docutils literal notranslate"><span class="pre">403</span></code>: read token used for an upload, <code class="docutils literal notranslate"><span class="pre">404</span></code>: not in the
+cache).</p>
+</section>
+</section>
+
+
+           </div>
+          </div>
+          <footer><div class="rst-footer-buttons" role="navigation" aria-label="Footer">
+        <a href="installation.html" class="btn btn-neutral float-left" title="Installation" accesskey="p" rel="prev"><span class="fa fa-arrow-circle-left" aria-hidden="true"></span> Previous</a>
+        <a href="tasks.html" class="btn btn-neutral float-right" title="Task files" accesskey="n" rel="next">Next <span class="fa fa-arrow-circle-right" aria-hidden="true"></span></a>
+    </div>
+
+  <hr/>
+
+  <div role="contentinfo">
+    <p>&#169; Copyright corefarm contributors.</p>
+  </div>
+
+  Built with <a href="https://www.sphinx-doc.org/">Sphinx</a> using a
+    <a href="https://github.com/readthedocs/sphinx_rtd_theme">theme</a>
+    provided by <a href="https://readthedocs.org">Read the Docs</a>.
+  
+  <p>Version 0.1.5-dev.1.ga006382</p>
+
+
+</footer>
+        </div>
+      </div>
+    </section>
+  </div>
+  <script>
+      jQuery(function () {
+          SphinxRtdTheme.Navigation.enable(true);
+      });
+  </script> 
+
+</body>
+</html>
