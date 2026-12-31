@@ -103,6 +103,35 @@ def test_exported_include_goes_remote(farm, home_project, needs_sandbox, needs_m
     assert not farm.daemon.lines("fallback")
 
 
+@pytest.mark.parametrize("way", ["option", "config", "environment"])
+def test_exported_link_goes_remote(farm, home_project, tmp_path, needs_sandbox, needs_make, way):
+    """Like /etc/resolv.conf: a link to a file in another directory, here over a second link."""
+    etc, run = home_project.parent / "etc", home_project.parent / "run"
+    etc.mkdir()
+    run.mkdir()
+    (run / "real.h").write_text("#define EXTRA 1\n")
+    (run / "second.h").symlink_to("real.h")
+    link = etc / "extra.h"
+    link.symlink_to("../run/second.h")
+    (etc / "private.h").write_text("#define PRIVATE 1\n")
+
+    farm.helper()
+    config = tmp_path / "config.toml"
+    config.write_text(f'[daemon]\nexports = ["{link}"]\n' if way == "config" else "")
+    farm.start(exports=[link] if way == "option" else [], extra=["--config", str(config)])
+    env = {"COREFARM_EXPORT": str(link)} if way == "environment" else {}
+    farm.make(home_project, f"CFLAGS=-O2 -include {link}", **env)
+    assert len(farm.daemon.jobs("exec")) == NSRC, farm.logs()
+    assert not farm.daemon.lines("fallback"), farm.logs()
+
+    # Files next to the link stay private.
+    farm.make(home_project, "clean")
+    farm.make(home_project, f"CFLAGS=-O2 -include {etc / 'private.h'}", **env)
+    falls = farm.daemon.lines("fallback")
+    assert len(falls) == NSRC, farm.logs()
+    assert all("not exported" in l for l in falls), farm.logs()
+
+
 def test_output_outside_project_falls_back(exec_farm, home_project):
     out = home_project.parent / "math.o"
     exec_farm.run([exec_farm.wrapper(), "gcc", "-Iinclude", "-c", "src/math.c", "-o", str(out)], cwd=home_project)

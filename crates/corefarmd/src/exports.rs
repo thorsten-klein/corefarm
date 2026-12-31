@@ -45,7 +45,7 @@ pub const SYSTEM_ROOTS: &[&str] = &[
     "/etc/ld.so.conf.d",
     // Programs read it with most locales: /usr/share/locale/locale.alias is a link to it on Debian.
     "/etc/locale.alias",
-    // Anything that prints a local time reads it. It is a link, so it can't be exported by hand.
+    // Anything that prints a local time reads it.
     "/etc/localtime",
 ];
 
@@ -72,6 +72,27 @@ pub fn normalize(path: &str) -> Option<PathBuf> {
         }
     }
     Some(out)
+}
+
+/// The real path of an export. If the export is a link, such as
+/// `/etc/resolv.conf`, also the link itself and every link on the way:
+/// a job looks up the link before it reads the file.
+pub fn with_links(path: &Path) -> std::io::Result<Vec<PathBuf>> {
+    let real = fs::canonicalize(path)?;
+    let mut out = Vec::new();
+    let mut next = path.to_path_buf();
+    // canonicalize worked, so the links have an end.
+    while let (Some(name), Ok(target)) = (next.file_name(), fs::read_link(&next)) {
+        let parent = match next.parent() {
+            Some(p) if !p.as_os_str().is_empty() => p,
+            _ => Path::new("."),
+        };
+        let parent = fs::canonicalize(parent)?;
+        out.push(parent.join(name));
+        next = parent.join(target);
+    }
+    out.push(real);
+    Ok(out)
 }
 
 pub struct Exports {
@@ -675,5 +696,28 @@ mod tests {
         };
         assert_eq!(one, vec![BlockRef { len: 4, hash: digest(b"tiny") }]);
         let _ = fs::remove_dir_all(&base);
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn an_exported_link_can_be_followed() {
+        use std::os::unix::fs::symlink;
+        let base = std::env::temp_dir().join(format!("corefarm-exported-link-{}", std::process::id()));
+        fs::create_dir_all(base.join("etc")).unwrap();
+        fs::create_dir_all(base.join("run")).unwrap();
+        let base = fs::canonicalize(base).unwrap();
+        fs::write(base.join("run/real"), "x").unwrap();
+        fs::write(base.join("etc/secret"), "x").unwrap();
+        symlink("../run/real", base.join("run/second")).unwrap();
+        symlink("../run/second", base.join("etc/first")).unwrap();
+
+        let roots = with_links(&base.join("etc/first")).unwrap();
+        assert_eq!(roots, [base.join("etc/first"), base.join("run/second"), base.join("run/real")]);
+        let e = Exports::new(roots);
+        assert_eq!(e.classify(&base.join("etc/first")), Access::Allowed);
+        assert_eq!(e.classify(&base.join("etc/secret")), Access::Denied);
+        assert_eq!(with_links(&base.join("run/real")).unwrap(), [base.join("run/real")]);
+        assert!(with_links(&base.join("gone")).is_err());
+        fs::remove_dir_all(base).unwrap();
     }
 }

@@ -128,8 +128,9 @@ fn parse_args(args: Vec<String>) -> Result<Config> {
         exports: file
             .exports
             .iter()
-            .map(|p| std::fs::canonicalize(p).with_context(|| format!("[daemon] exports: {}", p.display())))
-            .collect::<Result<_>>()?,
+            .map(|p| exports::with_links(p).with_context(|| format!("[daemon] exports: {}", p.display())))
+            .collect::<Result<Vec<_>>>()?
+            .concat(),
         policy,
         tls: file.tls,
         coordinators: failover::parse_list(&file.coordinator),
@@ -169,8 +170,7 @@ fn parse_args(args: Vec<String>) -> Result<Config> {
             "--helper" => cli_helpers.push(corefarm_proto::config::parse_helper(&value()?, 4).context("--helper")?),
             "--export" => {
                 let v = value()?;
-                let p = std::fs::canonicalize(&v).with_context(|| format!("--export {v}"))?;
-                cli_exports.push(p);
+                cli_exports.extend(exports::with_links(Path::new(&v)).with_context(|| format!("--export {v}"))?);
             }
             "--tls" => cfg.tls = Some(value()?.into()),
             "--timeout" => cfg.policy.timeout = Duration::from_secs(value()?.parse().context("--timeout")?),
@@ -498,8 +498,8 @@ impl Daemon {
     fn scope_exports(label: &str, scope: &JobScope) -> Vec<PathBuf> {
         let mut out = Vec::new();
         for e in &scope.exports {
-            match std::fs::canonicalize(e) {
-                Ok(p) => out.push(p),
+            match exports::with_links(Path::new(e)) {
+                Ok(p) => out.extend(p),
                 Err(err) => eprintln!("[corefarmd] {label}: COREFARM_EXPORT {e}: {err}"),
             }
         }
