@@ -125,6 +125,9 @@ environment variable of the program reading the file, so one file can be
 shared by a team (``exports = ["~/sdk-1.0"]``). Unset variables are left as
 written. Relative paths are relative to the program's working directory.
 
+If an entry of ``exports`` is a link, jobs can read the link and what it points to
+(``exports = ["/etc/resolv.conf"]``).
+
 ``$COREFARM_CONFIG_DIR`` stands for the directory of the file it is written in. So a
 file in a repository can name other files there, wherever the repository is. It works
 in every setting. With several files, each one has its own directory.
